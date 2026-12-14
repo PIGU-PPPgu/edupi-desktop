@@ -14,6 +14,10 @@ import { AccountSheet } from '@/components/AccountSheet';
 import { ClassRoleSheet } from '@/components/ClassRoleSheet';
 import { HomeroomCustomizeSheet } from '@/components/HomeroomCustomizeSheet';
 import { HomeroomQuickCloseCard } from '@/components/HomeroomQuickCloseCard';
+import {
+  CareRadarSheet,
+  NoticeCollectionSheet,
+} from '@/components/NoticeAndCareRadarSheets';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import { TaskFormSheet } from '@/components/TaskFormSheet';
 import { TeachingPrioritiesAndReflectionSheet } from '@/components/TeachingPrioritiesAndReflectionSheet';
@@ -22,10 +26,7 @@ import { WslhAttendanceSheet } from '@/components/WslhAttendanceSheet';
 import { WslhBehaviorSheet } from '@/components/WslhBehaviorSheet';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
 import { WslhDutySheet, WslhPeAttendanceSheet } from '@/components/WslhDutyAndPeSheets';
-import {
-  WslhClassReportSheet,
-  WslhGrowthReportSheet,
-} from '@/components/WslhGrowthAndReportSheets';
+import { WslhClassReportSheet } from '@/components/WslhGrowthAndReportSheets';
 import { WslhHomeworkSheet } from '@/components/WslhHomeworkSheet';
 import { WslhPraiseSheet, WslhShopAndScanSheet } from '@/components/WslhPraiseAndShopSheets';
 import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
@@ -33,10 +34,6 @@ import {
   WslhCreateRiskSheet,
   WslhNoticeLibrarySheet,
 } from '@/components/WslhRiskAndNoticeSheets';
-import {
-  WslhGradeAnalysisSheet,
-  WslhSeatingSheet,
-} from '@/components/WslhSeatingAndGradesSheets';
 import { useResolvedClassRole } from '@/state/classRole';
 import { useOfflineHomeroomQueue } from '@/state/offlineQueue';
 import { useProactivePrefs } from '@/state/proactivePulse';
@@ -131,8 +128,6 @@ export default function HomeroomScreen() {
     }
   }, [routeParams.open, wslh.linked]);
   const [homeworkOpen, setHomeworkOpen] = useState(false);
-  const [seatingOpen, setSeatingOpen] = useState(false);
-  const [gradesOpen, setGradesOpen] = useState(false);
   const [dutyOpen, setDutyOpen] = useState(false);
   const [peOpen, setPeOpen] = useState(false);
   const [praiseOpen, setPraiseOpen] = useState(false);
@@ -140,8 +135,9 @@ export default function HomeroomScreen() {
   const [shopInitialTab, setShopInitialTab] = useState<'orders' | 'products' | 'scan'>('orders');
   const [noticeLibOpen, setNoticeLibOpen] = useState(false);
   const [createRiskOpen, setCreateRiskOpen] = useState(false);
-  const [growthReportOpen, setGrowthReportOpen] = useState(false);
   const [classReportOpen, setClassReportOpen] = useState(false);
+  const [noticeColOpen, setNoticeColOpen] = useState(false);
+  const [careRadarOpen, setCareRadarOpen] = useState(false);
 
   // Pure EduPi quick capture sheets (when unlinked)
   const [obsOpen, setObsOpen] = useState(false);
@@ -160,16 +156,15 @@ export default function HomeroomScreen() {
         setBehaviorOpen(false);
         setQuickNoteOpen(false);
         setHomeworkOpen(false);
-        setSeatingOpen(false);
-        setGradesOpen(false);
         setDutyOpen(false);
         setPeOpen(false);
         setPraiseOpen(false);
         setShopOpen(false);
         setNoticeLibOpen(false);
         setCreateRiskOpen(false);
-        setGrowthReportOpen(false);
         setClassReportOpen(false);
+        setNoticeColOpen(false);
+        setCareRadarOpen(false);
         setObsOpen(false);
         setTaskOpen(false);
         setTeachingNotesOpen(false);
@@ -210,6 +205,28 @@ export default function HomeroomScreen() {
   };
   const { refreshing: manualRefreshing, onRefresh: onPullRefresh } = usePullToRefresh(handleRefresh);
 
+  const shownQuickTileIds = useMemo(() => {
+    if (!wslh.linked || uiCfg.config.hidden_sections.includes('homeroom_quick_grid')) {
+      return new Set<HomeroomQuickTileId>();
+    }
+    const limit = Math.max(2, Math.min(8, uiCfg.config.homeroom_quick_limit || 6));
+    const availableIds = uiCfg.config.homeroom_quick_tiles.filter((id) => {
+      if (id === 'homework') return uiCfg.config.enabled_modules.homework_action !== false;
+      if (id === 'mentor_pair') return uiCfg.config.enabled_modules.mentor_pair === true;
+      if (id === 'parent_meeting') return uiCfg.config.enabled_modules.parent_meeting !== false;
+      return true;
+    });
+    return new Set<HomeroomQuickTileId>(availableIds.slice(0, limit));
+  }, [
+    uiCfg.config.enabled_modules.homework_action,
+    uiCfg.config.enabled_modules.mentor_pair,
+    uiCfg.config.enabled_modules.parent_meeting,
+    uiCfg.config.hidden_sections,
+    uiCfg.config.homeroom_quick_limit,
+    uiCfg.config.homeroom_quick_tiles,
+    wslh.linked,
+  ]);
+
   const homeroomFocal = useMemo(() => {
     if (!wslh.linked) {
       return {
@@ -236,7 +253,7 @@ export default function HomeroomScreen() {
         title: `当前有 ${activeRisksCount} 条班级风险待关注`,
         sub: '优先核查近期需要回访或家校沟通的学生记录',
         cta: '去处理跟进',
-        onPress: () => router.push('/(tabs)/tasks' as Href),
+        onPress: () => router.push('/(tabs)/tasks?tab=notices' as Href),
       };
     }
     return {
@@ -395,7 +412,7 @@ export default function HomeroomScreen() {
                   onOpenBehavior={() => setBehaviorOpen(true)}
                   onOpenQuickNote={() => setQuickNoteOpen(true)}
                   onOpenTeachingNotes={() => setTeachingNotesOpen(true)}
-                  onOpenWorkspaceHomeroom={() => router.push('/(tabs)/tasks' as Href)}
+                  onOpenWorkspaceHomeroom={() => router.push('/(tabs)/tasks?tab=notices' as Href)}
                   onOpenAiPrompt={(prompt) =>
                     router.push({ pathname: '/chat', params: { prompt } } as unknown as Href)
                   }
@@ -430,7 +447,7 @@ export default function HomeroomScreen() {
                 ) : null}
                 <Pressable
                   accessibilityRole="button"
-                  onPress={() => router.push('/(tabs)/tasks' as Href)}
+                  onPress={() => router.push('/(tabs)/tasks?tab=notices' as Href)}
                   style={styles.metricCell}>
                   <RollingNumber
                     value={(dashQuery.data?.openFollowups ?? 0) + activeRisksCount}
@@ -680,7 +697,7 @@ export default function HomeroomScreen() {
               </View>
             ) : null}
 
-            {/* Group 2: Unified Single-Entry Class Operations (zero duplicate rows) */}
+                {/* Group 2: Unified Single-Entry Class Operations (dynamically excludes tiles already shown in top quick grid) */}
             {canManageHomeroom ? (
               <>
                 {!uiCfg.config.hidden_sections.includes('homeroom_core_list') ? (
@@ -688,43 +705,69 @@ export default function HomeroomScreen() {
                     <SectionHeader title="班级运转" />
                     <GroupedList variant="flat">
                       <Row
-                        title="积分与商城"
-                        subtitle="小组均分 · 个人加减 · 奖品兑换与撤销"
-                        icon="star.circle"
-                        trailing={
-                          (shopQuery.data?.pendingOrders ?? 0) > 0 ? (
-                            <Pill label={`${shopQuery.data?.pendingOrders} 待核销`} tone="accent" />
-                          ) : null
-                        }
+                        title="学校通知收齐清点卡"
+                        subtitle="拍或粘贴通知，按学生勾选收齐与语音批量消名"
+                        icon="checklist"
+                        iconTone="accent"
                         chevron
                         onPress={() => {
                           triggerLightHaptic();
-                          router.push({
-                            pathname: '/classroom-studio',
-                            params: { tab: 'points', ...(wslh.activeClassName ? { className: wslh.activeClassName } : {}) },
-                          } as unknown as Href);
+                          setNoticeColOpen(true);
                         }}
                       />
                       <Row
-                        title="值日轮岗"
-                        subtitle="打卡验收 · 点按调班 · 公平次数差"
-                        icon="checklist"
-                        trailing={
-                          <Pill
-                            label={dutyStatusLabel}
-                            tone={dutyStatusLabel === '待验收' ? 'accent' : 'neutral'}
-                          />
-                        }
+                        title="跨源关心雷达（近 14 天）"
+                        subtitle="请假、作业、成绩暗滑与同伴多维交叉预警，支持标记已跟进"
+                        icon="heart.text.square"
+                        iconTone="accent"
                         chevron
                         onPress={() => {
                           triggerLightHaptic();
-                          router.push({
-                            pathname: '/classroom-studio',
-                            params: { tab: 'duty', ...(wslh.activeClassName ? { className: wslh.activeClassName } : {}) },
-                          } as unknown as Href);
+                          setCareRadarOpen(true);
                         }}
                       />
-                      {uiCfg.config.enabled_modules.homework_action !== false ? (
+                      {!shownQuickTileIds.has('points') ? (
+                        <Row
+                          title="积分与商城"
+                          subtitle="小组均分 · 个人加减 · 奖品兑换与撤销"
+                          icon="star.circle"
+                          trailing={
+                            (shopQuery.data?.pendingOrders ?? 0) > 0 ? (
+                              <Pill label={`${shopQuery.data?.pendingOrders} 待核销`} tone="accent" />
+                            ) : null
+                          }
+                          chevron
+                          onPress={() => {
+                            triggerLightHaptic();
+                            router.push({
+                              pathname: '/classroom-studio',
+                              params: { tab: 'points', ...(wslh.activeClassName ? { className: wslh.activeClassName } : {}) },
+                            } as unknown as Href);
+                          }}
+                        />
+                      ) : null}
+                      {!shownQuickTileIds.has('duty') ? (
+                        <Row
+                          title="值日轮岗"
+                          subtitle="打卡验收 · 点按调班 · 公平次数差"
+                          icon="checklist"
+                          trailing={
+                            <Pill
+                              label={dutyStatusLabel}
+                              tone={dutyStatusLabel === '待验收' ? 'accent' : 'neutral'}
+                            />
+                          }
+                          chevron
+                          onPress={() => {
+                            triggerLightHaptic();
+                            router.push({
+                              pathname: '/classroom-studio',
+                              params: { tab: 'duty', ...(wslh.activeClassName ? { className: wslh.activeClassName } : {}) },
+                            } as unknown as Href);
+                          }}
+                        />
+                      ) : null}
+                      {uiCfg.config.enabled_modules.homework_action !== false && !shownQuickTileIds.has('homework') ? (
                         <Row
                           title="作业联动"
                           subtitle="缺交与待订正 · 联动积分与提醒草稿"
@@ -736,7 +779,7 @@ export default function HomeroomScreen() {
                           }}
                         />
                       ) : null}
-                      {uiCfg.config.enabled_modules.mentor_pair === true ? (
+                      {uiCfg.config.enabled_modules.mentor_pair === true && !shownQuickTileIds.has('mentor_pair') ? (
                         <Row
                           title="师徒提问"
                           subtitle="小组帮扶 · 徒弟提问 · 师傅查作业"
@@ -751,20 +794,22 @@ export default function HomeroomScreen() {
                           }}
                         />
                       ) : null}
-                      <Row
-                        title="评语与成长档案"
-                        subtitle="AI 写评语 · 查重校验 · 学期成长报告"
-                        icon="doc.richtext"
-                        chevron
-                        onPress={() => {
-                          triggerLightHaptic();
-                          router.push({
-                            pathname: '/classroom-studio',
-                            params: { tab: 'comments', ...(wslh.activeClassName ? { className: wslh.activeClassName } : {}) },
-                          } as unknown as Href);
-                        }}
-                      />
-                      {uiCfg.config.enabled_modules.parent_meeting !== false ? (
+                      {!shownQuickTileIds.has('comments') ? (
+                        <Row
+                          title="评语与成长档案"
+                          subtitle="AI 写评语 · 查重校验 · 学期成长报告"
+                          icon="doc.richtext"
+                          chevron
+                          onPress={() => {
+                            triggerLightHaptic();
+                            router.push({
+                              pathname: '/classroom-studio',
+                              params: { tab: 'comments', ...(wslh.activeClassName ? { className: wslh.activeClassName } : {}) },
+                            } as unknown as Href);
+                          }}
+                        />
+                      ) : null}
+                      {uiCfg.config.enabled_modules.parent_meeting !== false && !shownQuickTileIds.has('parent_meeting') ? (
                         <Row
                           title="家长会提词"
                           subtitle="零姓名班级汇总 · 大字提词模式"
@@ -973,6 +1018,28 @@ export default function HomeroomScreen() {
               />
               <GroupedList variant="flat">
                 <Row
+                  title="学校通知收齐清点卡"
+                  subtitle="拍或粘贴通知，按学生勾选收齐与语音批量消名"
+                  icon="checklist"
+                  iconTone="accent"
+                  chevron
+                  onPress={() => {
+                    triggerLightHaptic();
+                    setNoticeColOpen(true);
+                  }}
+                />
+                <Row
+                  title="跨源关心雷达（近 14 天）"
+                  subtitle="请假、作业、成绩暗滑与同伴多维交叉预警，支持标记已跟进"
+                  icon="heart.text.square"
+                  iconTone="accent"
+                  chevron
+                  onPress={() => {
+                    triggerLightHaptic();
+                    setCareRadarOpen(true);
+                  }}
+                />
+                <Row
                   title="积分与商城"
                   subtitle="小组均分 · 撤销 · 兑换仅扣可用余额"
                   icon="star.circle"
@@ -1106,8 +1173,6 @@ export default function HomeroomScreen() {
         <WslhBehaviorSheet visible={behaviorOpen} onClose={() => setBehaviorOpen(false)} />
         <WslhQuickNoteSheet visible={quickNoteOpen} onClose={() => setQuickNoteOpen(false)} />
         <WslhHomeworkSheet visible={homeworkOpen} onClose={() => setHomeworkOpen(false)} />
-        <WslhSeatingSheet visible={seatingOpen} onClose={() => setSeatingOpen(false)} />
-        <WslhGradeAnalysisSheet visible={gradesOpen} onClose={() => setGradesOpen(false)} />
         <WslhDutySheet visible={dutyOpen} onClose={() => setDutyOpen(false)} />
         <WslhPeAttendanceSheet visible={peOpen} onClose={() => setPeOpen(false)} />
         <WslhPraiseSheet visible={praiseOpen} onClose={() => setPraiseOpen(false)} />
@@ -1118,13 +1183,19 @@ export default function HomeroomScreen() {
         />
         <WslhNoticeLibrarySheet visible={noticeLibOpen} onClose={() => setNoticeLibOpen(false)} />
         <WslhCreateRiskSheet visible={createRiskOpen} onClose={() => setCreateRiskOpen(false)} />
-        <WslhGrowthReportSheet
-          visible={growthReportOpen}
-          onClose={() => setGrowthReportOpen(false)}
-        />
         <WslhClassReportSheet
           visible={classReportOpen}
           onClose={() => setClassReportOpen(false)}
+        />
+        <NoticeCollectionSheet
+          visible={noticeColOpen}
+          onClose={() => setNoticeColOpen(false)}
+          defaultClassName={wslh.activeClassName || undefined}
+        />
+        <CareRadarSheet
+          visible={careRadarOpen}
+          onClose={() => setCareRadarOpen(false)}
+          className={wslh.activeClassName || undefined}
         />
 
         <ObservationFormSheet visible={obsOpen} onClose={() => setObsOpen(false)} />

@@ -105,15 +105,15 @@ export function SpaceInsightsSheet({ visible, onClose }: SpaceInsightsSheetProps
     ];
     const maxBucket = Math.max(1, ...buckets.map((b) => b.count));
 
-    const attention = [...metrics]
+    const attentionAll = [...metrics]
       .filter((m) => (m.mastery !== null && m.mastery < 65) || m.missingCount >= 2 || m.traitsCount > 0)
       .sort((a, b) => {
         const ma = a.mastery ?? 999;
         const mb = b.mastery ?? 999;
         if (ma !== mb) return ma - mb;
         return b.missingCount - a.missingCount;
-      })
-      .slice(0, 12);
+      });
+    const attention = attentionAll.slice(0, 12);
 
     const top = [...withMastery]
       .sort((a, b) => (b.mastery ?? 0) - (a.mastery ?? 0))
@@ -123,7 +123,7 @@ export function SpaceInsightsSheet({ visible, onClose }: SpaceInsightsSheetProps
       total: students.length,
       avgMastery,
       avgSubmit,
-      needAttentionCount: metrics.filter((m) => (m.mastery ?? 100) < 60 || m.missingCount >= 3).length,
+      needAttentionCount: attentionAll.length,
       buckets,
       maxBucket,
       attention,

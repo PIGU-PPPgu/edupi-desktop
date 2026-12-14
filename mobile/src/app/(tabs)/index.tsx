@@ -8,7 +8,10 @@ import {
   type CommunicationStyleMode,
   type DeliverablePolicyMap,
   type DeliverableTypeId,
+  fetchCrossSourceCareRadar,
   fetchL5MorningDesk,
+  fetchNoticeCollections,
+  fetchTempScheduleOverrides,
   fetchZhixueStatus,
   type L4PolicyConfig,
   runServerL4ProactiveScan,
@@ -28,7 +31,6 @@ import {
 import { AccountSheet } from '@/components/AccountSheet';
 import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
 import { ChatFileCardGroup } from '@/components/ChatFileCard';
-import { ClassGraphSheet } from '@/components/ClassGraphSheet';
 import { GlobalSearchSheet } from '@/components/GlobalSearchSheet';
 import { L5MorningDeskSection } from '@/components/L5MorningDeskSection';
 import { PreClassOnStageCard } from '@/components/PreClassOnStageCard';
@@ -66,7 +68,6 @@ import { WslhAttendanceSheet } from '@/components/WslhAttendanceSheet';
 import { WslhBehaviorSheet } from '@/components/WslhBehaviorSheet';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
 import { WslhDutySheet } from '@/components/WslhDutyAndPeSheets';
-import { WslhHomeworkSheet } from '@/components/WslhHomeworkSheet';
 import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
 import { WslhRiskDetailSheet } from '@/components/WslhRiskAndNoticeSheets';
 import { subscribeAppControlEvents } from '@/state/appControl';
@@ -138,6 +139,11 @@ import {
 import { formatOutboxItemCopyText, useOfflineOutbox } from '@/utils/offlineOutbox';
 import { copyTextToClipboard } from '@/utils/copyTemplates';
 import { syncEduPiWidgetSnapshot } from '@/utils/queryCachePersist';
+import {
+  loadOfflineVoiceDrafts,
+  type OfflineVoiceDraftItem,
+  subscribeOfflineVoiceDrafts,
+} from '@/utils/offlineVoiceDrafts';
 
 function plainPreview(text: string | null | undefined): string {
   if (!text) return '点击继续对话';
@@ -170,7 +176,28 @@ export default function HomeScreen() {
     [showToast],
   );
   const edupiOutbox = useOfflineOutbox(workspaceId, { onSynced: handleOutboxAutoSynced });
-  const totalOfflinePending = edupiOutbox.count + (wslh.linked ? offlineQueue.count : 0);
+  const [offlineVoiceDrafts, setOfflineVoiceDrafts] = useState<OfflineVoiceDraftItem[]>([]);
+  useEffect(() => {
+    if (!workspaceId) return;
+    let alive = true;
+    const refreshDrafts = () => {
+      void loadOfflineVoiceDrafts(workspaceId).then((items) => {
+        if (alive) setOfflineVoiceDrafts(items);
+      });
+    };
+    refreshDrafts();
+    const unsub = subscribeOfflineVoiceDrafts(refreshDrafts);
+    return () => {
+      alive = false;
+      unsub();
+    };
+  }, [workspaceId]);
+  const activeOfflineVoiceDrafts = useMemo(
+    () => (workspaceId ? offlineVoiceDrafts.filter((d) => d.workspace_id === workspaceId) : []),
+    [offlineVoiceDrafts, workspaceId],
+  );
+  const totalOfflinePending =
+    edupiOutbox.count + (wslh.linked ? offlineQueue.count : 0) + activeOfflineVoiceDrafts.length;
   const {
     query,
     tasks,
@@ -209,6 +236,27 @@ export default function HomeScreen() {
     queryFn: () => fetchL5MorningDesk(workspaceId!),
     enabled: Boolean(workspaceId),
     staleTime: 60_000,
+    retry: false,
+  });
+  const tempScheduleQuery = useQuery({
+    queryKey: ['temp-schedule-overrides', workspaceId],
+    queryFn: () => fetchTempScheduleOverrides(workspaceId!),
+    enabled: Boolean(workspaceId),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const noticeCollectionsQuery = useQuery({
+    queryKey: ['notice-collections', workspaceId],
+    queryFn: () => fetchNoticeCollections(workspaceId!),
+    enabled: Boolean(workspaceId),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const careRadarSummaryQuery = useQuery({
+    queryKey: ['cross-source-care-radar', workspaceId, 'ALL'],
+    queryFn: () => fetchCrossSourceCareRadar(workspaceId!),
+    enabled: Boolean(workspaceId),
+    staleTime: 90_000,
     retry: false,
   });
   const ackReminderMutation = useAckReminderMutation();
@@ -335,7 +383,6 @@ export default function HomeScreen() {
   const [weeklyDigestOpen, setWeeklyDigestOpen] = useState(false);
   const [taskCreateOpen, setTaskCreateOpen] = useState(false);
   const [obsCreateOpen, setObsCreateOpen] = useState(false);
-  const [graphOpen, setGraphOpen] = useState(false);
   const [factsOpen, setFactsOpen] = useState(false);
   const [proactiveSettingsOpen, setProactiveSettingsOpen] = useState(false);
   const [deliveryPolicyOpen, setDeliveryPolicyOpen] = useState(false);
@@ -350,18 +397,17 @@ export default function HomeScreen() {
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedDraftPulse, setSelectedDraftPulse] = useState<ProactivePulseItem | null>(null);
   const [rhythmArtifact, setRhythmArtifact] = useState<ArtifactRecord | null>(null);
-  const [rhythmTick, setRhythmTick] = useState(0);
+  const [rhythmTick, setRhythmTick] = useState(() => Date.now());
   const [exportingPdf, setExportingPdf] = useState(false);
 
   // Refresh time-aware Home rhythm & next-class countdown every 60s
   useEffect(() => {
-    const id = setInterval(() => setRhythmTick((n) => n + 1), 60_000);
+    const id = setInterval(() => setRhythmTick(Date.now()), 60_000);
     return () => clearInterval(id);
   }, []);
 
   // Top Wslh quick sheets
   const [attendanceOpen, setAttendanceOpen] = useState(false);
-  const [homeworkOpen, setHomeworkOpen] = useState(false);
   const [behaviorOpen, setBehaviorOpen] = useState(false);
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
   const [dutyOpen, setDutyOpen] = useState(false);
@@ -383,13 +429,14 @@ export default function HomeScreen() {
         setQuickCaptureOpen(false);
         setTaskCreateOpen(false);
         setObsCreateOpen(false);
-        setGraphOpen(false);
+        setVoiceMultiOpen(false);
+        setNoticeColOpen(false);
+        setCareRadarOpen(false);
         setFactsOpen(false);
         setProactiveSettingsOpen(false);
         setDeliveryPolicyOpen(false);
         setTeachingNotesOpen(false);
         setAttendanceOpen(false);
-        setHomeworkOpen(false);
         setBehaviorOpen(false);
         setQuickNoteOpen(false);
         setDutyOpen(false);
@@ -595,14 +642,69 @@ export default function HomeScreen() {
     }
     return out;
   }, [artifactsQuery.data]);
-  const nextSlot = todayTimetable[0] ?? null;
+  const effectiveTodayTimetable = useMemo(() => {
+    const eff = tempScheduleQuery.data?.effective_slots;
+    if (Array.isArray(eff) && eff.length > 0) {
+      const nowBj = new Date(rhythmTick + 8 * 3600_000);
+      const jsDay = nowBj.getUTCDay();
+      const todayDow = jsDay === 0 ? 7 : jsDay;
+      return eff
+        .filter((s) => Number(s.day_of_week) === todayDow && !s.is_cancelled)
+        .map((s, idx) => ({
+          id: s.input_id || `eff-${s.day_of_week}-${s.period}-${idx}`,
+          day_of_week: Number(s.day_of_week) || todayDow,
+          period: Number(s.period) || idx + 1,
+          subject: s.subject || '课程',
+          class_name: s.class_name || '',
+          notes: [s.override_badge ? `[${s.override_badge}]` : null, s.notes || null]
+            .filter(Boolean)
+            .join(' ') || null,
+          updated_at: null,
+        }))
+        .sort((a, b) => (a.period ?? 99) - (b.period ?? 99));
+    }
+    return todayTimetable;
+  }, [rhythmTick, tempScheduleQuery.data?.effective_slots, todayTimetable]);
+
+  const nextSlot = useMemo(() => {
+    if (effectiveTodayTimetable.length === 0) return null;
+    const nowBj = new Date(rhythmTick + 8 * 3600_000);
+    const nowMins = nowBj.getUTCHours() * 60 + nowBj.getUTCMinutes();
+    const periodEnds: Record<number, number> = {
+      1: 525,
+      2: 580,
+      3: 645,
+      4: 700,
+      5: 885,
+      6: 940,
+      7: 995,
+      8: 1050,
+    };
+    const upcoming = effectiveTodayTimetable.find((slot) => {
+      const p = typeof slot.period === 'number' ? slot.period : null;
+      return (p !== null ? (periodEnds[p] ?? 1080) : 1080) > nowMins;
+    });
+    return upcoming ?? effectiveTodayTimetable[0];
+  }, [effectiveTodayTimetable, rhythmTick]);
+
+  const pendingNoticeCollection = useMemo(() => {
+    const cols = noticeCollectionsQuery.data?.collections ?? [];
+    for (const c of cols) {
+      const pending = c.students.filter((s) => !s.submitted).length;
+      if (pending > 0) return { checklist: c, pending };
+    }
+    return null;
+  }, [noticeCollectionsQuery.data?.collections]);
+
+  const careRadarFlaggedCount = careRadarSummaryQuery.data?.radar?.cards?.length ?? 0;
+
   const nextCal = upcomingCalendar[0] ?? null;
 
   const dayRhythm = useMemo(
     () => {
       void rhythmTick;
       return computeDayRhythm({
-        todayTimetable,
+        todayTimetable: effectiveTodayTimetable,
         pendingTasks,
         reviewTasks,
         artifacts: artifactsQuery.data ?? [],
@@ -615,10 +717,10 @@ export default function HomeScreen() {
     [
       absentToday,
       artifactsQuery.data,
+      effectiveTodayTimetable,
       pendingTasks,
       reviewTasks,
       rhythmTick,
-      todayTimetable,
       urgentRisks.length,
       wslh.activeClassName,
       wslh.linked,
@@ -1115,6 +1217,7 @@ export default function HomeScreen() {
             />
             <PreClassOnStageCard
               className={nextSlot?.class_name ?? undefined}
+              defaultExpanded={dayRhythm.isClassInProgress || dayRhythm.phase === 'recess'}
               onOpenChatWithPrompt={(prompt) => openChat({ prompt })}
             />
             {onboardingLoaded && !onboardingState.checklistDismissed ? (
@@ -1213,34 +1316,16 @@ export default function HomeScreen() {
               {(
                 [
                   {
+                    key: 'quick_capture',
+                    label: '快记',
+                    icon: 'mic.badge.plus' as const,
+                    onPress: () => setQuickCaptureOpen(true),
+                  },
+                  {
                     key: 'snap',
                     label: '一键上传',
                     icon: 'arrow.up.doc' as const,
                     onPress: () => setQuickSnapOpen(true),
-                  },
-                  {
-                    key: 'voice_multi',
-                    label: '语音连说',
-                    icon: 'mic.badge.plus' as const,
-                    onPress: () => setVoiceMultiOpen(true),
-                  },
-                  {
-                    key: 'notice_col',
-                    label: '通知清点',
-                    icon: 'checklist' as const,
-                    onPress: () => setNoticeColOpen(true),
-                  },
-                  {
-                    key: 'care_radar',
-                    label: '关心雷达',
-                    icon: 'heart.text.square' as const,
-                    onPress: () => setCareRadarOpen(true),
-                  },
-                  {
-                    key: 'live',
-                    label: '课堂实录',
-                    icon: 'waveform.path.ecg' as const,
-                    onPress: () => router.push('/classroom-live' as Href),
                   },
                   {
                     key: 'schedule',
@@ -1322,7 +1407,7 @@ export default function HomeScreen() {
                     accessibilityRole="button"
                     onPress={() => {
                       triggerLightHaptic();
-                      router.push('/(tabs)/tasks' as Href);
+                      router.push('/(tabs)/tasks?tab=notices' as Href);
                     }}
                     style={styles.metricCell}>
                     <RollingNumber
@@ -1365,7 +1450,7 @@ export default function HomeScreen() {
                     accessibilityRole="button"
                     onPress={() => {
                       triggerLightHaptic();
-                      router.push('/(tabs)/tasks' as Href);
+                      router.push('/(tabs)/tasks?tab=notices' as Href);
                     }}
                     style={styles.metricCell}>
                     <RollingNumber
@@ -1482,10 +1567,36 @@ export default function HomeScreen() {
             {((nextSlot && dayRhythm.phase === 'evening') ||
               nextCal ||
               reviewTasks.length > 0 ||
+              Boolean(pendingNoticeCollection) ||
+              careRadarFlaggedCount > 0 ||
               (wslh.linked && (absentToday > 0 || urgentRisks.length > 0))) ? (
               <View style={{ gap: spacing.xs }}>
                 <SectionHeader title="当前焦点" />
                 <GroupedList variant="flat">
+                  {pendingNoticeCollection ? (
+                    <Row
+                      title={`通知清点：${pendingNoticeCollection.checklist.title}`}
+                      subtitle={`${pendingNoticeCollection.checklist.class_name} · 还有 ${pendingNoticeCollection.pending} 人未交`}
+                      icon="checklist"
+                      iconTone="accent"
+                      trailing={<Pill label={`未交 ${pendingNoticeCollection.pending}`} tone="accent" />}
+                      chevron
+                      onPress={() => setNoticeColOpen(true)}
+                    />
+                  ) : null}
+
+                  {careRadarFlaggedCount > 0 ? (
+                    <Row
+                      title={`跨源关心雷达：${careRadarFlaggedCount} 位学生建议了解`}
+                      subtitle="近 14 天命中 2 类以上独立来源异动，点击查看并跟进"
+                      icon="heart.text.square"
+                      iconTone="accent"
+                      trailing={<Pill label="多维关注" tone="warning" />}
+                      chevron
+                      onPress={() => setCareRadarOpen(true)}
+                    />
+                  ) : null}
+
                   {wslh.linked && absentToday > 0 ? (
                     <Row
                       title={`今日有 ${absentToday} 名学生缺勤`}
@@ -1572,7 +1683,7 @@ export default function HomeScreen() {
                 <SectionHeader
                   title="最近生成的文档"
                   actionLabel="全部文件"
-                  onAction={() => router.push('/(tabs)/tasks' as Href)}
+                  onAction={() => router.push('/(tabs)/tasks?tab=artifacts' as Href)}
                 />
                 <ChatFileCardGroup files={recentGeneratedFiles} workspaceId={workspaceId} />
               </View>
@@ -1654,7 +1765,6 @@ export default function HomeScreen() {
           await query.refetch();
         }}
       />
-      <ClassGraphSheet visible={graphOpen} onClose={() => setGraphOpen(false)} />
 
       <Sheet
         visible={quickCaptureOpen}
@@ -1662,14 +1772,44 @@ export default function HomeScreen() {
         onClose={() => setQuickCaptureOpen(false)}>
         <GroupedList variant="flat">
           <Row
+            title="30 秒语音连说多生快记"
+            subtitle={
+              activeOfflineVoiceDrafts.length > 0
+                ? `有 ${activeOfflineVoiceDrafts.length} 条离线语音草稿待恢复 · 一次拆解多人观察/积分/家校`
+                : '一次口述多名学生表现，自动拆解观察、积分、师徒与家校记录'
+            }
+            icon="mic.badge.plus"
+            iconTone="accent"
+            trailing={
+              activeOfflineVoiceDrafts.length > 0 ? (
+                <Pill label={`草稿 ${activeOfflineVoiceDrafts.length}`} tone="warning" />
+              ) : null
+            }
+            chevron
+            onPress={() => {
+              setQuickCaptureOpen(false);
+              setVoiceMultiOpen(true);
+            }}
+          />
+          <Row
             title="一句话记多件事"
-            subtitle="语音或打字一次拆成观察、积分、值日与待办"
+            subtitle="文字或拍照一次拆成观察、积分、值日与待办"
             icon="sparkles"
             iconTone="accent"
             chevron
             onPress={() => {
               setQuickCaptureOpen(false);
               setBatchIntakeOpen(true);
+            }}
+          />
+          <Row
+            title="课堂实录"
+            subtitle="开始课堂录音并后台自动生成总结、思维图谱与课后练习"
+            icon="waveform.path.ecg"
+            chevron
+            onPress={() => {
+              setQuickCaptureOpen(false);
+              router.push('/classroom-live' as Href);
             }}
           />
           {wslh.linked ? (
@@ -2029,7 +2169,7 @@ export default function HomeScreen() {
       <QuickSnapSheet
         visible={quickSnapOpen}
         onClose={() => setQuickSnapOpen(false)}
-        todayTimetable={todayTimetable}
+        todayTimetable={effectiveTodayTimetable}
         students={students}
         onOpenCalendarImport={(photoUri, fileName) => {
           router.push({
@@ -2112,6 +2252,22 @@ export default function HomeScreen() {
               ))}
             </GroupedList>
           ) : null}
+          {activeOfflineVoiceDrafts.length > 0 ? (
+            <GroupedList variant="flat" footer="离线语音草稿仅在确认入账后清理，不会丢录音。">
+              <Row
+                title={`离线语音草稿箱（${activeOfflineVoiceDrafts.length} 条）`}
+                subtitle="恢复信号后点此一键转写并确认入账"
+                icon="waveform.badge.mic"
+                iconTone="accent"
+                trailing={<Pill label="去恢复" tone="accent" />}
+                chevron
+                onPress={() => {
+                  setOutboxSheetOpen(false);
+                  setVoiceMultiOpen(true);
+                }}
+              />
+            </GroupedList>
+          ) : null}
           {wslh.linked && offlineQueue.items.length > 0 ? (
             <GroupedList variant="flat">
               {offlineQueue.items.map((item) => (
@@ -2151,7 +2307,6 @@ export default function HomeScreen() {
       {wslh.linked ? (
         <>
           <WslhAttendanceSheet visible={attendanceOpen} onClose={() => setAttendanceOpen(false)} />
-          <WslhHomeworkSheet visible={homeworkOpen} onClose={() => setHomeworkOpen(false)} />
           <WslhBehaviorSheet visible={behaviorOpen} onClose={() => setBehaviorOpen(false)} />
           <WslhQuickNoteSheet visible={quickNoteOpen} onClose={() => setQuickNoteOpen(false)} />
           <WslhDutySheet visible={dutyOpen} onClose={() => setDutyOpen(false)} />

@@ -17,16 +17,19 @@ import {
 
 interface PreClassOnStageCardProps {
   className?: string;
+  defaultExpanded?: boolean;
   onOpenChatWithPrompt: (prompt: string) => void;
 }
 
 export function PreClassOnStageCard({
   className,
+  defaultExpanded = false,
   onOpenChatWithPrompt,
 }: PreClassOnStageCardProps) {
   const { colors, radii, spacing, typography } = useTheme();
   const router = useRouter();
   const query = useClassTrendsAndPreClassQuery({ className });
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [radarExpanded, setRadarExpanded] = useState(false);
   const [radarTab, setRadarTab] = useState<'slip' | 'rise' | 'stubborn'>('slip');
 
@@ -45,21 +48,49 @@ export function PreClassOnStageCard({
   const stubbornCount = trends.stubborn_topics.length;
 
   return (
-    <Card variant="elevated" padding="md">
+    <Card variant={expanded ? 'elevated' : 'surface'} padding={expanded ? 'md' : 'sm'}>
       <View style={{ gap: spacing.sm }}>
-        {/* Header */}
-        <View style={styles.rowBetween}>
+        {/* Header — Compact 1-Row Summary When Collapsed So Home Never Stacks Competing Hero Cards */}
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            triggerSelectionHaptic();
+            setExpanded((v) => !v);
+          }}
+          style={styles.rowBetween}>
           <View style={styles.titleRow}>
-            <SymbolIcon name="bolt.fill" size={15} color={colors.accent} />
-            <Text style={[typography.headline, { color: colors.text }]}>
+            <SymbolIcon name="bolt.fill" size={14} color={colors.accent} />
+            <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
               课前 60 秒上场卡
             </Text>
           </View>
           <View style={styles.pillRow}>
-            <Pill label={brief.slot_label} tone="accent" />
             <Pill label={`${brief.class_name} · ${brief.subject}`} tone="neutral" />
+            <Pill label={brief.slot_label} tone="accent" />
+            <SymbolIcon
+              name={expanded ? 'chevron.up' : 'chevron.down'}
+              size={12}
+              color={colors.textDim}
+            />
           </View>
-        </View>
+        </Pressable>
+
+        {!expanded ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerSelectionHaptic();
+              setExpanded(true);
+            }}>
+            <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+              {brief.review_topics.length > 0
+                ? `回讲：${brief.review_topics.map((t) => t.topic).slice(0, 2).join('、')}`
+                : '点此展开本节回讲重点、分层点名与趋势雷达'}
+              {slipCount > 0 ? ` · 关注滑坡 ${slipCount} 人` : ''}
+            </Text>
+          </Pressable>
+        ) : (
+          <>
 
         {/* Last lesson carryover if present */}
         {brief.last_lesson_carryover ? (
@@ -370,6 +401,8 @@ export function PreClassOnStageCard({
             )}
           </View>
         ) : null}
+          </>
+        )}
       </View>
     </Card>
   );

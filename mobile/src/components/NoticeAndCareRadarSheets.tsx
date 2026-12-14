@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Clipboard from 'expo-clipboard';
 import * as ImagePicker from 'expo-image-picker';
 import { type Href, useRouter } from 'expo-router';
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -23,7 +23,12 @@ import {
   mutateNoticeCollectionApi,
   type NoticeCollectionChecklist,
 } from '@/api';
-import { queryKeys } from '@/state/queries';
+import {
+  queryKeys,
+  useProactiveRuleMutation,
+  useProactiveTransparencyQuery,
+} from '@/state/queries';
+import { ParentTalkBriefSheet } from '@/components/ParentTalkBriefSheet';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import {
@@ -44,12 +49,14 @@ interface NoticeCollectionSheetProps {
   visible: boolean;
   onClose: () => void;
   defaultClassName?: string;
+  initialCollectionId?: string | null;
 }
 
 export function NoticeCollectionSheet({
   visible,
   onClose,
   defaultClassName,
+  initialCollectionId,
 }: NoticeCollectionSheetProps) {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
@@ -58,9 +65,21 @@ export function NoticeCollectionSheet({
 
   const [noticeText, setNoticeText] = useState('');
   const [creating, setCreating] = useState(false);
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const [activeIdOverride, setActiveIdOverride] = useState<{
+    initKey: string;
+    id: string | null;
+  } | null>(null);
   const [batchSpoken, setBatchSpoken] = useState('');
   const [mutating, setMutating] = useState(false);
+
+  const initKey = `${visible ? '1' : '0'}:${initialCollectionId ?? ''}`;
+  const activeId =
+    activeIdOverride && activeIdOverride.initKey === initKey
+      ? activeIdOverride.id
+      : (initialCollectionId ?? null);
+  const setActiveId = (id: string | null) => {
+    setActiveIdOverride({ initKey, id });
+  };
 
   const query = useQuery({
     queryKey: ['notice-collections', workspaceId],
@@ -95,7 +114,7 @@ export function NoticeCollectionSheet({
       ]);
       triggerSuccessHaptic();
       showToast(
-        `已生成「${res.checklist.title}」清点卡（${res.checklist.students.length}人）并同步待办`,
+        `已生成「${res.checklist.title}」清点卡（${res.checklist.students.length}人）${res.checklist.linked_task_id ? '并同步待办' : ''}`,
         'success',
       );
     } catch (err) {
@@ -412,7 +431,42 @@ export function CareRadarSheet({ visible, onClose, className }: CareRadarSheetPr
     retry: false,
   });
 
+  const proactiveQuery = useProactiveTransparencyQuery(visible);
+  const proactiveRuleMutation = useProactiveRuleMutation();
+  const [localMutedNames, setLocalMutedNames] = useState<string[]>([]);
+  const [showMutedSection, setShowMutedSection] = useState(false);
+  const [mutingName, setMutingName] = useState<string | null>(null);
+  const [talkTarget, setTalkTarget] = useState<{
+    studentId: string;
+    studentName: string;
+    className?: string;
+  } | null>(null);
+
   const radar = query.data?.radar ?? null;
+
+  const mutedNameSet = useMemo(() => {
+    const set = new Set<string>(localMutedNames);
+    const refNowMs = proactiveQuery.dataUpdatedAt;
+    for (const rule of proactiveQuery.data?.muted_entities ?? []) {
+      const target = String(rule.target || '').trim();
+      if (!target) continue;
+      if (rule.expires_at && refNowMs > 0) {
+        const expMs = Date.parse(rule.expires_at);
+        if (Number.isFinite(expMs) && expMs <= refNowMs) continue;
+      }
+      set.add(target);
+    }
+    return set;
+  }, [localMutedNames, proactiveQuery.data?.muted_entities, proactiveQuery.dataUpdatedAt]);
+
+  const activeCards = useMemo(
+    () => (radar?.cards ?? []).filter((c) => !mutedNameSet.has(c.name)),
+    [radar?.cards, mutedNameSet],
+  );
+  const mutedCards = useMemo(
+    () => (radar?.cards ?? []).filter((c) => mutedNameSet.has(c.name)),
+    [radar?.cards, mutedNameSet],
+  );
 
   const handleCopyDraft = async (name: string, draft: string) => {
     await Clipboard.setStringAsync(draft);
@@ -420,121 +474,252 @@ export function CareRadarSheet({ visible, onClose, className }: CareRadarSheetPr
     showToast(`已复制 ${name} 家校破冰草稿（仅草稿，请核对后手动发送）`, 'success');
   };
 
-  return (
-    <Sheet visible={visible} onClose={onClose} title="班主任跨源关心雷达（近 14 天）">
-      <ScrollView style={{ maxHeight: 560 }} contentContainerStyle={{ gap: spacing.sm, paddingBottom: 20 }}>
-        <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 18 }]}>
-          严格遵循「单一事件不打扰」原则：仅当同一学生在近 14 天同时命中 2 类以上跨源异动（请假/缺交/成绩暗滑/同伴情绪/家校联系）时才温和提醒。
-        </Text>
+  const handleMarkFollowedUp = async (studentName: string) => {
+    if (mutingName) return;
+    setMutingName(studentName);
+    try {
+      await proactiveRuleMutation.mutateAsync({
+        op: 'mute_entity',
+        target: studentName,
+        reason: '已在关心雷达完成跟进',
+        days: 14,
+      });
+      setLocalMutedNames((prev) => (prev.includes(studentName) ? prev : [...prev, studentName]));
+      triggerSuccessHaptic();
+      showToast(`已标记 ${studentName} 已跟进，14 天内暂不重复提醒`, 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '标记已跟进失败', 'error');
+    } finally {
+      setMutingName(null);
+    }
+  };
 
-        {query.isLoading && !radar ? (
-          <View style={styles.centerBox}>
-            <ActivityIndicator size="small" color={colors.accent} />
-            <Text style={[typography.caption1, { color: colors.textMuted }]}>正在交叉扫描近 14 天全源记录…</Text>
-          </View>
-        ) : query.isError ? (
-          <Card variant="soft" padding="md">
-            <View style={{ gap: 8 }}>
-              <Text style={[typography.subheadline, { color: colors.danger, fontWeight: '700' }]}>
-                关心雷达加载失败
-              </Text>
-              <Text style={[typography.caption1, { color: colors.textMuted }]}>
-                {query.error instanceof Error ? query.error.message : '网络或云端服务暂不可用，请重试'}
-              </Text>
-              <Button
-                title="重试扫描"
-                size="sm"
-                variant="secondary"
-                onPress={() => void query.refetch()}
-                fullWidth
-              />
+  const handleRestoreCare = async (studentName: string) => {
+    if (mutingName) return;
+    setMutingName(studentName);
+    try {
+      await proactiveRuleMutation.mutateAsync({
+        op: 'unmute_entity',
+        target: studentName,
+      });
+      setLocalMutedNames((prev) => prev.filter((n) => n !== studentName));
+      triggerSuccessHaptic();
+      showToast(`已恢复关注 ${studentName}`, 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '恢复关注失败', 'error');
+    } finally {
+      setMutingName(null);
+    }
+  };
+
+  return (
+    <>
+      <Sheet visible={visible} onClose={onClose} title="班主任跨源关心雷达（近 14 天）">
+        <ScrollView style={{ maxHeight: 560 }} contentContainerStyle={{ gap: spacing.sm, paddingBottom: 20 }}>
+          <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 18 }]}>
+            严格遵循「单一事件不打扰」原则：仅当同一学生在近 14 天同时命中 2 类以上独立来源异动时才温和提醒，支持直接跟进或暂缓 14 天。
+          </Text>
+
+          {query.isLoading && !radar ? (
+            <View style={styles.centerBox}>
+              <ActivityIndicator size="small" color={colors.accent} />
+              <Text style={[typography.caption1, { color: colors.textMuted }]}>正在交叉扫描近 14 天全源记录…</Text>
             </View>
-          </Card>
-        ) : !radar || radar.cards.length === 0 ? (
-          <EmptyState
-            icon="heart.text.square"
-            title="全班近期状态平稳"
-            message={radar?.summary_line || '近 14 天暂无同时命中多维异动的学生，无需过度焦虑。'}
-          />
-        ) : (
-          <>
-            <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '700' }]}>
-              {radar.summary_line}
-            </Text>
-            {radar.cards.map((card) => (
-              <Card key={card.student_id} padding="md">
-                <View style={{ gap: 8 }}>
-                  <View style={styles.rowBetween}>
+          ) : query.isError ? (
+            <Card variant="soft" padding="md">
+              <View style={{ gap: 8 }}>
+                <Text style={[typography.subheadline, { color: colors.danger, fontWeight: '700' }]}>
+                  关心雷达加载失败
+                </Text>
+                <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                  {query.error instanceof Error ? query.error.message : '网络或云端服务暂不可用，请重试'}
+                </Text>
+                <Button
+                  title="重试扫描"
+                  size="sm"
+                  variant="secondary"
+                  onPress={() => void query.refetch()}
+                  fullWidth
+                />
+              </View>
+            </Card>
+          ) : !radar || (activeCards.length === 0 && mutedCards.length === 0) ? (
+            <EmptyState
+              icon="heart.text.square"
+              title="全班近期状态平稳"
+              message={radar?.summary_line || '近 14 天暂无同时命中多维异动的学生，无需过度焦虑。'}
+            />
+          ) : (
+            <>
+              <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '700' }]}>
+                {activeCards.length > 0
+                  ? `当前待跟进 ${activeCards.length} 位${mutedCards.length > 0 ? ` · 已跟进暂缓 ${mutedCards.length} 位` : ''}`
+                  : `本轮 ${mutedCards.length} 位关注学生均已标记跟进`}
+              </Text>
+              {activeCards.map((card) => (
+                <Card key={card.student_id} padding="md">
+                  <View style={{ gap: 8 }}>
+                    <View style={styles.rowBetween}>
+                      <Pressable
+                        onPress={() => {
+                          triggerLightHaptic();
+                          onClose();
+                          router.push(`/student/${encodeURIComponent(card.student_id)}` as Href);
+                        }}
+                        style={styles.titleRow}>
+                        <Text style={[typography.headline, { color: colors.text, fontWeight: '700' }]}>
+                          {card.name}
+                        </Text>
+                        <Pill
+                          label={card.care_level === 'priority' ? '优先温和了解' : '多维关注'}
+                          tone={card.care_level === 'priority' ? 'danger' : 'warning'}
+                        />
+                      </Pressable>
+                      <Pressable
+                        onPress={() => {
+                          triggerLightHaptic();
+                          onClose();
+                          router.push(`/student/${encodeURIComponent(card.student_id)}` as Href);
+                        }}>
+                        <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
+                          看档案 →
+                        </Text>
+                      </Pressable>
+                    </View>
+
+                    <View style={styles.pillWrap}>
+                      {card.signal_labels.map((lbl) => (
+                        <Pill key={lbl} label={lbl} tone="neutral" />
+                      ))}
+                    </View>
+
+                    <Text style={[typography.caption1, { color: colors.text, lineHeight: 18 }]}>
+                      {card.summary_line}
+                    </Text>
+
+                    {/* Chronological timeline */}
+                    <View
+                      style={[
+                        styles.timelineBox,
+                        { backgroundColor: colors.surfaceSoft, borderColor: colors.separator, borderRadius: radii.sm },
+                      ]}>
+                      {card.timeline.slice(0, 4).map((pt, idx) => (
+                        <Text key={idx} style={[typography.caption2, { color: colors.textMuted, lineHeight: 17 }]}>
+                          • {pt.date} [{pt.category_label}] {pt.summary}
+                        </Text>
+                      ))}
+                    </View>
+
+                    {/* 3-step talk outline */}
+                    <View style={{ gap: 3 }}>
+                      <Text style={[typography.caption2, { color: colors.textDim, fontWeight: '700' }]}>
+                        温和约谈提纲：
+                      </Text>
+                      {card.talk_outline.map((step, idx) => (
+                        <Text key={idx} style={[typography.caption2, { color: colors.textMuted, lineHeight: 17 }]}>
+                          {step}
+                        </Text>
+                      ))}
+                    </View>
+
+                    <View style={styles.actionRow}>
+                      <View style={{ flex: 1 }}>
+                        <Button
+                          title="谈话速览"
+                          icon="person.2.wave.2"
+                          size="sm"
+                          variant="primary"
+                          onPress={() => {
+                            triggerLightHaptic();
+                            setTalkTarget({
+                              studentId: card.student_id,
+                              studentName: card.name,
+                              className: card.class_name,
+                            });
+                          }}
+                          fullWidth
+                        />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Button
+                          title={mutingName === card.name ? '处理中…' : '已跟进(14天)'}
+                          icon="checkmark.circle"
+                          size="sm"
+                          variant="secondary"
+                          disabled={mutingName === card.name}
+                          onPress={() => void handleMarkFollowedUp(card.name)}
+                          fullWidth
+                        />
+                      </View>
+                    </View>
+
+                    <Button
+                      title="复制温和家校破冰草稿（绝不外发）"
+                      icon="doc.on.clipboard"
+                      size="sm"
+                      variant="secondary"
+                      onPress={() => void handleCopyDraft(card.name, card.parent_icebreaker_draft)}
+                      fullWidth
+                    />
+                  </View>
+                </Card>
+              ))}
+
+              {mutedCards.length > 0 ? (
+                <Card variant="soft" padding="sm">
+                  <View style={{ gap: 8 }}>
                     <Pressable
                       onPress={() => {
-                        triggerLightHaptic();
-                        onClose();
-                        router.push(`/student/${encodeURIComponent(card.student_id)}` as Href);
+                        triggerSelectionHaptic();
+                        setShowMutedSection((v) => !v);
                       }}
-                      style={styles.titleRow}>
-                      <Text style={[typography.headline, { color: colors.text, fontWeight: '700' }]}>
-                        {card.name}
+                      style={styles.rowBetween}>
+                      <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+                        已跟进 / 暂缓提醒（{mutedCards.length} 位）
                       </Text>
-                      <Pill
-                        label={card.care_level === 'priority' ? '优先温和了解' : '多维关注'}
-                        tone={card.care_level === 'priority' ? 'danger' : 'warning'}
-                      />
+                      <Text style={[typography.caption2, { color: colors.accent }]}>
+                        {showMutedSection ? '收起' : '展开'}
+                      </Text>
                     </Pressable>
-                    <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
-                      看档案 →
-                    </Text>
+                    {showMutedSection
+                      ? mutedCards.map((mc) => (
+                          <View key={mc.student_id} style={styles.rowBetween}>
+                            <Text style={[typography.caption1, { color: colors.text }]}>
+                              {mc.name} · {mc.signal_labels.slice(0, 2).join(' / ')}
+                            </Text>
+                            <Pressable
+                              disabled={mutingName === mc.name}
+                              onPress={() => void handleRestoreCare(mc.name)}>
+                              <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
+                                恢复关注
+                              </Text>
+                            </Pressable>
+                          </View>
+                        ))
+                      : null}
                   </View>
-
-                  <View style={styles.pillWrap}>
-                    {card.signal_labels.map((lbl) => (
-                      <Pill key={lbl} label={lbl} tone="neutral" />
-                    ))}
-                  </View>
-
-                  <Text style={[typography.caption1, { color: colors.text, lineHeight: 18 }]}>
-                    {card.summary_line}
-                  </Text>
-
-                  {/* Chronological timeline */}
-                  <View
-                    style={[
-                      styles.timelineBox,
-                      { backgroundColor: colors.surfaceSoft, borderColor: colors.separator, borderRadius: radii.sm },
-                    ]}>
-                    {card.timeline.slice(0, 4).map((pt, idx) => (
-                      <Text key={idx} style={[typography.caption2, { color: colors.textMuted, lineHeight: 17 }]}>
-                        • {pt.date} [{pt.category_label}] {pt.summary}
-                      </Text>
-                    ))}
-                  </View>
-
-                  {/* 3-step talk outline */}
-                  <View style={{ gap: 3 }}>
-                    <Text style={[typography.caption2, { color: colors.textDim, fontWeight: '700' }]}>
-                      温和约谈提纲：
-                    </Text>
-                    {card.talk_outline.map((step, idx) => (
-                      <Text key={idx} style={[typography.caption2, { color: colors.textMuted, lineHeight: 17 }]}>
-                        {step}
-                      </Text>
-                    ))}
-                  </View>
-
-                  <Button
-                    title="复制温和家校破冰草稿（绝不外发）"
-                    icon="doc.on.clipboard"
-                    size="sm"
-                    variant="secondary"
-                    onPress={() => void handleCopyDraft(card.name, card.parent_icebreaker_draft)}
-                    fullWidth
-                  />
-                </View>
-              </Card>
-            ))}
-          </>
-        )}
-      </ScrollView>
-    </Sheet>
+                </Card>
+              ) : null}
+            </>
+          )}
+        </ScrollView>
+      </Sheet>
+      <ParentTalkBriefSheet
+        visible={Boolean(talkTarget)}
+        workspaceId={workspaceId}
+        studentId={talkTarget?.studentId}
+        studentName={talkTarget?.studentName ?? ''}
+        className={talkTarget?.className}
+        onClose={() => setTalkTarget(null)}
+        onLogged={() => {
+          if (talkTarget?.studentName) {
+            void handleMarkFollowedUp(talkTarget.studentName);
+          }
+        }}
+      />
+    </>
   );
 }
 
@@ -542,6 +727,10 @@ const styles = StyleSheet.create({
   centerBox: {
     paddingVertical: 28,
     alignItems: 'center',
+    gap: 8,
+  },
+  actionRow: {
+    flexDirection: 'row',
     gap: 8,
   },
   textArea: {

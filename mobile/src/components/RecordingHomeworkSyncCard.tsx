@@ -24,12 +24,14 @@ interface RecordingHomeworkSyncCardProps {
   workspaceId: string | null;
   recordingId: string | null;
   onOpenChatWithPrompt: (prompt: string) => void;
+  quickQuizPrompt?: string | null;
 }
 
 export function RecordingHomeworkSyncCard({
   workspaceId,
   recordingId,
   onOpenChatWithPrompt,
+  quickQuizPrompt,
 }: RecordingHomeworkSyncCardProps) {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
@@ -105,7 +107,7 @@ export function RecordingHomeworkSyncCard({
           <View style={styles.titleRow}>
             <SymbolIcon name="arrow.triangle.branch" size={14} color={colors.accent} />
             <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
-              实录卡壳点回流图谱 · 今晚分层作业
+              课后巩固与练习
             </Text>
           </View>
           {activeResult?.applied ? <Pill label="已回流图谱" tone="success" /> : null}
@@ -116,15 +118,34 @@ export function RecordingHomeworkSyncCard({
             <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 18 }]}>
               自动从本节课堂实录与复盘中抽取高频卡壳知识点和易错点，结合全班融合图谱分层，一键回流并出今晚作业。
             </Text>
-            <Button
-              title={busy ? '正在抽取卡壳点与分层方案…' : '抽取本节卡壳点与今晚分层作业'}
-              icon="sparkles"
-              size="sm"
-              loading={busy}
-              disabled={busy}
-              onPress={() => void handleAnalyze()}
-              fullWidth
-            />
+            <View style={styles.btnRow}>
+              <View style={{ flex: 1 }}>
+                <Button
+                  title={busy ? '正在抽取…' : '抽取卡壳点与分层作业'}
+                  icon="sparkles"
+                  size="sm"
+                  loading={busy}
+                  disabled={busy}
+                  onPress={() => void handleAnalyze()}
+                  fullWidth
+                />
+              </View>
+              {quickQuizPrompt ? (
+                <View style={{ flex: 1 }}>
+                  <Button
+                    title="下节 3 题小练"
+                    icon="text.bubble"
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      onOpenChatWithPrompt(quickQuizPrompt);
+                    }}
+                    fullWidth
+                  />
+                </View>
+              ) : null}
+            </View>
           </>
         ) : (
           <View style={{ gap: spacing.sm }}>
@@ -220,6 +241,19 @@ export function RecordingHomeworkSyncCard({
                 />
               </View>
             </View>
+            {quickQuizPrompt ? (
+              <Button
+                title="按本节总结生成下节课 3 题小练"
+                icon="text.bubble"
+                size="sm"
+                variant="secondary"
+                onPress={() => {
+                  triggerLightHaptic();
+                  onOpenChatWithPrompt(quickQuizPrompt);
+                }}
+                fullWidth
+              />
+            ) : null}
           </View>
         )}
       </View>

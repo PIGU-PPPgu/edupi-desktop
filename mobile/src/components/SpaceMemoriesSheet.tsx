@@ -2,7 +2,11 @@ import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { type MemoryRecord } from '@/api';
-import { useMemoriesQuery, useUpsertMemoryMutation } from '@/state/queries';
+import {
+  useAgentMemoryMutation,
+  useMemoriesQuery,
+  useUpsertMemoryMutation,
+} from '@/state/queries';
 import { useTheme } from '@/theme';
 import {
   Button,
@@ -21,10 +25,11 @@ import {
 } from '@/ui';
 
 const CATEGORIES = [
-  { key: 'teaching', label: '教学偏好' },
-  { key: 'class', label: '班级情况' },
-  { key: 'student', label: '学生关注' },
-  { key: 'general', label: '通用' },
+  { key: 'teaching', label: '教学习惯' },
+  { key: 'class', label: '班级规矩' },
+  { key: 'preferences', label: '个人偏好' },
+  { key: 'semester', label: '学期安排' },
+  { key: 'school', label: '学校要求' },
 ] as const;
 
 interface SpaceMemoriesSheetProps {
@@ -37,6 +42,7 @@ export function SpaceMemoriesSheet({ visible, onClose }: SpaceMemoriesSheetProps
   const { showToast } = useToast();
   const memoriesQuery = useMemoriesQuery(visible);
   const upsertMutation = useUpsertMemoryMutation();
+  const deleteMemoryMutation = useAgentMemoryMutation();
 
   const [editing, setEditing] = useState<MemoryRecord | 'new' | null>(null);
   const [category, setCategory] = useState('teaching');
@@ -50,8 +56,22 @@ export function SpaceMemoriesSheet({ visible, onClose }: SpaceMemoriesSheetProps
 
   const startEdit = (mem: MemoryRecord) => {
     setEditing(mem);
-    setCategory(mem.category || 'teaching');
+    const validKey = CATEGORIES.some((c) => c.key === mem.category) ? mem.category : 'teaching';
+    setCategory(validKey);
     setContent(mem.content);
+  };
+
+  const handleDelete = async () => {
+    if (!editing || editing === 'new' || deleteMemoryMutation.isPending) return;
+    try {
+      await deleteMemoryMutation.mutateAsync({ op: 'delete', memory_id: editing.memory_id });
+      triggerSuccessHaptic();
+      showToast('已删除该条教学记忆', 'success');
+      setEditing(null);
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '删除记忆失败', 'error');
+    }
   };
 
   const handleSave = async () => {
@@ -155,6 +175,16 @@ export function SpaceMemoriesSheet({ visible, onClose }: SpaceMemoriesSheetProps
             fullWidth
             size="lg"
           />
+          {editing !== 'new' ? (
+            <Button
+              title={deleteMemoryMutation.isPending ? '正在删除…' : '删除此条记忆'}
+              variant="secondary"
+              onPress={() => void handleDelete()}
+              loading={deleteMemoryMutation.isPending}
+              disabled={deleteMemoryMutation.isPending}
+              fullWidth
+            />
+          ) : null}
         </View>
       ) : (
         <View style={{ gap: spacing.lg }}>

@@ -11,17 +11,15 @@ import React, { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { fetchZhixueStatus } from '@/api';
-import { useWslhNoticesQuery, useWslhRecordingsQuery } from '@/api/wslh/queries';
+import { useWslhRecordingsQuery } from '@/api/wslh/queries';
 import { ClassGraphSheet } from '@/components/ClassGraphSheet';
 import { SourceHealthCard } from '@/components/SourceHealthCard';
-import { SpaceClassroomSheet } from '@/components/SpaceClassroomSheet';
 import { SpaceFactsSheet } from '@/components/SpaceFactsSheet';
 import { SpaceInsightsSheet } from '@/components/SpaceInsightsSheet';
 import { SpaceMaterialsSheet } from '@/components/SpaceMaterialsSheet';
 import { SpaceMemoriesSheet } from '@/components/SpaceMemoriesSheet';
 import { TeachingPrioritiesAndReflectionSheet } from '@/components/TeachingPrioritiesAndReflectionSheet';
 import { WslhQuickNoteSheet } from '@/components/WslhQuickNoteSheet';
-import { WslhNoticeLibrarySheet } from '@/components/WslhRiskAndNoticeSheets';
 import {
   useClassroomProfileQuery,
   useDashboardData,
@@ -62,7 +60,7 @@ export default function ArchiveScreen() {
   const router = useRouter();
   const { workspaceId } = useSession();
   const wslh = useWslhSession();
-  const { query, reviewTasks, students } = useDashboardData();
+  const { query, students } = useDashboardData();
 
   const materialsQuery = useMaterialsQuery(true);
   const memoriesQuery = useMemoriesQuery(true);
@@ -77,17 +75,14 @@ export default function ArchiveScreen() {
     retry: false,
   });
   const wslhRecordingsQuery = useWslhRecordingsQuery(wslh.linked);
-  const wslhNoticesQuery = useWslhNoticesQuery(wslh.linked);
 
   const [materialsOpen, setMaterialsOpen] = useState(false);
   const [memoriesOpen, setMemoriesOpen] = useState(false);
   const [factsOpen, setFactsOpen] = useState(false);
-  const [classroomOpen, setClassroomOpen] = useState(false);
   const [insightsOpen, setInsightsOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
   const [teachingNotesOpen, setTeachingNotesOpen] = useState(false);
   const [recordingsOpen, setRecordingsOpen] = useState(false);
-  const [noticeLibraryOpen, setNoticeLibraryOpen] = useState(false);
 
   const handleManualRefresh = useCallback(async () => {
     await Promise.all([
@@ -98,9 +93,7 @@ export default function ArchiveScreen() {
       classroomProfileQuery.refetch(),
       docTemplatesQuery.refetch(),
       zhixueQuery.refetch(),
-      ...(wslh.linked
-        ? [wslhRecordingsQuery.refetch(), wslhNoticesQuery.refetch()]
-        : []),
+      ...(wslh.linked ? [wslhRecordingsQuery.refetch()] : []),
     ]);
   }, [
     classroomProfileQuery,
@@ -110,7 +103,6 @@ export default function ArchiveScreen() {
     memoriesQuery,
     query,
     wslh.linked,
-    wslhNoticesQuery,
     wslhRecordingsQuery,
     zhixueQuery,
   ]);
@@ -123,7 +115,6 @@ export default function ArchiveScreen() {
   const pendingFactsCount = (factsQuery.data ?? []).filter(
     (f) => f.status === 'candidate' || f.status === 'held',
   ).length;
-  const totalReviewBadge = pendingFactsCount + reviewTasks.length;
 
   const zhixue = zhixueQuery.data;
   const latestZhixueSnap =
@@ -134,29 +125,24 @@ export default function ArchiveScreen() {
 
   const assetTiles: AssetTileItem[] = [
     {
-      key: 'materials',
-      title: '材料与课件',
-      meta: materialsCount > 0 ? `已沉淀 ${materialsCount} 份文档` : '教案 · 试卷 · PPT',
-      icon: 'folder.fill',
+      key: 'cloud_space',
+      title: '云空间',
+      meta: '全文检索 · 去重 · 回收站',
+      icon: 'icloud',
       onPress: () => {
         triggerLightHaptic();
-        setMaterialsOpen(true);
+        router.push('/cloud-space' as Href);
       },
     },
     {
-      key: 'zhixue',
-      title: '智学网学情',
-      meta: latestZhixueSnap
-        ? `${latestZhixueSnap.class_name} · ${latestZhixueSnap.month} · ${latestZhixueSnap.reports_count} 份`
-        : zhixue?.connected
-          ? '已直连 · 点击抓数'
-          : '扫码直连 · 月报 PDF',
-      icon: 'chart.bar.doc.horizontal.fill',
-      highlight: Boolean(zhixue?.connected),
-      badge: zhixue?.connected ? '已连' : undefined,
+      key: 'templates',
+      title: '文档模板库',
+      meta: templatesCount > 0 ? `已启用 ${templatesCount} 套版式` : '学案 · 分层作业 · 试卷',
+      icon: 'doc.richtext',
+      highlight: templatesCount > 0,
       onPress: () => {
         triggerLightHaptic();
-        router.push('/zhixue' as Href);
+        router.push('/templates' as Href);
       },
     },
     {
@@ -174,8 +160,8 @@ export default function ArchiveScreen() {
     },
     {
       key: 'focus_graph',
-      title: '重点与关系图谱',
-      meta: `${students.length} 名学生 · 周教学重点`,
+      title: '班级知识图谱',
+      meta: `${students.length} 名学生 · 掌握热图与关系`,
       icon: 'point.3.connected.trianglepath.dotted',
       onPress: () => {
         triggerLightHaptic();
@@ -207,9 +193,9 @@ export default function ArchiveScreen() {
     },
     {
       key: 'review',
-      label: '待我确认',
-      value: totalReviewBadge,
-      accent: totalReviewBadge > 0,
+      label: '待审事实',
+      value: pendingFactsCount,
+      accent: pendingFactsCount > 0,
       onPress: () => {
         triggerLightHaptic();
         setFactsOpen(true);
@@ -382,31 +368,10 @@ export default function ArchiveScreen() {
       {/* M84-A: Multi-Source Connection Health (Collapsed by default when healthy) */}
       <SourceHealthCard workspaceId={workspaceId} />
 
-      {/* 3. Compact Teaching Archives (Pure Records Only) */}
+      {/* 3. Compact Teaching Archives (Pure Records Only — Zero Duplicates With Hero / Top Strip / Grid) */}
       <View style={{ gap: spacing.xs }}>
         <SectionHeader title="更多教学档案" />
         <GroupedList variant="flat">
-          <Row
-            title="云空间"
-            subtitle="配额统计 · 去重 · 全文与公式检索 · 回收站"
-            icon="icloud"
-            chevron
-            onPress={() => {
-              triggerLightHaptic();
-              router.push('/cloud-space' as Href);
-            }}
-          />
-          <Row
-            title="文档模板库"
-            subtitle="学案 · 分层作业 · 试卷 · 校本教研（纯空行印刷）"
-            icon="doc.richtext"
-            value={templatesCount > 0 ? `${templatesCount} 套启用` : '去配置'}
-            chevron
-            onPress={() => {
-              triggerLightHaptic();
-              router.push('/templates' as Href);
-            }}
-          />
           <Row
             title="教学重点与周复盘"
             subtitle="本周教学主线与 30 秒课后随记"
@@ -434,26 +399,11 @@ export default function ArchiveScreen() {
         </GroupedList>
       </View>
 
-      {/* Clean Single Entry to Dedicated Settings Screen */}
-      <GroupedList variant="flat">
-        <Row
-          title="全部设置与连接管理"
-          subtitle="AI 密钥 · 主动交付 · 外部连接 · 隐私与账户"
-          icon="gearshape"
-          chevron
-          onPress={() => {
-            triggerLightHaptic();
-            router.push('/settings' as Href);
-          }}
-        />
-      </GroupedList>
-
       <ClassGraphSheet visible={graphOpen} onClose={() => setGraphOpen(false)} />
       <SpaceInsightsSheet visible={insightsOpen} onClose={() => setInsightsOpen(false)} />
       <SpaceMaterialsSheet visible={materialsOpen} onClose={() => setMaterialsOpen(false)} />
       <SpaceMemoriesSheet visible={memoriesOpen} onClose={() => setMemoriesOpen(false)} />
       <SpaceFactsSheet visible={factsOpen} onClose={() => setFactsOpen(false)} />
-      <SpaceClassroomSheet visible={classroomOpen} onClose={() => setClassroomOpen(false)} />
       <TeachingPrioritiesAndReflectionSheet
         visible={teachingNotesOpen}
         initialTab="priorities"
@@ -461,18 +411,12 @@ export default function ArchiveScreen() {
       />
 
       {wslh.linked ? (
-        <>
-          <WslhQuickNoteSheet
-            key="archive-recordings"
-            visible={recordingsOpen}
-            initialTab="recordings"
-            onClose={() => setRecordingsOpen(false)}
-          />
-          <WslhNoticeLibrarySheet
-            visible={noticeLibraryOpen}
-            onClose={() => setNoticeLibraryOpen(false)}
-          />
-        </>
+        <WslhQuickNoteSheet
+          key="archive-recordings"
+          visible={recordingsOpen}
+          initialTab="recordings"
+          onClose={() => setRecordingsOpen(false)}
+        />
       ) : null}
     </Screen>
   );

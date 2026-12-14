@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 89;
+  return 90;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 90,
+    version: '1.0.0',
+    date: '2026-12-14',
+    title: '功能去重与 5-Tab 页面瘦身：首页、班级、班务、工作区与设置全线收整',
+    summary:
+      '系统梳理并合并了 Build 77–88 期间新增功能与原有页面的重叠入口与多套计数：首页恢复宽松 4 项快捷栏并统一本周临时课表与离线语音草稿；工作区正式接管学校通知清点卡与精准分区直达；关心雷达补齐「已跟进暂缓 14 天」与「谈话速览」；班级页收拢「学情中心」并修复画像筛选；班务、日程、学生详情、课堂实录、积累与设置全面去除同屏重复项与无入口旧弹层。',
+    highlights: [
+      {
+        icon: 'rectangle.3.group.fill',
+        title: '首页与班级页瘦身：恢复 4 项快捷栏，收拢学情中心',
+        desc: '首页快捷栏从 7 项精简回 4 项并将上场卡改为默认可折叠，同步接入本周临时调课与离线语音草稿计数；班级页将录分、订正、关心雷达与成绩统一收纳进「学情中心」，修复「有特征画像」筛选错误。',
+      },
+      {
+        icon: 'checklist.checked',
+        title: '工作区与关心雷达打通：通知清点归位、已跟进可暂缓 14 天',
+        desc: '学校通知清点卡正式入驻工作区「通知与收集」并支持首页/班务精准分区直达；关心雷达新增「谈话速览」与「已跟进（14 天暂不提醒）」处置操作并可随时恢复关注。',
+      },
+      {
+        icon: 'slider.horizontal.3',
+        title: '班务/日程/实录/记忆/设置全线去重，清理死弹层',
+        desc: '班务高频与下方列表动态排除重复项；教学记忆统一过滤系统配置记录并校准合法分类；课堂实录合并两处 AI 出题区；日程课节详情新增「仅调整本周」；学生详情无数据时也可直接拍作业入图谱。',
+      },
+    ],
+  },
   {
     build_number: 89,
     version: '1.0.0',

@@ -1121,7 +1121,30 @@ export default function StudentDossierScreen() {
                       </View>
                     </View>
                   </Card>
-                ) : null}
+                ) : (
+                  <Card variant="soft" padding="sm">
+                    <View style={styles.remediationActions}>
+                      <View style={{ flex: 1, gap: 2 }}>
+                        <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
+                          拍一份作业，开始建立个人薄弱图谱
+                        </Text>
+                        <Text style={[typography.caption2, { color: colors.textMuted }]}>
+                          识别得分、错题与薄弱知识点后自动生成个人巩固处方
+                        </Text>
+                      </View>
+                      <Button
+                        title="拍作业入图谱"
+                        icon="camera.fill"
+                        variant="secondary"
+                        size="sm"
+                        onPress={() => {
+                          triggerLightHaptic();
+                          setSnapHomeworkOpen(true);
+                        }}
+                      />
+                    </View>
+                  </Card>
+                )}
 
                 <StudentGraphView
                   events={graphEvents}
@@ -1773,23 +1796,25 @@ export default function StudentDossierScreen() {
         }}
       />
 
-      {/* Overflow Student Actions Drawer (Cleanly houses secondary tools) */}
+      {/* Overflow Student Actions Drawer (Cleanly houses secondary tools without duplicating header bar) */}
       <Sheet
         visible={moreActionsOpen}
         title="更多学生操作"
         onClose={() => setMoreActionsOpen(false)}>
         <GroupedList variant="flat">
-          <Row
-            title="家长谈话速览"
-            subtitle="谈前 10 秒看要点，谈后一句落库并定 7 天复查"
-            icon="sparkles"
-            iconTone="accent"
-            chevron
-            onPress={() => {
-              setMoreActionsOpen(false);
-              setTimeout(() => setParentBriefOpen(true), 160);
-            }}
-          />
+          {hasWslh ? (
+            <Row
+              title="家长谈话速览"
+              subtitle="谈前 10 秒看要点，谈后一句落库并定 7 天复查"
+              icon="sparkles"
+              iconTone="accent"
+              chevron
+              onPress={() => {
+                setMoreActionsOpen(false);
+                setTimeout(() => setParentBriefOpen(true), 160);
+              }}
+            />
+          ) : null}
           {hasWslh ? (
             <Row
               title="管理班级名册信息"
@@ -1891,17 +1916,19 @@ export default function StudentDossierScreen() {
               setTimeout(() => setCoreRecallOpen(true), 160);
             }}
           />
-          <Row
-            title="防错发家长检查"
-            subtitle="发送前逐项核对姓名、班级与措辞"
-            icon="paperplane"
-            chevron
-            onPress={() => {
-              setMoreActionsOpen(false);
-              setCoreCapTab('parent');
-              setTimeout(() => setCoreRecallOpen(true), 160);
-            }}
-          />
+          {hasWslh ? (
+            <Row
+              title="防错发家长检查"
+              subtitle="发送前逐项核对姓名、班级与措辞"
+              icon="paperplane"
+              chevron
+              onPress={() => {
+                setMoreActionsOpen(false);
+                setCoreCapTab('parent');
+                setTimeout(() => setCoreRecallOpen(true), 160);
+              }}
+            />
+          ) : null}
           {edupiStudentId ? (
             <Row
               title="历史版本与别名管理"
