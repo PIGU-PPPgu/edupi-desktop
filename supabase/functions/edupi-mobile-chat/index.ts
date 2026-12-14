@@ -50,6 +50,15 @@ import {
   toGovernedMemoryItem,
 } from "./agent-memory-governance.ts";
 import {
+  commitScoreSheetToGraph,
+  parseScoreSheetText,
+  type ScoreSheetParsedEntry,
+} from "./score-sheet-intake.ts";
+import {
+  commitRecordingStickingPointsToGraph,
+  extractRecordingStickingPointsAndHomeworkPlan,
+} from "./lesson-to-homework.ts";
+import {
   assertHostnameResolvesPublic,
   checkInviteRedeemRateLimit,
   constantTimeEqual,
@@ -6935,6 +6944,124 @@ async function handlePost(request: Request): Promise<Response> {
       approved_only: approvedOnly,
       external_send: false,
     });
+  }
+
+  // ---- M98 (#1): Photo / Pasted Score Sheet Parse & Whole-Class Commit ----
+  if (action === "score_sheet_parse") {
+    let rawText = longText(body.text, 24_000) || "";
+    const imageBase64 = typeof body.image_base64 === "string" ? body.image_base64.trim() : "";
+    const imageDataUrlInput = typeof body.image_data_url === "string" ? body.image_data_url.trim() : "";
+    const mimeType = text(body.mime_type, 40) || "image/jpeg";
+    if (!rawText.trim() && (imageBase64 || imageDataUrlInput)) {
+      const dataUrl = imageDataUrlInput.startsWith("data:")
+        ? imageDataUrlInput
+        : `data:${mimeType};base64,${imageBase64}`;
+      const ocrHint =
+        "请逐行提取这张成绩单/小测登记表中的每位学生姓名、分数（或标注缺考）及简短错因备注，每行输出格式「姓名 分数 备注」，不要加多余解释。";
+      rawText = await ocrImagesWithQwenVision([dataUrl], ocrHint);
+      if (!rawText.trim()) {
+        throw new ApiError(422, "score_ocr_empty", "未能从照片中识别出清晰姓名与分数，请调整角度重拍或粘贴文本");
+      }
+    }
+    if (!rawText.trim()) {
+      throw new ApiError(400, "invalid_request", "请上传成绩单照片或粘贴成绩文本");
+    }
+
+    const defaultClassName = text(body.class_name, 60) || "";
+    const title = text(body.title, 60) || "";
+    const subject = text(body.subject, 24) || "数学";
+    const maxScore = typeof body.max_score === "number" ? body.max_score : 100;
+    const observedOn = text(body.observed_on, 16) || getProactiveBeijingParts().isoDate;
+
+    const { data: rosterRows } = await context.adminDb
+      .from("student_profiles")
+      .select("student_id,name,class_name,profile")
+      .eq("workspace_id", context.workspaceId)
+      .is("deleted_at", null)
+      .limit(300);
+
+    const parsed = parseScoreSheetText({
+      text: rawText,
+      roster: (Array.isArray(rosterRows) ? rosterRows : []) as Array<{
+        student_id: string;
+        name: string;
+        class_name?: string | null;
+        profile?: Record<string, unknown> | null;
+      }>,
+      defaultClassName,
+      title,
+      subject,
+      maxScore,
+      observedOn,
+    });
+    return json({
+      ok: true,
+      ...parsed,
+      ocr_text: imageBase64 || imageDataUrlInput ? rawText.slice(0, 6000) : undefined,
+      external_send: false,
+    });
+  }
+
+  if (action === "score_sheet_commit") {
+    const entries = Array.isArray(body.entries) ? (body.entries as ScoreSheetParsedEntry[]) : [];
+    if (entries.length === 0) {
+      throw new ApiError(400, "invalid_request", "请至少勾选一条学生成绩记录");
+    }
+    const title = text(body.title, 60) || `${getProactiveBeijingParts().isoDate} 随堂小测`;
+    const subject = text(body.subject, 24) || "数学";
+    const className = text(body.class_name, 60) || "本班";
+    const maxScore = typeof body.max_score === "number" && Number.isFinite(body.max_score) ? body.max_score : 100;
+    const observedOn = text(body.observed_on, 16) || getProactiveBeijingParts().isoDate;
+    const out = await commitScoreSheetToGraph({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      title,
+      subject,
+      className,
+      maxScore,
+      observedOn,
+      entries,
+    });
+    return json(out);
+  }
+
+  // ---- M98 (#3): Classroom Recording Sticking-Points -> Fused Graph + Tonight 3-Tier Homework ----
+  if (action === "recording_sync_graph_and_homework") {
+    const recordingId = text(body.recording_id, 120);
+    if (!recordingId) throw new ApiError(400, "invalid_request", "缺少 recording_id");
+    const apply = body.apply === true;
+    const { data: recRow } = await context.adminDb
+      .from("classroom_recordings")
+      .select("recording_id,lesson_title,subject,class_name,recorded_at,transcript,narrative_summary,review_markdown,knowledge_points")
+      .eq("workspace_id", context.workspaceId)
+      .eq("recording_id", recordingId)
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (!recRow) {
+      throw new ApiError(404, "recording_not_found", "未找到对应的课堂实录记录");
+    }
+    const fused = await loadFusedStudentGraphFromDb({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      classFilter: (recRow.class_name as string | null) || "ALL",
+    });
+    const observedOn = getProactiveBeijingParts().isoDate;
+    if (apply) {
+      const committed = await commitRecordingStickingPointsToGraph({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        recording: recRow as Record<string, unknown> & { recording_id: string },
+        fusedGraph: fused,
+        observedOn,
+      });
+      return json({ ...committed, applied: true });
+    }
+    const plan = extractRecordingStickingPointsAndHomeworkPlan({
+      recording: recRow as Record<string, unknown> & { recording_id: string },
+      fusedGraph: fused,
+      observedOn,
+    });
+    return json({ ok: true, applied: false, inserted_events: 0, plan, external_send: false });
   }
 
   if (action === "update_student_profile") {

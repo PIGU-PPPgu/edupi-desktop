@@ -2507,3 +2507,20 @@
   - **本地回归与静态检查**：M89–M97 全套 9 组 Node 测试通过（新增 `m97-audit-fixes-regression.test.mjs` 7/7 逐项锁定 5 处修复）；46 个 Edge `.ts` `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
   - **WorkClaw 与 TestFlight 交付**：46/46 Edge `.ts` SHA-256 零漂移上线；iOS `EduPi 1.0.0 (84)` 验证并上传 TestFlight、登记 `edupi.app_releases` 且清理 `mobile/ios/` 与临时归档目录。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
+
+---
+
+### M98：拍照/粘贴整班成绩单录分与讲评清单 + 课堂实录高频卡壳点回流图谱与今晚三层作业（EduPi 1.0.0 Build 85，2026-12-14）
+
+- **状态**：**服务端新增与改动文件已部署上线 WorkClaw（零数据库迁移，`--check-edge-drift` 确认 48/48 `.ts` 文件 SHA-256 一致、`RLS=80/80`、`client_errors_24h=0`）；本地 M89–M98 全套 10 组回归单测、48 个云端 `.ts` 编译、移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 全绿；iOS TestFlight `EduPi 1.0.0 (85)` 通过三目标版本校验、严格签名与 Hermes 包内符号验真后上传登记并清理本地构建产物**。
+- **改动清单（零 DB 迁移）**：
+  - **M98-A 整班手写成绩单拍照/粘贴录分与讲评清单（`score-sheet-intake.ts`、`index.ts`、`ScoreSheetIntakeSheet.tsx`、`classes.tsx`）**：
+    - 新建零依赖模块 `score-sheet-intake.ts`：支持照片经 `ocrImagesWithQwenVision` 识别或直接粘贴多格式成绩表，自动跨命名对齐班级花名册（`703`↔`703班`），提供 1 字编辑距离 OCR 姓名纠错与缺考/未出表提醒，实时计算五档分数段分布、及格率/优秀率、相对历史均分进退步榜与零姓名讲评卷生成指令；确认后幂等写入 `student_profiles.profile.trajectory` 与 `student_events`，立即驱动融合图谱与纵向趋势雷达。
+    - 挂载 `POST action=score_sheet_parse` 与 `score_sheet_commit`，并在学生页新增「拍照录分与讲评清单」入口与逐人可改分核对弹窗。
+  - **M98-B 课堂实录高频卡壳点回流融合图谱与今晚三层分层作业（`lesson-to-homework.ts`、`index.ts`、`RecordingHomeworkSyncCard.tsx`、`classroom-live.tsx`）**：
+    - 新建 `lesson-to-homework.ts`：结合课堂实录知识点、复盘摘要与逐字稿抽取高频卡壳点与典型错因，叠加融合图谱薄弱人数与提及学生，一键幂等回流至 `student_events`，并拆出今晚基础保底/巩固提升/拔高拓展三层作业方案（直出指令遵循 M96/M97 默认文档格式偏好）。
+    - 挂载 `POST action=recording_sync_graph_and_homework`，并在课堂实录详情页接入 `RecordingHomeworkSyncCard.tsx`；升版至 `1.0.0 (85)`。
+- **验证证据（2026-12-14，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：M89–M98 全部 10 组测试通过（含新增 `m98-scoresheet-and-lesson-hw.test.mjs` 3/3）；48 个 Edge `.ts` `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
+  - **WorkClaw 与 TestFlight 交付**：48/48 Edge `.ts` SHA-256 零漂移上线；iOS `EduPi 1.0.0 (85)` 验证并上传 TestFlight、登记 `edupi.app_releases` 且清理 `mobile/ios/` 与临时归档目录。
+  - Windows 构建按 2026-11-17 规定继续暂停，未触发。

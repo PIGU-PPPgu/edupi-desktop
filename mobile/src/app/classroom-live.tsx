@@ -67,6 +67,7 @@ import {
   type ClassroomSignalCard,
 } from '@/api';
 import { ClassroomAnalyticsCharts } from '@/components/ClassroomAnalyticsCharts';
+import { RecordingHomeworkSyncCard } from '@/components/RecordingHomeworkSyncCard';
 import { ClassroomMindMap } from '@/components/ClassroomMindMap';
 import { ClassroomStandardsSheet } from '@/components/ClassroomStandardsSheet';
 import {
@@ -3210,6 +3211,17 @@ export default function ClassroomLiveScreen() {
                     })}
                   </View>
                 ) : null}
+
+                <RecordingHomeworkSyncCard
+                  workspaceId={workspaceId}
+                  recordingId={selectedRecordingId || selectedMerged?.recordingId || null}
+                  onOpenChatWithPrompt={(prompt) => {
+                    router.push({
+                      pathname: '/chat',
+                      params: { prompt },
+                    } as unknown as Href);
+                  }}
+                />
 
                 {detailNarrative ? (
                   <Button
