@@ -1805,8 +1805,8 @@ export function formatExternalServicesPromptBlock(input: ExternalServicesPromptI
   const unboundQbs = qbList.filter((q) => !(q.connected && q.enabled !== false));
 
   const qbLine = connectedQbs.length > 0
-    ? `- 外部题库：**已绑定 ${connectedQbs.map((q) => q.label).join("、")}**${unboundQbs.length > 0 ? `（未绑定：${unboundQbs.map((q) => q.label).join("、")}）` : ""} → 新出题/组卷优先走已绑定题库拉真题，并先查近 30 天旧卷避重。`
-    : `- 外部题库：**均未绑定**（菁优网 / 21世纪教育） → **不要空跑报错，也不要拒不出题**；回复时自然提一句「你还没绑定菁优网/21世纪教育，学校有账号可以去绑定拉真题；没有也没关系」，直接基于老师上传材料或 AI 拟题 + \`edupi_python_compute\` 验算先把成品交出来，并在成品与气泡诚实标注「AI 拟题，发前请核对」。`;
+    ? `- 题库与全网检索：**全网免登录公开检索已就绪**（已绑定 ${connectedQbs.map((q) => q.label).join("、")}${unboundQbs.length > 0 ? `；未绑定：${unboundQbs.map((q) => q.label).join("、")}` : ""}） → 出题/找真题/组卷默认直接调 \`edupi_web_search(mode="k12_questions")\` 全网免登录拿公开题干并配合近 30 天旧卷避重与验算直出成品，**绝不主动让老师跳转外站登录下载**；仅老师明确点名用自有菁优/21世纪账号时再调用对应题库。`
+    : `- 题库与全网检索：**全网免登录公开检索已就绪**（外部题库均未绑定：菁优网 / 21世纪教育） → **不要空跑报错，也不要拒不出题**；直接调用 \`edupi_web_search(mode="k12_questions")\` 全网免登录检索公开真题（或基于材料/AI 拟题）+ \`edupi_python_compute\` 验算先把成品交出来，AI 拟题部分诚实标注「AI 拟题，发前请核对」。`;
 
   const zxLine = input.zhixueConnected
     ? `- 智学网学情：**已绑定**（云端快照 ${input.zhixueSnapshotCount} 份） → 可直接查真实薄弱点与作业提交情况。`

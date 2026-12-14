@@ -845,7 +845,6 @@ async function buildWorkspaceSystemPrompt(
   const zhixueConnected =
     zhixueConnRes?.data?.enabled !== false && Boolean(zhixueCreds.token || zhixueCreds.cookieHeader);
   const zhixueSnapshotCount = Array.isArray(zhixueSnapCountRes?.data) ? zhixueSnapCountRes.data.length : 0;
-  const hasAnyQuestionBank = Array.isArray(qbStatuses) && qbStatuses.some((q) => q.connected);
   const externalServicesBlock = formatExternalServicesPromptBlock({
     questionBanks: (Array.isArray(qbStatuses) ? qbStatuses : []).map((q) => ({
       id: q.id,
@@ -865,9 +864,13 @@ async function buildWorkspaceSystemPrompt(
         ? "- 篇幅档位（适中）：常规回复控制在 120–260 字内，先结论后要点（≤4 条）。"
         : "- 篇幅档位（极简，默认）：老师在手机上 3 秒扫读！日常问答/汇报/沟通严格控制在 **60–160 字（3–5 行、最多 3 条短点）**；需要展开时问一句「要展开哪一块？」，绝不一口气刷屏 800 字。";
 
-  const questionBankRule = hasAnyQuestionBank
-    ? "- **出题铁律（当前已绑定外部题库）：优先拉真题 + 严格避开近 30 天已练旧题**：① 凡是老师要**出题、组卷、做课前 5 分钟小练、随堂测、每日作业、分层练习、错题重练、单元测试或模拟卷**，**先区分两类意图**：\n      - **A) 新作业 / 新周测 / 新随堂测 / 新课前小练 / 巩固拓展新题**：**先调 `search_bucket_knowledge` 仅作近 30 天查重避坑**（识别 `deliverables` 中已发给学生练过的旧卷与原题），**随后优先调已绑定的 `jyeoo_question_bank`（菁优网 `search_papers`/`create_paper`）→ `cn21jy_edu_resource`（21世纪教育）找未练过的新真题**，结合智学网真实薄弱点（若已绑定）。**严禁因为本地/云空间已有旧试卷就直接复出已练过的原题！** 若确实需要复用旧题，必须逐题标注「曾在 YYYY-MM-DD《XXX》练过」并先征得老师同意。\n      - **B) 原卷重排 / 讲评复习 / 错题重练 / 老师刚上传的文件**：直接读取老师上传或 `read_materials` / `search_bucket_knowledge` 中的已有原卷。\n      ② 若因题库版权限制在菁优网只拿到**在线试卷链接和题型目录**（不返回题面正文），**直接给出新卷链接、知识点核对表与跑题项标注**，说明「新题原卷需从链接下载，传给我后按你的模板重排」，**不拿已练旧题顶替，也不私自编题冒充真题**。③ 仅当老师提供真实原题、明确同意复用旧卷，或在本轮明确说「你帮我编 / 出变式 / AI 出题」时，直接用 `edupi_produce_teaching_doc` 或 `edupi_compile_latex` 生成题目文件。"
-    : "- **出题与练习规则（当前未绑定外部题库：先交成品，绝不空跑报错）**：① 当前工作区未绑定菁优网或 21世纪教育，**不要强行调用未绑定的 `jyeoo_question_bank` / `cn21jy_edu_resource` 报错，也不要拒不出题**。② **先查 `search_bucket_knowledge`（近 30 天旧卷避重）与老师上传/`read_materials` 已有材料**：若老师已上传原卷则优先原卷重排/出变式；若没有外部题库与原卷，在回复开头自然提一句「你还没绑定菁优网/21世纪教育，学校有账号可以去绑定拉真题；没有也没关系」，**随即直接基于知识点和年级要求 AI 拟题 + 调用 `edupi_python_compute` 逐题验算答案，并用 `edupi_produce_teaching_doc` / `edupi_compile_latex` 先把成品交出来**。③ 凡属 AI 拟题的练习卷，必须在卷面标题旁和聊天气泡中**诚实标注「AI 拟题，发前请核对」**，绝不冒充真题。";
+  const questionBankRule =
+    "- **免登录全网找题与直接出卷铁律（最高优先级，绝不让老师跳转登录下载）**：\n" +
+    "      ① 凡是老师要**找真题、搜题、组卷、出课前小练、随堂测、每日作业、分层练习、单元测试或压轴题**：\n" +
+    "      - **第 1 步（可选查重）**：如工作区已有历史材料，可用 `search_bucket_knowledge` 避开近 30 天已练原题。\n" +
+    "      - **第 2 步（免登录全网公开找题）**：**直接调用 `edupi_web_search(mode=\"k12_questions\")`** 全网公开检索近几年各省市公开真题与典型题干解析（如需看某公开页完整题面，补调 `edupi_fetch_webpage`）。**严禁主动让老师去菁优网或 21 世纪教育登录、跳转外部链接下载再回传！** 仅当老师在本轮**亲口点名**「用我绑定的菁优网 / 21世纪教育账号找」时，才调用 `jyeoo_question_bank` 或 `cn21jy_edu_resource`。\n" +
+    "      - **第 3 步（验算 + 一轮直出成品文件）**：拿到的公开真题或结合考点整理的变式题，理科一律用 `edupi_python_compute` 逐题验算答案，随后**立刻调用 `edupi_produce_teaching_doc`（或 `edupi_compile_latex`）直接产出可打印 PDF / 可编辑 Word 文件卡片**！公开真题注明出处，AI 改编或原创变式诚实标注「含变式改编，发前请核对」。\n" +
+    "      ② 若老师已上传原卷或要求重排/修改，直接读取原卷内容并用排版工具一轮交付成品。";
 
   const lines: string[] = [
     "你是「小派」，老师私有的隐形副班主任与随身教学搭档，帮老师挡掉繁琐班务与日常杂事。",
@@ -894,9 +897,7 @@ async function buildWorkspaceSystemPrompt(
     "",
     toolPreset === "none"
       ? "当前为纯对话模式（暂不调用工具），仅根据下方老师班级与课表信息简短作答。"
-      : hasAnyQuestionBank
-        ? "你可直接调用全部云端教学与文件工具：出题/组卷**先调已绑定的 `jyeoo_question_bank`、`cn21jy_edu_resource`、`read_materials` 找真实题卷并避开近 30 天旧题**；拿到原题或获明确授权编题后，**快速排版与自动验算调 `edupi_produce_teaching_doc`**（默认 `latex_pdf`，要 Word 传 `word_docx`），**按 `edu-latex-studio` / `lesson-plan-generator` 产出完整 `.tex` 直接调 `edupi_compile_latex`**；修改老师上传的原版 Word `.docx` 用 `edupi_edit_docx`（仅当历史消息含 `[原文件存储路径: ...]` 或材料库真实 `material_id` 时调用，严禁猜测路径）；教研总结/通知/纯文字教案可用 `edupi_generate_word`；另有课表/学生/智学网/记忆/任务/提醒/安全验算/PPT/Excel/图表/音频/打包 ZIP、`read_skill` 及 `edupi_save_deliverable_spec`。先查真实数据再答，绝不编造分数或事件；制作文件时完整保留返回的 ` ```edupi-file ` 卡片。"
-        : "你可直接调用全部云端班务、教学与文件工具：当前未绑定外部题库，**不要空跑未绑定题库报错**，需要练习卷时先查 `read_materials`/`search_bucket_knowledge` 避重，直接基于材料或 AI 拟题 + `edupi_python_compute` 验算，用 `edupi_produce_teaching_doc`（默认 `latex_pdf`）或 `edupi_compile_latex` 先交成品并标注「AI 拟题，发前请核对」；修改原版 Word `.docx` 用 `edupi_edit_docx`（严禁猜测路径）；另有课表/学生观察/记忆/任务/提醒/PPT/Excel/图表/音频/打包 ZIP、`read_skill` 及 `edupi_save_deliverable_spec`。绝不编造不存在的学生真实分数或事件；制作文件时完整保留返回的 ` ```edupi-file ` 卡片。",
+      : "你可直接调用全部云端检索、班务与文件工具：找真题/组卷/教研素材**默认优先调 `edupi_web_search(mode=\"k12_questions\" | \"lesson_materials\")` 全网免登录公开检索**（必要时补 `edupi_fetch_webpage`），**不要主动让老师跳转登录菁优网或 21 世纪教育**（仅老师点名用自有账号时才调 `jyeoo_question_bank`/`cn21jy_edu_resource`）；理科题用 `edupi_python_compute` 验算，直接用 `edupi_produce_teaching_doc`（默认按老师偏好输出 PDF/Word）或 `edupi_compile_latex` 一轮交付真实文件卡片；修改原版 Word `.docx` 用 `edupi_edit_docx`（严禁猜测路径）；另有课表/学生观察/智学网/记忆/任务/提醒/PPT/Excel/图表/音频/打包 ZIP、`read_skill` 及 `edupi_save_deliverable_spec`。先干活再总结，气泡只写简短结论，完整保留 ` ```edupi-file ` 卡片。",
     "",
     externalServicesBlock,
   ];
@@ -1686,7 +1687,7 @@ async function runCloudTurn(params: {
         .map((s) => s.trim())
         .filter(Boolean)
         .join("\n\n")
-        .slice(0, 2600);
+        .slice(0, 1400);
 
       const stepsOut: ThinkingStepEntry[] = thinkingSteps.map((s) => ({
         label: s.label,
@@ -1728,16 +1729,39 @@ async function runCloudTurn(params: {
       return cleanedAnswer ? `${header}\n\n${cleanedAnswer}` : header;
     };
 
+    // M104: Intent-adaptive thinking gate — stop burning 23s / 3300 chars of chain-of-thought on casual/fast turns!
+    // Only engage heavy deep reasoning when user chose `high`, OR when `medium` meets a genuinely complex reasoning turn.
+    const needsDeepReasoningForTurn = (() => {
+      if (!reasoningParamEnabled || effectiveThinking === "off") return false;
+      if (effectiveThinking === "high") return true;
+      if (effectiveThinking === "low") return false;
+      // medium: adaptive — fast direct answers for casual chat/quick ops; deep thinking for complex math/analysis/rubrics
+      if (turnIntent.intent === "fast_chat" || turnIntent.intent === "app_control") return false;
+      const complexCue =
+        turnIntent.intent === "stem_math" ||
+        turnIntent.intent === "class_diagnosis" ||
+        turnIntent.intent === "class_optimize" ||
+        /(?:证明|压轴|推导|为什么|深度分析|学情诊断|评课|审教案|按.*标准|方案对比|复盘报告|错因归因)/u.test(
+          originalLastUserText,
+        );
+      return complexCue;
+    })();
+
     const buildThinkingBodyExtras = (): Record<string, unknown> => {
-      if (!reasoningParamEnabled || effectiveThinking === "off") return {};
       const modelLower = cfg.modelId.toLowerCase();
       const baseLower = cfg.baseUrl.toLowerCase();
-      if (cfg.provider === "deepseek" || baseLower.includes("deepseek.com")) {
-        if (modelLower.includes("reasoner")) return {};
-        if (effectiveThinking === "medium" || effectiveThinking === "high") {
-          return { thinking: { type: "enabled" } };
+      if (!needsDeepReasoningForTurn || !reasoningParamEnabled) {
+        if ((cfg.provider === "deepseek" || baseLower.includes("deepseek.com")) && !modelLower.includes("reasoner")) {
+          return { thinking: { type: "disabled" } };
+        }
+        if (modelLower.includes("qwen") || baseLower.includes("dashscope")) {
+          return { enable_thinking: false };
         }
         return {};
+      }
+      if (cfg.provider === "deepseek" || baseLower.includes("deepseek.com")) {
+        if (modelLower.includes("reasoner")) return {};
+        return { thinking: { type: "enabled" } };
       }
       if (modelLower.startsWith("o1") || modelLower.startsWith("o3") || modelLower.startsWith("o4") || modelLower.includes("gpt-5") || baseLower.includes("openai.com")) {
         return { reasoning_effort: effectiveThinking };
@@ -1758,8 +1782,17 @@ async function runCloudTurn(params: {
     let stickyFallbackModel: string | null = wantsFastStudioModel ? (cfg.fallbackModelId ?? null) : null;
     let gvrRepairUsed = false;
     let toolsExecutedCount = 0;
+    const WALL_CLOCK_SOFT_BUDGET_MS = 135_000;
     for (let round = 0; round < 6; round += 1) {
       if (await isMessageCancelled(adminDb, workspaceId, messageId)) return;
+      if (Date.now() - turnStartedAt > WALL_CLOCK_SOFT_BUDGET_MS) {
+        if (!finalAnswer) {
+          finalAnswer = generatedFileCards.length > 0
+            ? "已完成并生成上方文件卡片，点击即可预览或分享。"
+            : "本轮处理耗时较长，已为你保存当前进度；如需继续完善，直接回复「继续」即可。";
+        }
+        break;
+      }
       const roundStartMs = Date.now();
 
       const allowTools = round < 5 && openAiTools.length > 0;
@@ -1953,7 +1986,7 @@ async function runCloudTurn(params: {
                   }
                   pushThinkingStep(round === 0 ? "梳理思路与核对依据" : "综合工具结果进行推演", "cube");
                 }
-                if (Date.now() - lastFlushAt >= 700) {
+                if (Date.now() - lastFlushAt >= 450) {
                   lastFlushAt = Date.now();
                   if (await isMessageCancelled(adminDb, workspaceId, messageId)) {
                     await reader.cancel().catch(() => {});
@@ -1981,7 +2014,7 @@ async function runCloudTurn(params: {
                     answerStepMarked = true;
                     pushThinkingStep("整理最终回复", "gift");
                   }
-                  if (trimmedLen >= 8 && Date.now() - lastFlushAt >= 650) {
+                  if (trimmedLen >= 6 && Date.now() - lastFlushAt >= 260) {
                     lastFlushAt = Date.now();
                     if (await isMessageCancelled(adminDb, workspaceId, messageId)) {
                       await reader.cancel().catch(() => {});
@@ -2125,9 +2158,11 @@ async function runCloudTurn(params: {
         reasoningParts.push(intermediateNote);
       }
 
+      // M104: DeepSeek thinking protocol REQUIRES passing back reasoning_content on multi-turn tool_calls messages!
       llmMessages.push({
         role: "assistant",
         content: roundContent || null,
+        ...(roundReasoning.trim() ? { reasoning_content: roundReasoning } : {}),
         tool_calls: requestedTools.map((t) => ({
           id: t.id,
           type: "function",

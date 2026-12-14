@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 90;
+  return 91;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 91,
+    version: '1.0.0',
+    date: '2026-12-15',
+    title: '免登录全网找题直出卷 + 对话提速与思考/工具链核心修复',
+    summary:
+      '彻底废除“必须去菁优网或 21 世纪教育登录跳转下载再回传”的繁琐流程，打通免登录全网公开检索与题干提取（配合数学验算一轮直接交出 PDF/Word 文件卡片）；同时修复 DeepSeek 开启思考时多轮工具调用漏回传 reasoning_content 的协议缺陷，并加入意图自适应思考与 260ms 快速流式刷新，普通对话不再白烧 20 多秒深度思考。',
+    highlights: [
+      {
+        icon: 'globe.asia.australia.fill',
+        title: '免登录全网找真题，一轮直接交成品卷',
+        desc: '要真题、练习卷、压轴题或教案时，直接全网公开检索题干与解析、自动验算答案并生成可打印 PDF/Word 卡片，不再逼你跳外部网站登录下载（仅主动点名自有题库账号时才调用）。',
+      },
+      {
+        icon: 'bolt.fill',
+        title: '修复思考工具链协议 + 意图自适应提速',
+        desc: '修复 DeepSeek 多轮工具调用回传 reasoning_content 缺口；日常快聊与简单操作默认秒回不再干等 23 秒，复杂数学证明与深度学情才自动开启深度思考。',
+      },
+      {
+        icon: 'checkmark.shield.fill',
+        title: '拦截“只丢链接/长文不干活” + 流式提速与超时保护',
+        desc: '自动拦截光发跳转链接或刷几千字纯文本却不出文件卡片的偷懒回复；流式刷新间隔缩至 260ms，并增加 135 秒安全收尾保护防止长任务中途卡死。',
+      },
+    ],
+  },
   {
     build_number: 90,
     version: '1.0.0',

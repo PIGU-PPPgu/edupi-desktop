@@ -4830,6 +4830,118 @@ def fetch_webpage_content(raw_url: str) -> dict[str, Any]:
     }
 
 
+def search_open_web(
+    cfg: dict[str, str],
+    query: str,
+    mode: str = "general",
+    context_size: str = "medium",
+    api_key_override: str = "",
+    allow_server_key: bool = True,
+) -> dict[str, Any]:
+    """
+    M104: Zero-login open-web public search & K12 question/material retrieval.
+    Strictly searches publicly accessible web pages via sanctioned OpenAI Responses web_search_preview;
+    never bypasses logins, paywalls, or CAPTCHAs.
+    """
+    clean_q = re.sub(r"\s+", " ", str(query or "")).strip()[:320]
+    if not clean_q:
+        return {"ok": False, "error": "缺少搜索关键词"}
+
+    oa_key = str(api_key_override or "").strip()
+    if not oa_key and allow_server_key:
+        oa_key = str(cfg.get("OPENAI_REALTIME_API_KEY") or os.environ.get("OPENAI_REALTIME_API_KEY") or "").strip()
+    if not oa_key:
+        return {
+            "ok": False,
+            "code": "byok_required",
+            "error": "未配置全网检索密钥（请在「设置 → AI 模型与密钥」中配置 OpenAI Key）",
+        }
+
+    eff_mode = mode if mode in ("general", "k12_questions", "lesson_materials") else "general"
+    eff_ctx = context_size if context_size in ("low", "medium", "high") else "medium"
+
+    if eff_mode == "k12_questions":
+        prompt_text = (
+            f"请全网公开检索与「{clean_q}」匹配的真实公开试题/真题与解析"
+            "（仅检索无需登录即可公开查看题干的网页，跳过隐藏题干的付费或登录下载页）："
+            "直接给出 3–5 道完整题干（保留完整数字、条件与设问）、简洁答案与关键步骤要点、难度标注以及公开来源网址。"
+            "禁止让用户跳转外部网站登录下载。"
+        )
+    elif eff_mode == "lesson_materials":
+        prompt_text = (
+            f"请全网公开检索「{clean_q}」的优质公开教学设计、重难点解析、课堂导入例题与课标依据，"
+            "用中文精炼结构化汇总并附公开来源链接。"
+        )
+    else:
+        prompt_text = f"请用中文简洁准确汇总以下主题的最新公开权威信息，并附公开来源链接：{clean_q}"
+
+    payload = {
+        "model": "gpt-4.1-mini",
+        "tools": [{"type": "web_search_preview", "search_context_size": eff_ctx}],
+        "input": prompt_text,
+    }
+    req = urllib.request.Request(
+        "https://api.openai.com/v1/responses",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {oa_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "EduPi-DocStudio/2.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=28.0) as resp:
+            raw = resp.read().decode("utf-8", errors="ignore")
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="ignore")[:200]
+        except Exception:
+            pass
+        return {"ok": False, "error": f"全网检索请求失败 (HTTP {exc.code}): {err_body}"}
+    except Exception as exc:
+        return {"ok": False, "error": f"全网检索超时或异常: {exc}"}
+
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return {"ok": False, "error": "全网检索响应解析失败"}
+
+    chunks: list[str] = []
+    citations: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+    if isinstance(data.get("output_text"), str) and data["output_text"].strip():
+        chunks.append(data["output_text"].strip())
+    for item in data.get("output") or []:
+        if not isinstance(item, dict):
+            continue
+        for c in item.get("content") or []:
+            if not isinstance(c, dict):
+                continue
+            if not chunks and isinstance(c.get("text"), str) and c["text"].strip():
+                chunks.append(c["text"].strip())
+            for ann in c.get("annotations") or []:
+                if not isinstance(ann, dict):
+                    continue
+                u = str(ann.get("url") or "").strip()
+                if not u or u in seen_urls:
+                    continue
+                seen_urls.add(u)
+                t = str(ann.get("title") or "").strip() or u
+                citations.append({"title": t[:140], "url": u[:400]})
+
+    summary = "\n\n".join(chunks).strip()
+    return {
+        "ok": True,
+        "mode": eff_mode,
+        "query": clean_q,
+        "summary": summary[:4500] or "未检索到直接公开结果",
+        "citations": citations[:8],
+        "login_required": False,
+    }
+
+
 # ============================================================================
 # 9. Zero-Garbled Chinese Vector-Clean Diagram Generator (Mindmap / Flowchart / Timeline / Seating)
 # ============================================================================
@@ -7160,6 +7272,19 @@ def make_handler(cfg: dict[str, str]):
                     res_web = fetch_webpage_content(str(body.get("url") or ""))
                     res_web["ms"] = int((time.time() - t0) * 1000)
                     self._send_json(200, res_web)
+                    return
+
+                if path == "/search/web":
+                    res_search = search_open_web(
+                        cfg=cfg,
+                        query=str(body.get("query") or ""),
+                        mode=str(body.get("mode") or "general"),
+                        context_size=str(body.get("context_size") or "medium"),
+                        api_key_override=str(body.get("api_key_override") or ""),
+                        allow_server_key=bool(body.get("allow_server_key", True)),
+                    )
+                    res_search["ms"] = int((time.time() - t0) * 1000)
+                    self._send_json(200, res_search)
                     return
 
                 if path == "/classroom/process":
