@@ -558,7 +558,7 @@ export const BUILTIN_EDUPI_SKILLS: readonly BuiltinSkillSeed[] = [
    - Agent 2 SymPy 数学验算官（沙箱实跑逐题核对方程根与应用题结果）
    - Agent 3 真 XeLaTeX 排版师（\`ctex\` + \`Noto Serif CJK SC\` 宋体 + \`\\dfrac\` 真分式 + \`(1)(2)\` 并排 + 选择题 4 列/2×2 横排 + \`tcolorbox\` 探究框 + 纯净 \`\\vspace\` 留白，支持 A4 单栏 / A3 双栏）
    - Agent 4 视觉质检审查官（\`pdftoppm\` 逐页转图核查并自动修复溢出/断页）
-2. **联动真实题库**：若老师指定「从菁优网搜题/不要自己编」，先调 \`jyeoo_question_bank\` 拿到真题，再将真题放入 \`edupi_produce_teaching_doc\` 的 \`reference_material\` 中交由 4-Agent 验算与真 XeLaTeX 精排。
+2. **全网免登录公开搜题优先**：凡是找真题、压轴题、同步练习、教案素材，默认直接调用 \`edupi_web_search(mode="k12_questions")\` 全网检索公开真题与题干解析（无需登录任何外部网站），结合 \`edupi_python_compute\` 验算后直接交给 \`edupi_produce_teaching_doc\` 输出成品；仅当老师点名「从我绑定的菁优网/21世纪教育账号里找」时才调 \`jyeoo_question_bank\` / \`cn21jy_edu_resource\`。
 3. **仅在老师明确要 Word（.docx）可编辑版时**：调用 \`edupi_produce_teaching_doc(output_format="word_docx")\` 或 \`edupi_generate_word\`，云端会自动将所有 \`$...$\` 编译为 Word/WPS 原生可双击编辑的 OMML 公式对象（\`<m:oMath>\`）。`,
   },
   {
@@ -1686,7 +1686,7 @@ export function buildCloudToolsForTurn(params: {
         type: "function",
         function: {
           name: "search_bucket_knowledge",
-          description: "在腾讯云 Agent Bucket 个人云空间中按知识点、标题、公式或关键词全文检索所有已归档的 PDF/Word 试卷、学案、作业与教研材料（支持中文无空格短语如「去分母一元一次方程」），返回命中片段、公式数、日期与是否属于已发旧卷（deliverables）。注意：出「新作业/新测验」时仅用本工具查重避开近 30 天已练原题，新题请优先调 jyeoo_question_bank / cn21jy_edu_resource 检索。",
+          description: "在腾讯云 Agent Bucket 个人云空间中按知识点、标题、公式或关键词全文检索所有已归档的 PDF/Word 试卷、学案、作业与教研材料（支持中文无空格短语如「去分母一元一次方程」），返回命中片段、公式数、日期与是否属于已发旧卷（deliverables）。注意：出「新作业/新测验」时仅用本工具查重避开近 30 天已练原题，找新题优先调 edupi_web_search(mode='k12_questions') 全网免登录检索公开真题。",
           parameters: {
             type: "object",
             properties: {
@@ -2100,11 +2100,21 @@ export function buildCloudToolsForTurn(params: {
         type: "function",
         function: {
           name: "edupi_web_search",
-          description: "联网检索最新课标政策、学科教学案例、中高考真题背景或实时百科参考信息，避免凭记忆编造过时资料。",
+          description: "免登录全网公开检索：可直接检索中小学各科公开真题/期末卷/压轴题与完整题干解析、教案课件参考、新课标政策与教研资料，无需登录菁优网或21世纪教育，直接拿公开题干并配合验算出卷。",
           parameters: {
             type: "object",
             properties: {
-              query: { type: "string", description: "清晰的中文或英文搜索词" },
+              query: { type: "string", description: "清晰的中文或英文搜索词（如：人教版八年级数学 一次函数 期末真题 解答题 含解析）" },
+              mode: {
+                type: "string",
+                enum: ["general", "k12_questions", "lesson_materials"],
+                description: "检索模式：找真题/题干/作业选 k12_questions，找教案/课件/课标素材选 lesson_materials，其余选 general",
+              },
+              context_size: {
+                type: "string",
+                enum: ["low", "medium", "high"],
+                description: "检索深度，默认 medium",
+              },
             },
             required: ["query"],
           },
@@ -4046,7 +4056,7 @@ export async function executeHarnessTool(params: {
         usage_status: isIssuedDeliverable ? "already_issued_practice" : looksLikePractice ? "archived_practice_doc" : "reference_library",
         ...(isRecentPractice
           ? {
-              practice_warning: `可能已于 ${usedDate} 练过或下发（目录：${h.folder}）。若出新作业/新测验，请优先调 jyeoo_question_bank / cn21jy_edu_resource 找新题并避开此卷原题；若确需复用须注明日期并征得老师确认。`,
+              practice_warning: `可能已于 ${usedDate} 练过或下发（目录：${h.folder}）。若出新作业/新测验，请优先调 edupi_web_search(mode="k12_questions") 全网免登录找新题并避开此卷原题；若确需复用须注明日期并征得老师确认。`,
             }
           : {}),
       };
@@ -4487,10 +4497,22 @@ export async function executeHarnessTool(params: {
     return JSON.stringify(res);
   }
 
-  // 18. Real-Time Web Search (OpenAI Responses API web_search_preview — BYOK protected for non-owner)
+  // 18. Zero-Login Open-Web Search & K12 Public Question/Material Retrieval (WorkClaw Doc Studio /search/web primary + direct fallback)
   if (name === "edupi_web_search") {
-    const query = String(args.query || "").trim().slice(0, 300);
+    const query = String(args.query || "").trim().slice(0, 320);
     if (!query) return JSON.stringify({ ok: false, error: "缺少搜索关键词" });
+    const rawMode = typeof args.mode === "string" ? args.mode.trim() : "";
+    const inferredMode =
+      rawMode === "k12_questions" || rawMode === "lesson_materials" || rawMode === "general"
+        ? rawMode
+        : /(?:真题|试题|习题|练习题|压轴题|期末|期中|中考|高考|选择题|填空题|解答题|组卷|题库|模拟卷)/u.test(query)
+          ? "k12_questions"
+          : /(?:教案|学案|导学案|课件|教学设计|课标|说课)/u.test(query)
+            ? "lesson_materials"
+            : "general";
+    const ctxSize =
+      args.context_size === "low" || args.context_size === "high" ? args.context_size : "medium";
+
     const quota = await resolveWorkspaceQuotaPolicy(adminDb, workspaceId);
     const { data: aiRow } = await adminDb
       .from("workspace_ai_settings")
@@ -4504,16 +4526,44 @@ export async function executeHarnessTool(params: {
       (await decryptSecret(savedProfs.openai?.api_key)) ||
       (await decryptSecret(aiRow?.voice_openai_api_key)) ||
       (await decryptSecret(aiRow?.image_api_key));
-    const openaiKey = ownOpenAiKey || (quota.is_owner ? (Deno.env.get("OPENAI_REALTIME_API_KEY")?.trim() || "") : "");
+
+    // Path A: WorkClaw Doc Studio /search/web (clean prompt templates, structured citations, zero login required)
+    try {
+      const studioRes = await callDocStudio(
+        "/search/web",
+        {
+          query,
+          mode: inferredMode,
+          context_size: ctxSize,
+          ...(ownOpenAiKey ? { api_key_override: ownOpenAiKey } : {}),
+          allow_server_key: Boolean(quota.is_owner || quota.allow_server_default_llm),
+        },
+        32_000,
+      );
+      if (studioRes && studioRes.ok === true && typeof studioRes.summary === "string" && studioRes.summary.trim()) {
+        delete studioRes.instruction;
+        return JSON.stringify(studioRes);
+      }
+    } catch {
+      // Fall through to direct edge OpenAI web_search_preview fallback
+    }
+
+    const openaiKey =
+      ownOpenAiKey ||
+      (quota.is_owner || quota.allow_server_default_llm ? (Deno.env.get("OPENAI_REALTIME_API_KEY")?.trim() || "") : "");
     if (!openaiKey) {
       return JSON.stringify({
         ok: false,
         code: "byok_required",
-        error: quota.is_owner
-          ? "云端尚未配置联网检索密钥"
-          : "内测版实时联网检索需自备 OpenAI API Key（请在「AI 模型与密钥」中配置）。",
+        error: "全网公开检索需先配置可用检索密钥（请在「设置 → AI 模型与密钥」中配置 OpenAI Key）。",
       });
     }
+    const modePrompt =
+      inferredMode === "k12_questions"
+        ? `请全网公开检索与「${query}」高度匹配的真实公开题目与解析（仅使用免登录可公开阅读的网页，避开隐藏题干的付费链接）：直接列出 3–5 道完整题干（含已知条件与数字）、答案要点、难度与公开来源网址，不要让用户去外站下载。`
+        : inferredMode === "lesson_materials"
+          ? `请全网公开检索「${query}」的优质公开教学设计、核心重难点、课堂例题与课标依据，用中文清晰汇总并附公开来源网址。`
+          : `请用中文简洁汇总以下检索主题的权威公开要点并附上来源链接：${query}`;
     try {
       const resp = await fetch("https://api.openai.com/v1/responses", {
         method: "POST",
@@ -4523,10 +4573,10 @@ export async function executeHarnessTool(params: {
         },
         body: JSON.stringify({
           model: "gpt-4.1-mini",
-          tools: [{ type: "web_search_preview", search_context_size: "medium" }],
-          input: `请用中文简洁汇总以下检索主题的权威要点并附上来源链接：${query}`,
+          tools: [{ type: "web_search_preview", search_context_size: ctxSize }],
+          input: modePrompt,
         }),
-        signal: AbortSignal.timeout(25_000),
+        signal: AbortSignal.timeout(28_000),
       });
       const rawText = await resp.text();
       if (!resp.ok) {
@@ -4534,21 +4584,52 @@ export async function executeHarnessTool(params: {
       }
       const parsed = JSON.parse(rawText) as {
         output_text?: string;
-        output?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+        output?: Array<{
+          type?: string;
+          content?: Array<{
+            type?: string;
+            text?: string;
+            annotations?: Array<{ type?: string; title?: string; url?: string }>;
+          }>;
+        }>;
       };
-      let summary = (parsed.output_text || "").trim();
-      if (!summary && Array.isArray(parsed.output)) {
-        const chunks: string[] = [];
+      const chunks: string[] = [];
+      const citations: Array<{ title: string; url: string }> = [];
+      const seenUrls = new Set<string>();
+      if (typeof parsed.output_text === "string" && parsed.output_text.trim()) {
+        chunks.push(parsed.output_text.trim());
+      }
+      if (Array.isArray(parsed.output)) {
         for (const item of parsed.output) {
           if (Array.isArray(item.content)) {
             for (const c of item.content) {
-              if (typeof c.text === "string" && c.text.trim()) chunks.push(c.text.trim());
+              if (chunks.length === 0 && typeof c.text === "string" && c.text.trim()) {
+                chunks.push(c.text.trim());
+              }
+              if (Array.isArray(c.annotations)) {
+                for (const ann of c.annotations) {
+                  const u = typeof ann?.url === "string" ? ann.url.trim() : "";
+                  if (!u || seenUrls.has(u)) continue;
+                  seenUrls.add(u);
+                  citations.push({
+                    title: (typeof ann.title === "string" && ann.title.trim()) || u,
+                    url: u,
+                  });
+                }
+              }
             }
           }
         }
-        summary = chunks.join("\n\n");
       }
-      return JSON.stringify({ ok: true, query, summary: summary.slice(0, 3200) || "未检索到直接结果" });
+      const summary = chunks.join("\n\n").trim();
+      return JSON.stringify({
+        ok: true,
+        mode: inferredMode,
+        query,
+        summary: summary.slice(0, 4200) || "未检索到直接结果",
+        citations: citations.slice(0, 8),
+        login_required: false,
+      });
     } catch (err) {
       return JSON.stringify({
         ok: false,

@@ -134,7 +134,7 @@ test('M103-6: Schedule, Student Detail, Classroom Live, Workbench, Settings, Glo
 
   // Build 90 metadata
   const appJson = JSON.parse(read('mobile/app.json'));
-  assert.equal(appJson.expo.ios.buildNumber, '90');
+  assert.ok(Number(appJson.expo.ios.buildNumber) >= 90);
   const notesSrc = read('mobile/src/utils/releaseNotes.ts');
   assert.match(notesSrc, /build_number:\s*90/);
 });

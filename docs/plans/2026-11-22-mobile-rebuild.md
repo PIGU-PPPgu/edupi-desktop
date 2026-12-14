@@ -2614,3 +2614,21 @@
   - **本地回归与代码检查**：M89–M103 全套 15 组回归测试全绿（含新增 `scripts/m103-dedup-and-ux-consolidation.test.mjs`）；51 个 Edge `.ts` 语义诊断 0 错；移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 0 错 0 警。
   - **WorkClaw 与 TestFlight 交付**：WorkClaw 健康复验 51/51 Edge SHA-256 零漂移、三服务 `active`、`RLS=80/80`；iOS `EduPi 1.0.0 (90)` 通过三目标 plist、严格代码签名与 Hermes `main.jsbundle` 符号校验上传 TestFlight、登记 `edupi.app_releases` 并清理本地构建产物。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
+
+---
+
+### M104：免登录全网公开找题直出卷 + DeepSeek 思考/工具链协议修复与对话提速（EduPi 1.0.0 Build 91，2026-12-15）
+
+- **状态**：**服务端全部变更（`edupi-doc-studio.py` 新增 `/search/web` + Edge `index.ts` / `harness.ts` / `core-v2-engine.ts`）已零漂移部署上线 WorkClaw 并完成真实全网检索探针验证（零数据库迁移，`--check-edge-drift` 确认 51/51 `.ts` SHA-256 一致、`edupi-doc-studio.service=active`、`RLS=80/80`）；本地 M89–M104 全套 16 组回归单测、Edge 语义校验与移动端 `tsc`/`eslint` 全绿；iOS TestFlight `EduPi 1.0.0 (91)` 验真上传登记并清理本地构建产物**。
+- **核心改进清单**：
+  1. **免登录全网公开检索与题干提取（`scripts/edupi-doc-studio.py`、`harness.ts`、`core-v2-engine.ts`）**：
+     - 在 `edupi-doc-studio.py` 新增 `/search/web` 端点（支持 `general` / `k12_questions` / `lesson_materials` 三模式，解析公开来源引用 `annotations[].url_citation` 与题干正文，严格仅访问公开页面，绝不绕过登录/付费墙/验证码）。
+     - `edupi_web_search` 优先走 WorkClaw `/search/web`（含直连兜底），并在 `core-v2-engine.ts` 中将 `lesson_prep`、`stem_math` 与 `搜题/真题/题库/组卷/期中/期末/压轴题/小练` 全部默认路由至 `edupi_web_search` + `edupi_fetch_webpage` + `edupi_python_compute` + `edupi_produce_teaching_doc`，仅当老师点名「菁优网/21世纪」才解锁外部题库连接器。
+     - 彻底改写 `index.ts` `questionBankRule` 废除「必须跳转菁优网/21世纪下载再回传」禁令；扩展 `detectPrematureTypesetHesitation` 自动拦截“丢外站下载链接”或“刷 650+ 字纯文本试卷不调用出文档工具”的偷懒行为。
+  2. **修复 DeepSeek 思考/工具链协议 + 意图自适应提速（`index.ts`）**：
+     - 多轮工具调用时完整回传 `reasoning_content`，彻底消除 DeepSeek 开启思考后多轮调工具失败/400 问题。
+     - 新增 `needsDeepReasoningForTurn` 意图自适应思考门控：普通问答、查数据、快操作与 `low` 档默认显式关闭冗长思考（秒回不干等 23 秒），仅在复杂数学证明/深度学情分析或教师显式选择 `high` 档时启用深度推理；存储思考块上限收紧至 1,400 字。
+     - 流式正文刷新间隔由 `650ms` 提速至 `260ms`，思考心跳缩至 `450ms`，并新增 `135s` 软时间上限优雅落库，防止 Edge 运行时 `wall clock` 强杀导致消息卡死。
+- **验证证据（2026-12-15，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地与云端实测**：M89–M104 全套 16 组回归单测全绿（含新增 `scripts/m104-open-search-and-fast-chat.test.mjs`）；WorkClaw `/search/web` 实测公开检索中文 K12 真题返回完整题干与引用链接；51/51 Edge `.ts` 与 `/usr/local/bin/edupi-doc-studio.py` SHA-256 一致。
+  - **TestFlight 交付**：iOS `EduPi 1.0.0 (91)` 三目标 plist、严格代码签名与 Hermes 符号验证通过上传 TestFlight、登记 `edupi.app_releases` 并清理 `mobile/ios/` 与临时归档目录；Windows 构建继续暂停。

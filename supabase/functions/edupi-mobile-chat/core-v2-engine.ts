@@ -846,6 +846,8 @@ const INTENT_TOOL_ALLOWLISTS: Record<MobileCoreV2Intent, readonly string[]> = {
   ],
   lesson_prep: [
     "read_skill",
+    "edupi_web_search",
+    "edupi_fetch_webpage",
     "search_bucket_knowledge",
     "edupi_materials",
     "edupi_parse_document",
@@ -861,18 +863,16 @@ const INTENT_TOOL_ALLOWLISTS: Record<MobileCoreV2Intent, readonly string[]> = {
     "edupi_create_task",
     "edupi_propose_classroom_standard",
     "edupi_save_deliverable_spec",
-    "jyeoo_question_bank",
-    "cn21jy_edu_resource",
     "edupi_memory_write",
   ],
   stem_math: [
     "read_skill",
+    "edupi_web_search",
+    "edupi_fetch_webpage",
     "search_bucket_knowledge",
     "edupi_materials",
     "edupi_parse_document",
     "edupi_python_compute",
-    "jyeoo_question_bank",
-    "cn21jy_edu_resource",
     "edupi_produce_teaching_doc",
     "edupi_compile_latex",
     "edupi_edit_docx",
@@ -1026,8 +1026,12 @@ const KEYWORD_TOOL_UNLOCKS: ReadonlyArray<{ re: RegExp; tools: readonly string[]
     tools: ["edupi_propose_classroom_standard"],
   },
   {
-    re: /(?:菁优|jyeoo|yoyoai|21世纪|二一|21cnjy|搜题|真题|题库|组卷|搜卷)/iu,
-    tools: ["jyeoo_question_bank", "cn21jy_edu_resource"],
+    re: /(?:搜题|找题|真题|题库|组卷|搜卷|找卷|压轴题|练习题|期中|期末|中考|高考|模拟卷|单元测试|周测|小练|巩固卷)/iu,
+    tools: ["edupi_web_search", "edupi_fetch_webpage", "edupi_python_compute", "edupi_produce_teaching_doc"],
+  },
+  {
+    re: /(?:菁优|jyeoo|yoyoai|21世纪|二一|21cnjy)/iu,
+    tools: ["jyeoo_question_bank", "cn21jy_edu_resource", "edupi_web_search"],
   },
   {
     re: /(?:智学|月报|成绩|薄弱|错题率|均分|排名)/iu,
@@ -1683,14 +1687,48 @@ export function detectPrematureTypesetHesitation(params: {
 
   const user = String(params.userText || "").trim();
   const recent = String(params.recentContextText || "").trim();
-  const isTypesetAction =
-    params.intent === "document_typeset" ||
-    /(?:排版|排个版|拍个版|排一下版|重排|做成\s*pdf|转成?\s*pdf|做成\s*word|改.*双栏|补.*解析版)/iu.test(user);
+  const wantsFileDoc =
+    /(?:排版|排个版|拍个版|排一下版|重排|做成\s*pdf|转成?\s*pdf|做成\s*word|改.*双栏|补.*解析版|出.*卷|组.*卷|生成.*(?:试卷|小练|练习|学案|教案|作业)|给我.*(?:试卷|小练|练习卷|pdf|word))/iu.test(user);
+  const isTypesetAction = params.intent === "document_typeset" || wantsFileDoc;
   if (!isTypesetAction) {
     return { hesitated: false, reason: "not_typeset_action", repairPrompt: "" };
   }
 
-  // Only intercept when concrete material/context exists (never block genuine missing-content clarification!)
+  const wantsWord = /(?:word|docx|可编辑版)/iu.test(user) && !/(?:pdf|latex)/iu.test(user);
+  const targetToolHint = wantsWord
+    ? '`edupi_produce_teaching_doc(output_format="word_docx")`（或原位修改 `edupi_edit_docx`）'
+    : '`edupi_produce_teaching_doc(output_format="latex_pdf")`（若需学生版+教师解析版双编或自定义 XeLaTeX 源码则调用 `edupi_compile_latex`）';
+
+  // M104: Intercept external login/download deflection (telling teacher to jump to Jyeoo/21cnjy to download manually!)
+  const redirectedToExternalLogin =
+    /(?:去|前往|登录|跳转|点击.*链接).{0,24}(?:菁优|21世纪|jyeoo|21cnjy).{0,24}(?:下载|登录|获取|授权)/iu.test(draft) ||
+    /(?:新题原卷需从链接下载|传给我后按你的模板重排|请先绑定.*(?:菁优|21世纪))/iu.test(draft);
+  if (redirectedToExternalLogin) {
+    return {
+      hesitated: true,
+      reason: "external_login_deflection",
+      repairPrompt:
+        `[系统自动纠偏] 禁止让老师去菁优网或 21 世纪教育登录跳转下载！请立刻调用 \`edupi_web_search(mode="k12_questions")\` 全网免登录检索公开真题与题干，用 \`edupi_python_compute\` 验算数学答案，然后直接调用 ${targetToolHint} 交出可打印/可编辑的真实文件卡片（聊天气泡只需 2–3 句简洁摘要）。`,
+    };
+  }
+
+  // M104: Catch dumping a long text-only worksheet (>=650 chars) instead of calling the doc tool when teacher did NOT ask for plain text
+  // Check BEFORE hasConcreteMaterial because the model's own draft already contains the full worksheet!
+  const dumpedWallInsteadOfFile =
+    !/(?:直接文字|纯文字|别出文件|不用生成文件|发文字版)/iu.test(user) &&
+    draft.length >= 650 &&
+    /(?:试卷|小练|练习|学案|教案|pdf|word|排版|组卷|出.*题)/iu.test(user) &&
+    /(?:一、|1\.|第\s*1\s*题|选择题|填空题|解答题)/u.test(draft);
+  if (dumpedWallInsteadOfFile) {
+    return {
+      hesitated: true,
+      reason: "dumped_text_wall_instead_of_doc",
+      repairPrompt:
+        `[系统自动纠偏] 不要把几百上千字试卷/教案正文直接刷在聊天气泡里！请立刻把刚整理好的内容交给 ${targetToolHint} 生成真正可预览、可打印的成品文件卡片，随后气泡正文只保留 2–4 句核心摘要。`,
+    };
+  }
+
+  // Only intercept premature A/B/C hesitation when concrete material/context exists (never block genuine missing-content clarification!)
   const hasConcreteMaterial =
     Boolean(params.hasAttachments) ||
     CONCRETE_MATERIAL_RE.test(user) ||
@@ -1703,11 +1741,6 @@ export function detectPrematureTypesetHesitation(params: {
   if (!HESITATION_CUE_RE.test(draft)) {
     return { hesitated: false, reason: "no_hesitation_cue", repairPrompt: "" };
   }
-
-  const wantsWord = /(?:word|docx|可编辑版)/iu.test(user) && !/(?:pdf|latex)/iu.test(user);
-  const targetToolHint = wantsWord
-    ? '`edupi_produce_teaching_doc(output_format="word_docx")`（或原位修改 `edupi_edit_docx`）'
-    : '`edupi_produce_teaching_doc(output_format="latex_pdf")`（若需学生版+教师解析版双编或自定义 XeLaTeX 源码则调用 `edupi_compile_latex`）';
 
   return {
     hesitated: true,
