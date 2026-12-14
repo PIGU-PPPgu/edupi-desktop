@@ -21,6 +21,7 @@ import {
 } from '@/api/wslh/queries';
 import { AccountSheet } from '@/components/AccountSheet';
 import { ClassGraphSheet } from '@/components/ClassGraphSheet';
+import { CorrectionLedgerSheet } from '@/components/CorrectionLedgerSheet';
 import { ScoreSheetIntakeSheet } from '@/components/ScoreSheetIntakeSheet';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import { SpaceClassroomSheet } from '@/components/SpaceClassroomSheet';
@@ -103,6 +104,7 @@ export default function ClassesScreen() {
   const [seatingOpen, setSeatingOpen] = useState(false);
   const [gradesOpen, setGradesOpen] = useState(false);
   const [scoreIntakeOpen, setScoreIntakeOpen] = useState(false);
+  const [correctionLedgerOpen, setCorrectionLedgerOpen] = useState(false);
   const [dutyOpen, setDutyOpen] = useState(false);
   const [addStudentOpen, setAddStudentOpen] = useState(false);
   const [coreRosterImportOpen, setCoreRosterImportOpen] = useState(false);
@@ -451,7 +453,7 @@ export default function ClassesScreen() {
         ))}
       </View>
 
-      {/* M98 (#1): Whole-class photo/paste score sheet intake shortcut */}
+      {/* M98 (#1) & M99 (#4/#6): Score intake + Correction ledger / Exam clusters */}
       <View style={styles.viewsRow}>
         <Pressable
           accessibilityRole="button"
@@ -470,9 +472,31 @@ export default function ClassesScreen() {
               borderRadius: radii.md,
             },
           ]}>
-          <SymbolIcon name="camera.viewfinder" size={15} color={colors.accent} weight="medium" />
-          <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
+          <SymbolIcon name="camera.viewfinder" size={14} color={colors.accent} weight="medium" />
+          <Text numberOfLines={1} style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
             拍照录分与讲评清单
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            triggerLightHaptic();
+            setCorrectionLedgerOpen(true);
+          }}
+          style={({ pressed }) => [
+            styles.viewTile,
+            {
+              flexDirection: 'row',
+              justifyContent: 'center',
+              gap: 6,
+              backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+              borderColor: colors.border,
+              borderRadius: radii.md,
+            },
+          ]}>
+          <SymbolIcon name="checkmark.seal" size={14} color={colors.text} weight="medium" />
+          <Text numberOfLines={1} style={[typography.caption1, { color: colors.text, fontWeight: '700' }]}>
+            订正回炉与考前分簇
           </Text>
         </Pressable>
       </View>
@@ -857,6 +881,14 @@ export default function ClassesScreen() {
         visible={scoreIntakeOpen}
         onClose={() => setScoreIntakeOpen(false)}
         defaultClassName={effectiveSelectedClass !== 'ALL' ? effectiveSelectedClass : wslh.activeClassName || undefined}
+        onOpenChatWithPrompt={(prompt) => {
+          router.push({ pathname: '/chat', params: { prompt } } as unknown as Href);
+        }}
+      />
+      <CorrectionLedgerSheet
+        visible={correctionLedgerOpen}
+        onClose={() => setCorrectionLedgerOpen(false)}
+        className={effectiveSelectedClass !== 'ALL' ? effectiveSelectedClass : wslh.activeClassName || undefined}
         onOpenChatWithPrompt={(prompt) => {
           router.push({ pathname: '/chat', params: { prompt } } as unknown as Href);
         }}

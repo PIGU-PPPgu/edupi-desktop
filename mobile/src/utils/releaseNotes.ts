@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 85;
+  return 86;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 86,
+    version: '1.0.0',
+    date: '2026-12-14',
+    title: '新增「作业订正批量消账 + 7 天旧错回炉小测」与考前「精准分簇 / 一人一卷」提分包',
+    summary:
+      '学生页新增「订正回炉与考前分簇」工作台：自动汇聚全班待订正薄弱项，支持勾选或一句名单（「张三、李四订正过关」）批量消账并自动加 1 分；满 5–7 天未消账的高频旧错自动进入回炉清单，一键出 5 分钟旧错回炉小测；同时按融合图谱把全班聚成 3–4 个精准提分簇，也支持按学生一键出「1 页个人专属错题巩固单」。',
+    highlights: [
+      {
+        icon: 'checkmark.seal',
+        title: '订正批量消账（勾选 / 一句话报名字）+ 自动加分',
+        desc: '自动同步融合图谱薄弱项为待订正清单，支持批量勾选或直接输名单消账并可选同步加 1 分。',
+      },
+      {
+        icon: 'flame.fill',
+        title: '顽固旧错 7 天自动回炉重测',
+        desc: '按艾宾浩斯遗忘周期自动浮出满 5–7 天未过关的专题，一键生成 5 分钟同源变式回炉小测。',
+      },
+      {
+        icon: 'doc.text.magnifyingglass',
+        title: '考前分簇专练 & 重点学生「一人一卷」',
+        desc: '自动把全班聚成 3–4 个考前提分簇一键出卷，或搜学生姓名直接生成专属 1 页个人错题巩固单。',
+      },
+    ],
+  },
   {
     build_number: 85,
     version: '1.0.0',

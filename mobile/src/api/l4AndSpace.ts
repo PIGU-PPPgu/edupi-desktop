@@ -1500,3 +1500,114 @@ export function syncRecordingGraphAndHomeworkApi(
     },
   });
 }
+
+// ---- M99 (#4 & #6): Correction Ledger + 7-Day Reforge + Exam Review Clusters ----
+
+export interface CorrectionLedgerItem {
+  item_key: string;
+  student_id: string;
+  student_name: string;
+  class_name: string;
+  subject: string;
+  topic: string;
+  score_rate: number | null;
+  first_seen_date: string;
+  days_pending: number;
+  summary: string;
+  due_for_reforge: boolean;
+}
+
+export interface ReforgeTopicCandidate {
+  topic: string;
+  subject: string;
+  student_count: number;
+  sample_students: string[];
+  max_days_pending: number;
+  reason: string;
+}
+
+export interface ExamReviewCluster {
+  cluster_id: string;
+  title: string;
+  focus_topics: string[];
+  student_count: number;
+  students: { student_id: string; name: string; avg_score_rate: number | null }[];
+  study_goal: string;
+  cluster_pack_prompt: string;
+}
+
+export interface PersonalMistakePacketSpec {
+  student_id: string;
+  name: string;
+  class_name: string;
+  avg_score_rate: number | null;
+  weak_topics: string[];
+  error_cues: string[];
+  personal_sheet_prompt: string;
+}
+
+export interface CorrectionLedgerAndClustersResponse {
+  ok: true;
+  ledger: {
+    class_name: string;
+    generated_at: string;
+    pending_count: number;
+    resolved_recent_count: number;
+    reforge_due_count: number;
+    pending_items: CorrectionLedgerItem[];
+    resolved_recent: { student_name: string; topic: string; resolved_on: string }[];
+    reforge_candidates: ReforgeTopicCandidate[];
+    reforge_quiz_prompt: string;
+  };
+  clusters: {
+    class_name: string;
+    generated_at: string;
+    total_students: number;
+    clusters: ExamReviewCluster[];
+    personal_packets: PersonalMistakePacketSpec[];
+  };
+  external_send: false;
+}
+
+export function fetchCorrectionLedgerAndClusters(
+  workspaceId: string,
+  className?: string,
+): Promise<CorrectionLedgerAndClustersResponse> {
+  const query = className && className !== 'ALL'
+    ? `mode=correction_ledger&class_name=${encodeURIComponent(className)}`
+    : 'mode=correction_ledger';
+  return requestMobileEdge<CorrectionLedgerAndClustersResponse>({
+    method: 'GET',
+    workspaceId,
+    query,
+  });
+}
+
+export function resolveCorrectionLedgerApi(
+  workspaceId: string,
+  payload: {
+    className?: string;
+    itemKeys?: string[];
+    spokenText?: string;
+    awardPoints?: boolean;
+  },
+): Promise<{
+  ok: true;
+  resolved_count: number;
+  points_awarded: number;
+  resolved_names: string[];
+  external_send: false;
+}> {
+  return requestMobileEdge({
+    method: 'POST',
+    workspaceId,
+    timeoutMs: 30_000,
+    body: {
+      action: 'correction_ledger_resolve',
+      ...(payload.className ? { class_name: payload.className } : {}),
+      ...(payload.itemKeys ? { item_keys: payload.itemKeys } : {}),
+      ...(payload.spokenText ? { spoken_text: payload.spokenText } : {}),
+      award_points: payload.awardPoints !== false,
+    },
+  });
+}
