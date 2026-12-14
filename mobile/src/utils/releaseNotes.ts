@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 84;
+  return 85;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 85,
+    version: '1.0.0',
+    date: '2026-12-14',
+    title: '新增「手写成绩单拍照/粘贴整班录分」与课堂实录「卡壳点回流图谱 + 一键出今晚分层作业」',
+    summary:
+      '学生页新增「拍照录分」，支持拍手写小测表或粘贴成绩行，自动对齐全班花名册（容忍 OCR 1 字纠错并标出缺考/未出表学生），一键入库全班成绩轨迹与趋势雷达，同时给出分数段分布、进退步名单和讲评提纲；课堂实录详情页新增「实录卡壳点回流图谱 · 今晚分层作业」，一键抽取课堂高频卡壳点回流融合图谱并生成今晚基础/巩固/拔高三层作业。',
+    highlights: [
+      {
+        icon: 'camera.viewfinder',
+        title: '手写成绩单拍照 / 粘贴一键整班录分与讲评清单',
+        desc: '自动识别姓名与分数并对齐名册、支持逐人直接微调数字，确认入库后立即驱动滑坡/进步雷达，一键出讲评提纲与分层变式卷。',
+      },
+      {
+        icon: 'arrow.triangle.branch',
+        title: '课堂实录高频卡壳点一键回流融合图谱',
+        desc: '不再让录课复盘躺着吃灰，自动抓出课上易错和反复卡壳知识点，一键回流进全班学生知识图谱。',
+      },
+      {
+        icon: 'doc.richtext',
+        title: '一键生成今晚三层分层作业',
+        desc: '结合刚讲完的卡壳点与全班融合图谱自动拆出基础保底、巩固提升、拔高拓展三组题单，按你的默认 PDF/Word 习惯直出。',
+      },
+    ],
+  },
   {
     build_number: 84,
     version: '1.0.0',

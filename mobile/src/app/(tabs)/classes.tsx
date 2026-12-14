@@ -21,6 +21,7 @@ import {
 } from '@/api/wslh/queries';
 import { AccountSheet } from '@/components/AccountSheet';
 import { ClassGraphSheet } from '@/components/ClassGraphSheet';
+import { ScoreSheetIntakeSheet } from '@/components/ScoreSheetIntakeSheet';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import { SpaceClassroomSheet } from '@/components/SpaceClassroomSheet';
 import { StudentCoreToolsSheet } from '@/components/StudentCoreToolsSheet';
@@ -101,6 +102,7 @@ export default function ClassesScreen() {
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
   const [seatingOpen, setSeatingOpen] = useState(false);
   const [gradesOpen, setGradesOpen] = useState(false);
+  const [scoreIntakeOpen, setScoreIntakeOpen] = useState(false);
   const [dutyOpen, setDutyOpen] = useState(false);
   const [addStudentOpen, setAddStudentOpen] = useState(false);
   const [coreRosterImportOpen, setCoreRosterImportOpen] = useState(false);
@@ -447,6 +449,32 @@ export default function ClassesScreen() {
             </Text>
           </Pressable>
         ))}
+      </View>
+
+      {/* M98 (#1): Whole-class photo/paste score sheet intake shortcut */}
+      <View style={styles.viewsRow}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            triggerLightHaptic();
+            setScoreIntakeOpen(true);
+          }}
+          style={({ pressed }) => [
+            styles.viewTile,
+            {
+              flexDirection: 'row',
+              justifyContent: 'center',
+              gap: 6,
+              backgroundColor: pressed ? colors.accentSoft : colors.surface,
+              borderColor: colors.accent,
+              borderRadius: radii.md,
+            },
+          ]}>
+          <SymbolIcon name="camera.viewfinder" size={15} color={colors.accent} weight="medium" />
+          <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
+            拍照录分与讲评清单
+          </Text>
+        </Pressable>
       </View>
 
       {/* 3. Search + Smart Filter & Sort Row */}
@@ -825,6 +853,14 @@ export default function ClassesScreen() {
         }}
       />
       <WslhGradeAnalysisSheet visible={gradesOpen} onClose={() => setGradesOpen(false)} />
+      <ScoreSheetIntakeSheet
+        visible={scoreIntakeOpen}
+        onClose={() => setScoreIntakeOpen(false)}
+        defaultClassName={effectiveSelectedClass !== 'ALL' ? effectiveSelectedClass : wslh.activeClassName || undefined}
+        onOpenChatWithPrompt={(prompt) => {
+          router.push({ pathname: '/chat', params: { prompt } } as unknown as Href);
+        }}
+      />
 
       {wslh.linked ? (
         <>

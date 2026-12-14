@@ -1333,3 +1333,170 @@ export function mutateAgentMemoryApi(
     },
   });
 }
+
+// ---- M98 (#1 & #3): Score Sheet Whole-Class Intake + Recording -> Graph & Tonight 3-Tier Homework ----
+
+export interface ScoreSheetParsedEntry {
+  entry_id: string;
+  raw_name: string;
+  student_id: string | null;
+  student_name: string;
+  class_name: string;
+  match_kind: 'exact' | 'fuzzy' | 'unmatched';
+  score: number | null;
+  score_pct: number | null;
+  absent: boolean;
+  note: string;
+  prev_avg_pct: number | null;
+  delta_pct: number | null;
+  checked: boolean;
+}
+
+export interface ScoreSheetSummaryStats {
+  recorded_count: number;
+  absent_count: number;
+  unmatched_count: number;
+  missing_roster_count: number;
+  max_score: number;
+  avg_score: number | null;
+  avg_pct: number | null;
+  highest_score: number | null;
+  lowest_score: number | null;
+  pass_rate_pct: number | null;
+  excellent_rate_pct: number | null;
+  buckets: { label: string; count: number; pct: number }[];
+  top_risers: { name: string; score_pct: number; delta_pct: number }[];
+  top_slippers: { name: string; score_pct: number; delta_pct: number }[];
+  focus_students: { name: string; score: number; score_pct: number }[];
+  lecture_outline: string[];
+  lecture_prompt: string;
+}
+
+export interface ScoreSheetParseResponse {
+  ok: true;
+  title: string;
+  subject: string;
+  class_name: string;
+  max_score: number;
+  observed_on: string;
+  entries: ScoreSheetParsedEntry[];
+  missing_roster_students: { student_id: string; name: string }[];
+  stats: ScoreSheetSummaryStats;
+  ocr_text?: string;
+  external_send: false;
+}
+
+export interface ScoreSheetCommitResponse {
+  ok: true;
+  saved_profiles: number;
+  inserted_events: number;
+  skipped: number;
+  stats: ScoreSheetSummaryStats;
+  external_send: false;
+}
+
+export interface RecordingStickingPoint {
+  topic: string;
+  misconception: string;
+  weak_count_in_graph: number;
+  evidence_snippet: string;
+}
+
+export interface TonightHomeworkTier {
+  tier_id: 'foundation' | 'consolidate' | 'extension';
+  label: string;
+  student_count: number;
+  sample_students: string[];
+  goal: string;
+  question_plan: string;
+}
+
+export interface RecordingHomeworkSyncResponse {
+  ok: true;
+  applied: boolean;
+  inserted_events: number;
+  plan: {
+    recording_id: string;
+    lesson_title: string;
+    subject: string;
+    class_name: string;
+    recorded_on: string;
+    sticking_points: RecordingStickingPoint[];
+    mentioned_students: { student_id: string; name: string }[];
+    tiers: TonightHomeworkTier[];
+    homework_prompt: string;
+  };
+  external_send: false;
+}
+
+export function parseScoreSheetApi(
+  workspaceId: string,
+  payload: {
+    text?: string;
+    imageBase64?: string;
+    mimeType?: string;
+    className?: string;
+    title?: string;
+    subject?: string;
+    maxScore?: number;
+  },
+): Promise<ScoreSheetParseResponse> {
+  return requestMobileEdge<ScoreSheetParseResponse>({
+    method: 'POST',
+    workspaceId,
+    timeoutMs: 45_000,
+    body: {
+      action: 'score_sheet_parse',
+      ...(payload.text ? { text: payload.text } : {}),
+      ...(payload.imageBase64 ? { image_base64: payload.imageBase64 } : {}),
+      ...(payload.mimeType ? { mime_type: payload.mimeType } : {}),
+      ...(payload.className ? { class_name: payload.className } : {}),
+      ...(payload.title ? { title: payload.title } : {}),
+      ...(payload.subject ? { subject: payload.subject } : {}),
+      ...(typeof payload.maxScore === 'number' ? { max_score: payload.maxScore } : {}),
+    },
+  });
+}
+
+export function commitScoreSheetApi(
+  workspaceId: string,
+  payload: {
+    title: string;
+    subject: string;
+    className: string;
+    maxScore: number;
+    observedOn: string;
+    entries: ScoreSheetParsedEntry[];
+  },
+): Promise<ScoreSheetCommitResponse> {
+  return requestMobileEdge<ScoreSheetCommitResponse>({
+    method: 'POST',
+    workspaceId,
+    timeoutMs: 35_000,
+    body: {
+      action: 'score_sheet_commit',
+      title: payload.title,
+      subject: payload.subject,
+      class_name: payload.className,
+      max_score: payload.maxScore,
+      observed_on: payload.observedOn,
+      entries: payload.entries,
+    },
+  });
+}
+
+export function syncRecordingGraphAndHomeworkApi(
+  workspaceId: string,
+  params: { recordingId: string; apply?: boolean },
+): Promise<RecordingHomeworkSyncResponse> {
+  return requestMobileEdge<RecordingHomeworkSyncResponse>({
+    method: 'POST',
+    workspaceId,
+    timeoutMs: 30_000,
+    body: {
+      action: 'recording_sync_graph_and_homework',
+      recording_id: params.recordingId,
+      apply: params.apply === true,
+    },
+  });
+}
