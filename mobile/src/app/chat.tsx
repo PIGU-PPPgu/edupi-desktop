@@ -88,6 +88,7 @@ import {
   configureSpringLayout,
   DissolveOrb,
   EmptyState,
+  extractThinkingFromMarkdown,
   GroupedList,
   IconButton,
   ListFoldFooter,
@@ -112,6 +113,7 @@ import {
   useToast,
   type ThinkingDisplayMode,
 } from '@/ui';
+import { exportArtifactPdfAndShare } from '@/utils/artifactExport';
 import { getDraftSync, loadDraft, saveDraft } from '@/utils/chatDrafts';
 import { extractFilesFromMarkdown } from '@/utils/chatFileBlocks';
 import { mergeMonotonicMessages, mergeRealtimeMessage } from '@/utils/chatStreamMerge';
@@ -181,6 +183,7 @@ const TOOL_LABELS: Record<string, string> = {
   edupi_generate_diagram: '绘制教学图表',
   edupi_generate_audio: '生成教学音频 (.mp3)',
   edupi_bundle_files: '打包/合并备课文件',
+  edupi_open_question_search: '免登录全网公开搜题',
   edupi_web_search: '免登录全网检索',
   zhixue_sync_now: '同步智学网学情',
   zhixue_class_report: '分析智学网班级成绩',
@@ -339,19 +342,24 @@ export default function ChatModalScreen() {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(initialSessionParam);
   const [sessions, setSessions] = useState<MobileChatSession[]>([]);
   const [historySearch, setHistorySearch] = useState('');
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'running' | 'desktop'>('all');
+  const [exportingSessionPdf, setExportingSessionPdf] = useState(false);
   const filteredSessions = useMemo(() => {
     const q = historySearch.trim().toLowerCase();
-    if (!q) return sessions;
-    return sessions.filter(
-      (s) =>
+    return sessions.filter((s) => {
+      if (historyFilter === 'running' && !(s.is_running || s.status === 'running')) return false;
+      if (historyFilter === 'desktop' && s.source_kind !== 'desktop') return false;
+      if (!q) return true;
+      return (
         s.title.toLowerCase().includes(q) ||
-        (s.last_message_preview || '').toLowerCase().includes(q),
-    );
-  }, [historySearch, sessions]);
+        (s.last_message_preview || '').toLowerCase().includes(q)
+      );
+    });
+  }, [historyFilter, historySearch, sessions]);
   const paginatedSessions = usePaginatedList(filteredSessions, {
     initialSize: 8,
     pageSize: 8,
-    resetKey: historySearch.trim(),
+    resetKey: `${historyFilter}:${historySearch.trim()}`,
   });
   const [messages, setMessages] = useState<MobileChatMessage[]>([]);
   const [runtime, setRuntime] = useState<ChatRuntimeSummary>({
@@ -1969,6 +1977,45 @@ export default function ChatModalScreen() {
 
   const headerTitle = linkedTaskTitle ? `续聊 · ${linkedTaskTitle.slice(0, 12)}` : 'AI 协作';
   const hasComposerContent = draft.trim().length > 0 || attachments.length > 0;
+  const handleExportSessionPdf = useCallback(async () => {
+    if (exportingSessionPdf || messages.length === 0) return;
+    setExportingSessionPdf(true);
+    try {
+      const blocks: string[] = [];
+      let turnIndex = 0;
+      for (const m of messages) {
+        if (m.status !== 'completed' && m.role !== 'user') continue;
+        const raw = (m.content || '').trim();
+        if (!raw) continue;
+        if (m.role === 'user') {
+          turnIndex += 1;
+          blocks.push(`## 第 ${turnIndex} 轮 · 老师提问\n\n${raw}`);
+        } else {
+          const cleaned = extractThinkingFromMarkdown(raw).cleanMarkdown
+            .replace(/```edupi-[a-z-]+\n[\s\S]*?\n```/gu, '')
+            .trim();
+          if (cleaned) {
+            blocks.push(`### EduPi 回复\n\n${cleaned}`);
+          }
+        }
+      }
+      if (blocks.length === 0) {
+        showToast('当前会话暂无可导出的正文内容', 'warning');
+        return;
+      }
+      await exportArtifactPdfAndShare({
+        title: headerTitle && headerTitle !== '与小派对话' ? headerTitle : 'EduPi 对话记录',
+        subtitle: `共 ${blocks.length} 段记录`,
+        markdown: blocks.join('\n\n---\n\n'),
+      });
+      triggerSuccessHaptic();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '导出对话 PDF 失败', 'error');
+    } finally {
+      setExportingSessionPdf(false);
+    }
+  }, [exportingSessionPdf, headerTitle, messages, showToast]);
+
   const anyBackgroundSessionRunning = sessions.some((s) => s.is_running || s.status === 'running');
   const pendingToolLabel = formatToolLabel(activePendingMessage?.tool_name ?? null);
   const pendingElapsedSec = activePendingMessage
@@ -2882,6 +2929,7 @@ export default function ChatModalScreen() {
         onClose={() => {
           setHistoryOpen(false);
           setHistorySearch('');
+          setHistoryFilter('all');
         }}
         trailingLabel={syncingHistory ? '同步中…' : '刷新同步'}
         trailingDisabled={syncingHistory}
@@ -2893,18 +2941,59 @@ export default function ChatModalScreen() {
             onPress={() => {
               setHistoryOpen(false);
               setHistorySearch('');
+              setHistoryFilter('all');
               setActiveSessionId(null);
               setMessages([]);
               setQueuedTurns([]);
             }}
             fullWidth
           />
-          {sessions.length > 6 ? (
-            <SearchField
-              value={historySearch}
-              onChangeText={setHistorySearch}
-              placeholder="搜索历史对话标题或内容摘要…"
-            />
+          {sessions.length > 2 ? (
+            <View style={{ gap: spacing.xs }}>
+              <SearchField
+                value={historySearch}
+                onChangeText={setHistorySearch}
+                placeholder="搜索历史对话标题或内容摘要…"
+              />
+              <View style={styles.historyFilterRow}>
+                {(
+                  [
+                    { id: 'all', label: `全部 (${sessions.length})` },
+                    { id: 'running', label: '进行中' },
+                    { id: 'desktop', label: '电脑端' },
+                  ] as const
+                ).map((item) => {
+                  const active = historyFilter === item.id;
+                  return (
+                    <Pressable
+                      key={item.id}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        triggerSelectionHaptic();
+                        setHistoryFilter(item.id);
+                      }}
+                      style={[
+                        styles.metaChip,
+                        {
+                          backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
+                          borderColor: active ? colors.accent : colors.border,
+                        },
+                      ]}>
+                      <Text
+                        style={[
+                          typography.caption1,
+                          {
+                            color: active ? colors.accent : colors.textMuted,
+                            fontWeight: active ? '600' : '500',
+                          },
+                        ]}>
+                        {item.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
           ) : null}
           {paginatedSessions.visibleItems.length > 0 ? (
             <View style={{ gap: 2 }}>
@@ -3082,6 +3171,20 @@ export default function ChatModalScreen() {
               setTimeout(() => setModelConfigOpen(true), 180);
             }}
           />
+          {messages.length >= 2 && !hasPendingTurn ? (
+            <Row
+              title={exportingSessionPdf ? '正在生成对话 PDF…' : '导出本对话 PDF'}
+              subtitle="将本轮完整问答与教学方案整理为 A4 PDF 分享或打印"
+              icon="doc.richtext"
+              chevron
+              onPress={() => {
+                setMoreMenuOpen(false);
+                setTimeout(() => {
+                  void handleExportSessionPdf();
+                }, 180);
+              }}
+            />
+          ) : null}
           {activeSessionId && messages.length >= 6 && !hasPendingTurn ? (
             <Row
               title={compacting ? '正在压缩上下文…' : '压缩早期上下文'}
@@ -3482,6 +3585,11 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingVertical: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  historyFilterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   historyMain: {
     flex: 1,

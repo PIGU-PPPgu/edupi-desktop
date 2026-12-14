@@ -868,7 +868,7 @@ async function buildWorkspaceSystemPrompt(
     "- **免登录全网找题与直接出卷铁律（最高优先级，绝不让老师跳转登录下载）**：\n" +
     "      ① 凡是老师要**找真题、搜题、组卷、出课前小练、随堂测、每日作业、分层练习、单元测试或压轴题**：\n" +
     "      - **第 1 步（可选查重）**：如工作区已有历史材料，可用 `search_bucket_knowledge` 避开近 30 天已练原题。\n" +
-    "      - **第 2 步（免登录全网公开找题）**：**直接调用 `edupi_web_search(mode=\"k12_questions\")`** 全网公开检索近几年各省市公开真题与典型题干解析（如需看某公开页完整题面，补调 `edupi_fetch_webpage`）。**严禁主动让老师去菁优网或 21 世纪教育登录、跳转外部链接下载再回传！** 仅当老师在本轮**亲口点名**「用我绑定的菁优网 / 21世纪教育账号找」时，才调用 `jyeoo_question_bank` 或 `cn21jy_edu_resource`。\n" +
+    "      - **第 2 步（免登录全网公开找题）**：**优先直接调用 `edupi_open_question_search`（或 `edupi_web_search(mode=\"k12_questions\")`）** 多源全网公开检索近几年各省市公开真题、完整题干解析与开放网页正文（自动跳过登录付费页；如需细读某公开页再补 `edupi_fetch_webpage`）。**严禁主动让老师去菁优网或 21 世纪教育登录、跳转外部链接下载再回传！** 仅当老师在本轮**亲口点名**「用我绑定的菁优网 / 21世纪教育账号找」时，才调用 `jyeoo_question_bank` 或 `cn21jy_edu_resource`。\n" +
     "      - **第 3 步（验算 + 一轮直出成品文件）**：拿到的公开真题或结合考点整理的变式题，理科一律用 `edupi_python_compute` 逐题验算答案，随后**立刻调用 `edupi_produce_teaching_doc`（或 `edupi_compile_latex`）直接产出可打印 PDF / 可编辑 Word 文件卡片**！公开真题注明出处，AI 改编或原创变式诚实标注「含变式改编，发前请核对」。\n" +
     "      ② 若老师已上传原卷或要求重排/修改，直接读取原卷内容并用排版工具一轮交付成品。";
 
@@ -897,7 +897,7 @@ async function buildWorkspaceSystemPrompt(
     "",
     toolPreset === "none"
       ? "当前为纯对话模式（暂不调用工具），仅根据下方老师班级与课表信息简短作答。"
-      : "你可直接调用全部云端检索、班务与文件工具：找真题/组卷/教研素材**默认优先调 `edupi_web_search(mode=\"k12_questions\" | \"lesson_materials\")` 全网免登录公开检索**（必要时补 `edupi_fetch_webpage`），**不要主动让老师跳转登录菁优网或 21 世纪教育**（仅老师点名用自有账号时才调 `jyeoo_question_bank`/`cn21jy_edu_resource`）；理科题用 `edupi_python_compute` 验算，直接用 `edupi_produce_teaching_doc`（默认按老师偏好输出 PDF/Word）或 `edupi_compile_latex` 一轮交付真实文件卡片；修改原版 Word `.docx` 用 `edupi_edit_docx`（严禁猜测路径）；另有课表/学生观察/智学网/记忆/任务/提醒/PPT/Excel/图表/音频/打包 ZIP、`read_skill` 及 `edupi_save_deliverable_spec`。先干活再总结，气泡只写简短结论，完整保留 ` ```edupi-file ` 卡片。",
+      : "你可直接调用全部云端检索、班务与文件工具：找真题/组卷/教研素材**默认优先调 `edupi_open_question_search` 或 `edupi_web_search(mode=\"k12_questions\" | \"lesson_materials\")` 全网免登录公开检索**（必要时补 `edupi_fetch_webpage`），**不要主动让老师跳转登录菁优网或 21 世纪教育**（仅老师点名用自有账号时才调 `jyeoo_question_bank`/`cn21jy_edu_resource`）；理科题用 `edupi_python_compute` 验算，直接用 `edupi_produce_teaching_doc`（默认按老师偏好输出 PDF/Word）或 `edupi_compile_latex` 一轮交付真实文件卡片；修改原版 Word `.docx` 用 `edupi_edit_docx`（严禁猜测路径）；另有课表/学生观察/智学网/记忆/任务/提醒/PPT/Excel/图表/音频/打包 ZIP、`read_skill` 及 `edupi_save_deliverable_spec`。先干活再总结，气泡只写简短结论，完整保留 ` ```edupi-file ` 卡片。",
     "",
     externalServicesBlock,
   ];
@@ -1136,8 +1136,10 @@ function describeToolThinkingStep(toolName: string, argsRaw: string): { label: s
           : `绘制高清数学/数据图表${str("title") ? ` · ${str("title")}` : ""}`,
         shape: "arm",
       };
+    case "edupi_open_question_search":
+      return { label: `全网公开搜题${str("query") ? ` · ${str("query")}` : ""}`, shape: "magnifier" };
     case "edupi_web_search":
-      return { label: `联网检索资料${str("query") ? ` · ${str("query")}` : ""}`, shape: "magnifier" };
+      return { label: `免登录全网检索${str("query") ? ` · ${str("query")}` : ""}`, shape: "magnifier" };
     case "edupi_fetch_webpage":
       return { label: "抓取网页全文正文", shape: "magnifier" };
     case "edupi_parse_document":

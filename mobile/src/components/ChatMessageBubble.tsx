@@ -66,6 +66,7 @@ const TOOL_LABELS: Record<string, string> = {
   jyeoo_question_bank: '菁优网题库',
   cn21jy_edu_resource: '21世纪教育',
   zhixue_class_report: '智学网学情',
+  edupi_open_question_search: '全网公开搜题',
   edupi_web_search: '免登录全网检索',
   edupi_fetch_webpage: '读取公开网页',
   edupi_generate_docx: 'Word 排版',
@@ -124,6 +125,60 @@ function formatToolLabel(toolName: string | null | undefined): string | null {
   if (toolName.startsWith('wslh_')) return '同步万事留痕班务';
   if (toolName.startsWith('mcp_')) return `调用 MCP · ${toolName.slice(4)}`;
   return toolName;
+}
+
+export interface ContextualFollowUpChip {
+  id: string;
+  label: string;
+  icon: 'sparkles' | 'list.bullet' | 'arrow.triangle.2.circlepath' | 'checkmark.circle';
+  prompt: string;
+}
+
+export function buildContextualFollowUpChips(text: string): ContextualFollowUpChip[] {
+  const clean = (text || '').trim();
+  if (clean.length < 90) return [];
+  const looksLikeQuestions =
+    /(?:选择题|填空题|解答题|参考答案|真题|压轴题|练习题|第\s*1\s*题|一、)/u.test(clean);
+  if (looksLikeQuestions) {
+    return [
+      {
+        id: 'more-tiered',
+        label: '换 3 道更有梯度的题',
+        icon: 'arrow.triangle.2.circlepath',
+        prompt:
+          '请基于刚才的知识点，免登录全网再找 3 道梯度更明显（基础+中档+压轴）的公开真题并验算答案发给我。',
+      },
+      {
+        id: 'detailed-steps',
+        label: '补详细解题步骤',
+        icon: 'list.bullet',
+        prompt: '请为上面的每道题补齐详细解题步骤与学生易错点提示。',
+      },
+      {
+        id: 'tiered-split',
+        label: '拆基础/提高分层',
+        icon: 'sparkles',
+        prompt: '请把上面的题目拆成基础巩固与培优提高两套分层练习。',
+      },
+    ];
+  }
+  if (clean.length >= 140) {
+    return [
+      {
+        id: 'condense-3',
+        label: '精简成 3 条要点',
+        icon: 'checkmark.circle',
+        prompt: '请把上面回复精简成 3 条最核心、直接可用的教学要点。',
+      },
+      {
+        id: 'mini-quiz',
+        label: '配 4 道随堂小测',
+        icon: 'sparkles',
+        prompt: '请围绕上面的内容，顺手配 4 道带答案的 5 分钟随堂小测题。',
+      },
+    ];
+  }
+  return [];
 }
 
 export interface ChatMessageBubbleProps {
@@ -215,6 +270,13 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
     const files = parsed?.generatedFiles ?? [];
     return files.length > 0 ? buildDocQuickTweaks(files) : [];
   }, [isLatestMessage, msg.role, msg.status, parsed?.generatedFiles]);
+
+  const contextualFollowUps = useMemo(() => {
+    if (!isLatestMessage || msg.role !== 'assistant' || msg.status !== 'completed') return [];
+    const files = parsed?.generatedFiles ?? [];
+    if (files.length > 0) return [];
+    return buildContextualFollowUpChips(parsed?.cleanAnswerMarkdown || msg.content || '');
+  }, [isLatestMessage, msg.content, msg.role, msg.status, parsed?.cleanAnswerMarkdown, parsed?.generatedFiles]);
 
   if (msg.role === 'user') {
     const userAttachments = userParsed?.attachments ?? [];
@@ -685,15 +747,19 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
         </View>
       ) : null}
 
-      {/* 1-Tap Document Export Chips below substantial pure-text replies (latest >=180 chars OR any earlier >=420 chars) */}
+      {/* 1-Tap Document Export + Contextual Follow-Up Strip (single calm horizontal row on latest reply) */}
       {!isPending &&
       !hasPendingTurn &&
       msg.status === 'completed' &&
       generatedFiles.length === 0 &&
-      ((isLatestMessage && (cleanAnswerMarkdown || msg.content).length >= 180) ||
+      ((isLatestMessage && ((cleanAnswerMarkdown || msg.content).length >= 180 || contextualFollowUps.length > 0)) ||
         (!isLatestMessage && (cleanAnswerMarkdown || msg.content).length >= 420)) ? (
-        <View style={styles.convertChipRow}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.convertChipScroll}>
           {(() => {
+            const rawLen = (cleanAnswerMarkdown || msg.content).length;
             const excerpt = (cleanAnswerMarkdown || msg.content)
               .replace(/[#*`>\n]+/gu, ' ')
               .trim()
@@ -701,30 +767,37 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
             const targetRef = isLatestMessage
               ? '你上一条回复'
               : `前面关于「${excerpt}」的回复内容`;
-            return [
-              {
-                label: '转为印刷 PDF',
-                icon: 'doc.richtext' as const,
-                prompt: `请把${targetRef}直接排版生成一份适合 A4 打印的印刷版 PDF (.pdf) 成品文件发给我，正文只保留 2 句简洁摘要。`,
-              },
-              {
-                label: '转为 Word',
-                icon: 'doc.text' as const,
-                prompt: `请把${targetRef}直接排版生成一份可编辑的 Word (.docx) 成品文档发给我，正文只保留 2 句简洁摘要。`,
-              },
-              ...(isLatestMessage
+            const exportItems =
+              (isLatestMessage && rawLen >= 180) || (!isLatestMessage && rawLen >= 420)
                 ? [
                     {
-                      label: '做成 PPT',
-                      icon: 'play.rectangle' as const,
-                      prompt: `请把${targetRef}直接制作成一份 16:9 教学课件 PPT (.pptx) 发给我。`,
+                      id: 'to-pdf',
+                      label: '转为印刷 PDF',
+                      icon: 'doc.richtext' as const,
+                      prompt: `请把${targetRef}直接排版生成一份适合 A4 打印的印刷版 PDF (.pdf) 成品文件发给我，正文只保留 2 句简洁摘要。`,
                     },
+                    {
+                      id: 'to-word',
+                      label: '转为 Word',
+                      icon: 'doc.text' as const,
+                      prompt: `请把${targetRef}直接排版生成一份可编辑的 Word (.docx) 成品文档发给我，正文只保留 2 句简洁摘要。`,
+                    },
+                    ...(isLatestMessage
+                      ? [
+                          {
+                            id: 'to-ppt',
+                            label: '做成 PPT',
+                            icon: 'play.rectangle' as const,
+                            prompt: `请把${targetRef}直接制作成一份 16:9 教学课件 PPT (.pptx) 发给我。`,
+                          },
+                        ]
+                      : []),
                   ]
-                : []),
-            ];
+                : [];
+            return [...exportItems, ...contextualFollowUps];
           })().map((item) => (
             <Pressable
-              key={item.label}
+              key={item.id}
               accessibilityRole="button"
               onPress={() => {
                 triggerLightHaptic();
@@ -745,7 +818,7 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
               </Text>
             </Pressable>
           ))}
-        </View>
+        </ScrollView>
       ) : null}
 
       {msg.status === 'queued' ? (
@@ -871,11 +944,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
   },
-  convertChipRow: {
+  convertChipScroll: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
+    alignItems: 'center',
+    gap: 7,
     marginTop: 2,
+    paddingRight: 8,
   },
   docTweakRow: {
     flexDirection: 'row',
