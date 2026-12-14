@@ -432,6 +432,24 @@ export function CareRadarSheet({ visible, onClose, className }: CareRadarSheetPr
             <ActivityIndicator size="small" color={colors.accent} />
             <Text style={[typography.caption1, { color: colors.textMuted }]}>正在交叉扫描近 14 天全源记录…</Text>
           </View>
+        ) : query.isError ? (
+          <Card variant="soft" padding="md">
+            <View style={{ gap: 8 }}>
+              <Text style={[typography.subheadline, { color: colors.danger, fontWeight: '700' }]}>
+                关心雷达加载失败
+              </Text>
+              <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                {query.error instanceof Error ? query.error.message : '网络或云端服务暂不可用，请重试'}
+              </Text>
+              <Button
+                title="重试扫描"
+                size="sm"
+                variant="secondary"
+                onPress={() => void query.refetch()}
+                fullWidth
+              />
+            </View>
+          </Card>
         ) : !radar || radar.cards.length === 0 ? (
           <EmptyState
             icon="heart.text.square"

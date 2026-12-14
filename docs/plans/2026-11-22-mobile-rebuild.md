@@ -2574,3 +2574,22 @@
   - **本地单测与静态检查**：M89–M101 全部 13 组测试通过（含新增 `m101-temp-schedule-and-voice-offline.test.mjs` 3/3，覆盖自然语言调课解析、原课表零改动、下周一自动失效、系统记忆隔离、离线语音草稿箱与 `edupi-voice-relay.py` 语法及 4 工具接入检查）；51 个 Edge `.ts` `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
   - **WorkClaw 与 TestFlight 交付**：51/51 Edge `.ts` SHA-256 零漂移且 `edupi-voice-relay.py` 远端 SHA-256 一致、服务运行正常；iOS `EduPi 1.0.0 (88)` 验证并上传 TestFlight、登记 `edupi.app_releases` 且清理 `mobile/ios/` 与临时归档目录。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
+
+---
+
+### M102：Build 77–88 Codex 独立深度审查全量 P0/P1 止血修复与真实契约加固（EduPi 1.0.0 Build 89，2026-12-14）
+
+- **状态**：**服务端全部 Edge 修复文件、WorkClaw 语音中继 `/usr/local/bin/edupi-voice-relay.py` 与文档工作流 `/usr/local/bin/edupi_latex_workflow.py` 已部署上线（零数据库迁移，`--check-edge-drift` 确认 51/51 `.ts` SHA-256 一致、`edupi-voice-relay.service=active`、`edupi-doc-studio.service=active`、`RLS=80/80`、`client_errors_24h=0`）；本地 M89–M102 全套 14 组回归（含严格 SQL 约束模拟与真实 P0/P1 复现）、Edge 语义检查与移动端 `tsc`/`eslint` 全绿；iOS TestFlight `EduPi 1.0.0 (89)` 验真上传登记并清理本地构建产物**。
+- **P0 致命故障全清清单**：
+  1. **6 个核心 GET 接口 503 修复（`index.ts`）**：`student_graph_fusion`、`class_zero_name_digest`、`class_trends_and_preclass`、`student_remediation`、`correction_ledger`、`cross_source_care_radar` 全部从错误未定义 `url.searchParams.get` 改为 `params.get`，并修正 M92 `quiet_now` 返回纯布尔值；移动端 `CareRadarSheet` 与 `CorrectionLedgerSheet` 补齐独立错误态与重试按钮，不再将请求失败误显示为空/平稳。
+  2. **数据库必填与枚举约束对齐（`student-graph-fusion.ts`、`agent-memory-governance.ts`、`index.ts`、`AgentMemoryPrefSheet.tsx`）**：`student_events` 写入补齐 `recorded_at`、`source` 与合法 `kind`（`learning`/`interaction`）且不再吞错；`memories` 写入统一合法 `category`（`preferences`/`class`/`teaching`）与 `state`（`superseded`）；M100 自动建待办补齐必填 `task` JSON、重导保留已收齐进度、取消勾选反向恢复待办为 `todo`。
+  3. **语音加分与订正自动 +1 分真入账 + 师徒去重防跨班（`voice-multi-dispatch.ts`、`remediation-ledger.ts`、`VoiceMultiStudentSheet.tsx`）**：修正 `mutatePointsState` 调用参数为 `{ scope: "student", target, delta, reason }` 并直接接收返回值，补齐乐观版本锁、师徒 `card_id` 幂等去重与失败原因回显；`remediation-ledger.ts` 返回真实持久化计数，禁止写入失败时虚报成功或发分。
+  4. **iOS 语音连说录音会话与离线草稿防丢失（`VoiceMultiStudentSheet.tsx`）**：录音前调用 `prepareCallAudioSession()`、停止/关闭时释放；离线语音草稿仅在实际提交写入成功后再清理。
+- **P1 数据一致性与端云对齐修复**：
+  - **语音中继 12 处回包字段与 Qwen 工具对齐（`scripts/edupi-voice-relay.py`）**：修正课前简报、关心雷达、清点卡、教师偏好 12 处字段名错配，补齐 Qwen 全双工会话工具列表、对讲机中文工具名与摘要，并仅在实际写入时下发刷新。
+  - **临时调课真进周网格与嵌套课表展开（`temp-schedule-override.ts`、`class-trends-and-brief.ts`、`index.ts`、`schedule.tsx`）**：新增 `extractTimetableSlotsFromEducationRows` 同时展开手机写入的 `payload.slots[]` 与平铺课节；`schedule.tsx` 网格和列表真实渲染 `effective_slots`；修正对称对调 ID、自对调校验、跨周相对日拦阻与课前卡先选下节课再定班。
+  - **成绩单唯一轨迹、移除硬编码 80 分与同名防串档（`score-sheet-intake.ts`、`student-graph-fusion.ts`、`SpaceClassroomSheet.tsx`、`notice-and-care-radar.ts`、`lesson-to-homework.ts`、`student-remediation.ts`、`edupi_latex_workflow.py`、`student/[id].tsx`、`ClassroomStudioViews.tsx`、`ClassGraphSheet.tsx`）**：支持 Markdown 表格解析与单考试唯一轨迹，图谱统一读取归一 `score_rate`；`SpaceClassroomSheet` 彻底移除硬编码 80 分；关心雷达要求 ≥2 类且 ≥2 条独立事件来源且跳过无日期避让边；课堂实录中性点名不标薄弱且分层用真实人数；作业识图无结果不造假错因；`edupi_latex_workflow.py` 真实执行 `include_answers` 与 `auto_verify_math`；`student/[id].tsx` 统一传 `edupiStudentId`；评语 AI 纳入 `errorPatterns` 并绑定 `studio_id:revision` 校验质检缓存。
+- **验证证据（2026-12-14，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地回归与语义检查**：M89–M102 全部 14 组测试通过（含新增 `m102-codex-audit-p0-p1-regression.test.mjs` 5/5 覆盖严格 SQL 约束与真实 P0/P1 复现）；Python 语音中继与 LaTeX 工作流 `py_compile` 与运行时开关验证通过；51 个 Edge `.ts` 编译与语义检查通过；移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 全绿。
+  - **WorkClaw 与 TestFlight 交付**：51/51 Edge `.ts`、语音中继与文档工作流同步零漂移上线；iOS `EduPi 1.0.0 (89)` 验真上传 TestFlight、登记 `edupi.app_releases` 并清理本地构建产物。
+  - Windows 构建按 2026-11-17 规定继续暂停，未触发。

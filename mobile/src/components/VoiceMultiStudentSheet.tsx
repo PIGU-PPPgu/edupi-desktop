@@ -24,6 +24,7 @@ import {
 import { queryKeys } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
+import { prepareCallAudioSession, releaseCallAudioSession } from '@/utils/audioPlayback';
 import { isLikelyNetworkErrorMessage } from '@/utils/offlineOutboxLogic';
 import {
   deleteOfflineVoiceDraftById,
@@ -98,6 +99,7 @@ export function VoiceMultiStudentSheet({
   const [unmatchedClauses, setUnmatchedClauses] = useState<string[]>([]);
   const [offlineDrafts, setOfflineDrafts] = useState<OfflineVoiceDraftItem[]>([]);
   const [retryingDraftId, setRetryingDraftId] = useState<string | null>(null);
+  const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!visible || !workspaceId) return;
@@ -117,6 +119,7 @@ export function VoiceMultiStudentSheet({
     if (isRecording) {
       void recorder.stop().catch(() => {});
     }
+    void releaseCallAudioSession().catch(() => {});
     onClose();
   };
 
@@ -125,6 +128,7 @@ export function VoiceMultiStudentSheet({
     try {
       if (isRecording) {
         await recorder.stop();
+        await releaseCallAudioSession().catch(() => {});
         const uri = recorder.uri;
         if (!uri || !workspaceId) return;
         setTranscribing(true);
@@ -167,10 +171,12 @@ export function VoiceMultiStudentSheet({
         showToast('请在系统设置中允许 EduPi 使用麦克风', 'warning');
         return;
       }
+      await prepareCallAudioSession();
       await recorder.prepareToRecordAsync();
       recorder.record();
       triggerLightHaptic();
     } catch (err) {
+      await releaseCallAudioSession().catch(() => {});
       triggerErrorHaptic();
       showToast(err instanceof Error ? err.message : '录音或转写失败，请重试', 'error');
     }
@@ -254,10 +260,15 @@ export function VoiceMultiStudentSheet({
       });
       setCards(res.cards);
       setUnmatchedClauses(res.unmatched_clauses);
-      const remaining = await deleteOfflineVoiceDraftById(workspaceId, draft.draft_id);
-      setOfflineDrafts(remaining);
+      // Keep the offline draft until commit ACTUALLY succeeds so 0-card parses or commit failures NEVER lose recordings!
+      setActiveDraftId(draft.draft_id);
       triggerSuccessHaptic();
-      showToast(`已从离线草稿恢复并拆出 ${res.cards.length} 张卡片`, 'success');
+      showToast(
+        res.cards.length > 0
+          ? `已从离线草稿恢复并拆出 ${res.cards.length} 张卡片，确认写入后自动清理草稿`
+          : '已转写文本但暂未匹配学生姓名，原草稿已保留供核对',
+        res.cards.length > 0 ? 'success' : 'info',
+      );
     } catch (err) {
       triggerErrorHaptic();
       showToast(err instanceof Error ? err.message : '当前仍未恢复网络，草稿已保留', 'warning');
@@ -316,10 +327,29 @@ export function VoiceMultiStudentSheet({
       if (res.committed.points_updates > 0) parts.push(`积分 ${res.committed.points_updates} 条`);
       if (res.committed.mentor_checkins > 0) parts.push(`师徒 ${res.committed.mentor_checkins} 条`);
       if (res.committed.parent_notes > 0) parts.push(`家校 ${res.committed.parent_notes} 条`);
+      const skippedNum = Number(res.skipped || 0);
+      const failedReasons = Array.isArray((res as { failed_reasons?: string[] }).failed_reasons)
+        ? (res as { failed_reasons?: string[] }).failed_reasons!
+        : [];
+      if (parts.length === 0 && skippedNum > 0) {
+        triggerErrorHaptic();
+        showToast(
+          failedReasons[0] || `写入失败（跳过 ${skippedNum} 条），卡片已保留请检查班级名册或工作台`,
+          'error',
+        );
+        return;
+      }
+      if (activeDraftId) {
+        const remaining = await deleteOfflineVoiceDraftById(workspaceId, activeDraftId);
+        setOfflineDrafts(remaining);
+        setActiveDraftId(null);
+      }
       triggerSuccessHaptic();
       showToast(
-        parts.length > 0 ? `已并行写入：${parts.join(' · ')}` : '所选记录已幂等同步，无重复新增',
-        'success',
+        parts.length > 0
+          ? `已并行写入：${parts.join(' · ')}${skippedNum > 0 ? `（另有 ${skippedNum} 条未写入）` : ''}`
+          : '所选记录已同步，无新增重复项',
+        skippedNum > 0 ? 'warning' : 'success',
       );
       setTranscript('');
       setCards([]);

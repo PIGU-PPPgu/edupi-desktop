@@ -57,6 +57,23 @@ export const DEFAULT_AGENT_EXECUTION_PREFS: AgentExecutionPrefs = {
   updated_at: null,
 };
 
+export const VALID_DB_MEMORY_CATEGORIES = new Set([
+  "semester",
+  "class",
+  "teaching",
+  "preferences",
+  "school",
+]);
+
+export function normalizeMemoryCategoryForDb(raw: unknown): "semester" | "class" | "teaching" | "preferences" | "school" {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "preference" || s === "preferences") return "preferences";
+  if (s === "class_rule" || s === "class") return "class";
+  if (s === "semester") return "semester";
+  if (s === "school") return "school";
+  return "teaching";
+}
+
 export function normalizeAgentExecutionPrefs(raw: unknown): AgentExecutionPrefs {
   const src =
     raw && typeof raw === "object" && !Array.isArray(raw)
@@ -191,7 +208,7 @@ export function resolveTeachingDocOutputFormat(params: {
   const userText = String(params.latestUserText || "");
   const userExplicitlyAskedPdf =
     /(?:导出|输出|生成|转成|做成|排成|给我|要|出)[^。！？\n]{0,12}(?:pdf|印刷版|打印版|latex)/iu.test(userText) ||
-    /\b(?:latex_pdf|pdf)\b/iu.test(userText);
+    /\b(?:latex_pdf|pdf版)\b/iu.test(userText);
   const explicitArg: DefaultDocFormat | undefined =
     params.explicitToolArg === "latex_pdf" || params.explicitToolArg === "word_docx"
       ? params.explicitToolArg

@@ -433,18 +433,44 @@ export function SpaceClassroomSheet({ visible, onClose }: SpaceClassroomSheetPro
           max_days_per_week: 2,
         };
       } else {
+        // NEVER fabricate hardcoded 80-point scores for real students; extract real latest trajectory scores only.
+        const scoredRows = classStudents
+          .slice(0, 60)
+          .map((s, idx) => {
+            const trajRaw = (s as { profile?: { trajectory?: { score?: number; score_rate?: number; subject?: string }[] } }).profile?.trajectory;
+            const traj = Array.isArray(trajRaw) ? trajRaw : [];
+            const latest = traj[traj.length - 1];
+            const val =
+              typeof latest?.score_rate === 'number'
+                ? latest.score_rate
+                : typeof latest?.score === 'number'
+                  ? latest.score
+                  : null;
+            if (val === null || !Number.isFinite(val)) return null;
+            const subj = (latest?.subject || '综合').trim() || '综合';
+            return {
+              row_id: `r-${idx + 1}`,
+              student_id: s.student_id,
+              name: s.name,
+              class_name: s.class_name,
+              scores: { [subj]: Math.round(val) },
+              subjectName: subj,
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+        if (scoredRows.length < 2) {
+          showToast('当前班级暂无足够真实成绩轨迹，请先到「拍照录分」或「智学网」导入真实分数', 'warning');
+          setComputing(false);
+          return;
+        }
+        const primarySubj = scoredRows[0].subjectName;
         input = {
           title,
           class_name: className,
           date: todayIso,
-          subjects: [{ name: '数学', max_score: 100 }],
-          rows: classStudents.slice(0, 60).map((s, idx) => ({
-            row_id: `r-${idx + 1}`,
-            student_id: s.student_id,
-            name: s.name,
-            class_name: s.class_name,
-            scores: { 数学: 80 },
-          })),
+          subjects: [{ name: primarySubj, max_score: 100 }],
+          rows: scoredRows.map(({ subjectName: _ignored, ...rest }) => rest),
         };
       }
       const res = await computeCoreClassroom(workspaceId, { domain, input });

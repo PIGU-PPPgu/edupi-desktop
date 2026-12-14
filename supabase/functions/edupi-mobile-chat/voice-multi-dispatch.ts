@@ -136,7 +136,9 @@ function splitSpokenClauses(rawText: string, rosterNames: readonly string[] = []
       const part = commaParts[i];
       const partNames = matchRosterStudentsInText(part, rosterNames as string[]);
       const hasNewStudent = partNames.some((nm) => !currentNames.has(nm));
-      const currentHasPredicate = stripStudentNames(current, Array.from(currentNames)).length >= 3;
+      const strippedPred = stripStudentNames(current, Array.from(currentNames));
+      const hasShortActionVerb = /迟到|请假|旷课|早退|缺交|未交|满分|全对|加分|扣分|表扬|批评|打闹|睡觉|分心|过关|订正|背诵|默写|板演|提问|回答|出错|没交/u.test(strippedPred);
+      const currentHasPredicate = strippedPred.length >= 3 || (strippedPred.length >= 2 && hasShortActionVerb);
 
       if (currentNames.size > 0 && hasNewStudent && currentHasPredicate) {
         if (current.length >= 3) out.push(current);
@@ -166,9 +168,17 @@ export function parseMultiStudentVoiceTranscript(params: {
   unmatched_clauses: string[];
   clauses_count: number;
 } {
+  // Prioritize students in the requested defaultClassName so cross-class same-name students never hijack cards
+  const preferredClass = (params.defaultClassName || "").trim();
+  const orderedRoster = [...(params.roster || [])].sort((a, b) => {
+    if (!preferredClass || preferredClass === "ALL") return 0;
+    const aHit = classesRoughlyMatch(a.class_name, preferredClass) ? 1 : 0;
+    const bHit = classesRoughlyMatch(b.class_name, preferredClass) ? 1 : 0;
+    return bHit - aHit;
+  });
   const rosterByName = new Map<string, VoiceRosterItem>();
   const rosterNames: string[] = [];
-  for (const r of params.roster || []) {
+  for (const r of orderedRoster) {
     const nm = String(r.name || "").trim();
     if (nm.length >= 2 && !rosterByName.has(nm)) {
       rosterByName.set(nm, r);
@@ -419,6 +429,7 @@ export async function commitMultiStudentVoiceActions(params: {
 
   // 1. Persist graph_events + family/mentor events idempotently
   let graphEventsCommitted = 0;
+  const failedReasons: string[] = [];
   if (graphRecords.length > 0) {
     const persisted = await persistPassiveGraphExtractions({
       adminDb,
@@ -426,6 +437,10 @@ export async function commitMultiStudentVoiceActions(params: {
       records: graphRecords,
     });
     graphEventsCommitted = persisted.inserted_events;
+    if (persisted.failed_events > 0) {
+      skipped += persisted.failed_events;
+      failedReasons.push(...persisted.errors.slice(0, 5));
+    }
   }
 
   // 2. Append parent_notes onto student_profiles.profile.parent_notes
@@ -440,7 +455,11 @@ export async function commitMultiStudentVoiceActions(params: {
       .eq("student_id", sid)
       .is("deleted_at", null)
       .maybeSingle();
-    if (!stRow) continue;
+    if (!stRow) {
+      skipped += 1;
+      failedReasons.push(`未找到学生档案：${pc.student_names.join("、")}`);
+      continue;
+    }
     const prof =
       stRow.profile && typeof stRow.profile === "object"
         ? { ...(stRow.profile as Record<string, unknown>) }
@@ -464,11 +483,16 @@ export async function commitMultiStudentVoiceActions(params: {
         })
         .eq("workspace_id", workspaceId)
         .eq("student_id", sid);
-      if (!error) parentNotesCommitted += 1;
+      if (!error) {
+        parentNotesCommitted += 1;
+      } else {
+        skipped += 1;
+        failedReasons.push(`家校备注写入失败：${error.message}`);
+      }
     }
   }
 
-  // 3. Apply points updates onto classroom_studios (kind = 'points') with cross-format class alignment (e.g. "703" <-> "703班")
+  // 3. Apply points updates onto classroom_studios (kind = 'points') with strict class alignment (NEVER cross-class fallback)
   let pointsCommitted = 0;
   if (pointsByClass.size > 0) {
     const { data: allPtRows } = await adminDb
@@ -483,29 +507,36 @@ export async function commitMultiStudentVoiceActions(params: {
     for (const [cls, pCards] of pointsByClass.entries()) {
       const ptRow =
         ptRows.find((r) => String(r.class_name || "").trim() === cls) ||
-        ptRows.find((r) => classesRoughlyMatch(r.class_name, cls)) ||
-        (ptRows.length === 1 ? ptRows[0] : null);
+        (cls ? ptRows.find((r) => classesRoughlyMatch(r.class_name, cls)) : null) ||
+        (!cls && ptRows.length === 1 ? ptRows[0] : null);
       if (!ptRow || !ptRow.state_json || typeof ptRow.state_json !== "object") {
         skipped += pCards.length;
+        failedReasons.push(`未找到「${cls || "当前班级"}」的积分工作台，无法记分`);
         continue;
       }
       let st = ptRow.state_json as Record<string, unknown>;
+      const existingLogs = Array.isArray(st.logs) ? (st.logs as Array<{ reason?: string; targets?: string[] }>) : [];
       let appliedHere = 0;
       for (const pc of pCards) {
         const targetName = pc.student_names[0];
         const delta = typeof pc.delta === "number" && Number.isFinite(pc.delta) ? Math.round(pc.delta) : 1;
         if (!targetName || delta === 0) continue;
+        const reasonTag = `语音速记 · ${pc.topic || pc.summary.slice(0, 24)} [${pc.card_id.slice(-6)}]`;
+        const alreadyLogged = existingLogs.some(
+          (l) => String(l.reason || "").includes(`[${pc.card_id.slice(-6)}]`) && Array.isArray(l.targets) && l.targets.includes(targetName),
+        );
+        if (alreadyLogged) continue;
         try {
-          const res = mutatePointsState(st, {
-            target: "student",
-            targetName,
+          st = mutatePointsState(st, {
+            scope: "student",
+            target: targetName,
             delta,
-            reason: `语音速记 · ${pc.topic || pc.summary.slice(0, 24)}`,
+            reason: reasonTag.slice(0, 80),
           });
-          st = res.state;
           appliedHere += 1;
-        } catch {
+        } catch (err) {
           skipped += 1;
+          failedReasons.push(`${targetName} 加分失败：${err instanceof Error ? err.message : "名册未匹配"}`);
         }
       }
       if (appliedHere > 0) {
@@ -519,17 +550,21 @@ export async function commitMultiStudentVoiceActions(params: {
             updated_at: nowIso,
           })
           .eq("workspace_id", workspaceId)
-          .eq("studio_id", ptRow.studio_id);
+          .eq("studio_id", ptRow.studio_id)
+          .eq("revision", Number(ptRow.revision || 1));
         if (!error) {
           ptRow.state_json = st;
           ptRow.revision = nextRev;
           pointsCommitted += appliedHere;
+        } else {
+          skipped += appliedHere;
+          failedReasons.push(`积分工作台保存冲突或失败：${error.message}`);
         }
       }
     }
   }
 
-  // 4. Apply mentor check-ins onto classroom_studios (kind = 'mentor_pair') with cross-format class alignment
+  // 4. Apply mentor check-ins onto classroom_studios (kind = 'mentor_pair') with strict class match + idempotency by card_id
   let mentorCommitted = 0;
   if (mentorByClass.size > 0) {
     const { data: allMRows } = await adminDb
@@ -544,23 +579,38 @@ export async function commitMultiStudentVoiceActions(params: {
     for (const [cls, mCards] of mentorByClass.entries()) {
       const mRow =
         mRows.find((r) => String(r.class_name || "").trim() === cls) ||
-        mRows.find((r) => classesRoughlyMatch(r.class_name, cls)) ||
-        (mRows.length === 1 ? mRows[0] : null);
-      if (!mRow || !mRow.state_json || typeof mRow.state_json !== "object") continue;
+        (cls ? mRows.find((r) => classesRoughlyMatch(r.class_name, cls)) : null) ||
+        (!cls && mRows.length === 1 ? mRows[0] : null);
+      if (!mRow || !mRow.state_json || typeof mRow.state_json !== "object") {
+        skipped += mCards.length;
+        failedReasons.push(`未找到「${cls || "当前班级"}」的师徒工作台`);
+        continue;
+      }
       let st = mRow.state_json as Record<string, unknown>;
       const pairs = Array.isArray(st.pairs) ? (st.pairs as Array<{ groupIndex?: number; members?: string[] }>) : [];
+      const existingLogs = Array.isArray(st.logs) ? (st.logs as Array<{ pointsLogId?: string }>) : [];
       let appliedHere = 0;
       for (const mc of mCards) {
         const actorName = mc.actor_name || mc.student_names[0] || "";
         const partnerName = mc.partner_name || mc.student_names[1] || undefined;
         if (!actorName) continue;
+        // Idempotency guard by card_id stored in pointsLogId
+        if (existingLogs.some((l) => String(l.pointsLogId || "") === mc.card_id)) {
+          continue;
+        }
         const foundGroup = pairs.find(
-          (p) => Array.isArray(p.members) && p.members.includes(actorName),
+          (p) =>
+            Array.isArray(p.members) &&
+            (p.members.includes(actorName) || (partnerName ? p.members.includes(partnerName) : false)),
         );
-        const groupIndex = typeof foundGroup?.groupIndex === "number" ? foundGroup.groupIndex : 0;
+        if (!foundGroup || typeof foundGroup.groupIndex !== "number") {
+          skipped += 1;
+          failedReasons.push(`${actorName} 不在「${mRow.class_name}」师徒分组中`);
+          continue;
+        }
         try {
           const res = recordMentorCheckin(st, {
-            groupIndex,
+            groupIndex: foundGroup.groupIndex,
             rubricId: "help",
             label: "互助讲题",
             actor: "mentor",
@@ -568,11 +618,14 @@ export async function commitMultiStudentVoiceActions(params: {
             partnerName,
             topic: mc.topic,
             delta: 1,
+            pointsLogId: mc.card_id,
           });
           st = res.state;
+          existingLogs.unshift({ pointsLogId: mc.card_id });
           appliedHere += 1;
-        } catch {
-          // still recorded in graph_events above
+        } catch (err) {
+          skipped += 1;
+          failedReasons.push(`师徒打卡失败：${err instanceof Error ? err.message : "写入失败"}`);
         }
       }
       if (appliedHere > 0) {
@@ -586,11 +639,15 @@ export async function commitMultiStudentVoiceActions(params: {
             updated_at: nowIso,
           })
           .eq("workspace_id", workspaceId)
-          .eq("studio_id", mRow.studio_id);
+          .eq("studio_id", mRow.studio_id)
+          .eq("revision", Number(mRow.revision || 1));
         if (!error) {
           mRow.state_json = st;
           mRow.revision = nextRev;
           mentorCommitted += appliedHere;
+        } else {
+          skipped += appliedHere;
+          failedReasons.push(`师徒工作台保存失败：${error.message}`);
         }
       }
     }
@@ -605,6 +662,7 @@ export async function commitMultiStudentVoiceActions(params: {
       mentor_checkins: mentorCommitted,
     },
     skipped,
+    ...(failedReasons.length > 0 ? { failed_reasons: failedReasons.slice(0, 8) } : {}),
     external_send: false,
   };
 }

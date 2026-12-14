@@ -16,6 +16,7 @@ import {
 } from "./student-graph-fusion.ts";
 import {
   applyTempScheduleOverrides,
+  extractTimetableSlotsFromEducationRows,
   loadTempScheduleOverridesFromDb,
 } from "./temp-schedule-override.ts";
 
@@ -722,12 +723,14 @@ export function buildPreClassOnStageBrief(params: {
     }
   }
 
-  // 3. Latest classroom recording carryover for this class/subject
+  // 3. Latest classroom recording carryover strictly for this class (never bleed another class's unrelated recording)
   const sortedRecs = [...(params.recordings || [])].sort((a, b) =>
     String(b.recorded_at || "").localeCompare(String(a.recorded_at || "")),
   );
   const matchedRec =
-    sortedRecs.find((r) => classesRoughlyMatch(r.class_name, targetClass)) || sortedRecs[0] || null;
+    sortedRecs.find((r) => Boolean(r.class_name) && classesRoughlyMatch(r.class_name, targetClass)) ||
+    sortedRecs.find((r) => !r.class_name && Boolean(r.subject) && r.subject === subject) ||
+    null;
   const lastLessonCarryover = matchedRec
     ? {
         title: String(matchedRec.lesson_title || "上节课堂实录").slice(0, 48),
@@ -836,19 +839,9 @@ export async function loadClassTrendsAndPreClassFromDb(params: {
   const studios: FusionStudioInput[] = Array.isArray(studiosRes.data) ? studiosRes.data : [];
   const recordings: FusionRecordingInput[] = Array.isArray(recordingsRes.data) ? recordingsRes.data : [];
 
-  const baseTimetableSlots: TimetableSlotInput[] = (Array.isArray(timetableRes.data) ? timetableRes.data : [])
-    .map((row) => {
-      const p = row.payload && typeof row.payload === "object" ? (row.payload as Record<string, unknown>) : {};
-      return {
-        input_id: String(row.input_id || ""),
-        day_of_week: Number(p.day_of_week) || 1,
-        period: Number(p.period) || 1,
-        subject: String(p.subject || "").trim(),
-        class_name: String(p.class_name || "").trim(),
-        notes: typeof p.notes === "string" ? p.notes : null,
-      };
-    })
-    .filter((s) => Boolean(s.input_id));
+  const baseTimetableSlots: TimetableSlotInput[] = extractTimetableSlotsFromEducationRows(
+    Array.isArray(timetableRes.data) ? timetableRes.data : [],
+  );
 
   const appliedSchedule = applyTempScheduleOverrides(
     baseTimetableSlots,
@@ -857,14 +850,36 @@ export async function loadClassTrendsAndPreClassFromDb(params: {
   );
   const timetableSlots: TimetableSlotInput[] = appliedSchedule.teaching_slots;
 
-  // Align classFilter (e.g. timetable "703") to canonical rostered class ("703班");
+  // Determine the REAL upcoming teaching slot FIRST so classFilter="ALL" aligns with the actual next class
+  const bjNow = getBeijingPartsLocal(nowMs);
+  const nowMinutes = bjNow.hour * 60 + bjNow.minute;
+  const activeTeachingSlots = timetableSlots.filter(
+    (s) => !isNonTeachingLabel(s.subject || "", s.notes || ""),
+  );
+  const nextTodaySlot = activeTeachingSlots
+    .filter((s) => s.day_of_week === bjNow.weekday)
+    .filter((s) => (PERIOD_START_MINUTES[s.period] ?? s.period * 60 + 420) + 45 >= nowMinutes)
+    .sort((a, b) => a.period - b.period)[0] ?? null;
+  const nextFallbackSlot =
+    nextTodaySlot ??
+    [...activeTeachingSlots].sort((a, b) => {
+      const da = (a.day_of_week - bjNow.weekday + 7) % 7 || 7;
+      const db = (b.day_of_week - bjNow.weekday + 7) % 7 || 7;
+      return da !== db ? da - db : a.period - b.period;
+    })[0] ??
+    null;
+
+  // Align classFilter (prefer explicit filter, else upcoming slot's class) to canonical rostered class;
   // if timetable points to an unrostered class (e.g. "702"), fall back to primary rostered class
-  // so Home's 60s card & trends radar stay populated instead of disappearing.
-  let effectiveClassFilter = classFilter;
-  if (classFilter && classFilter !== "ALL" && students.length > 0) {
-    const matchedStudents = students.filter((s) => classesRoughlyMatch(s.class_name, classFilter));
+  const desiredClass =
+    classFilter && classFilter !== "ALL"
+      ? classFilter
+      : (nextFallbackSlot?.class_name || "").trim() || "ALL";
+  let effectiveClassFilter = desiredClass;
+  if (desiredClass && desiredClass !== "ALL" && students.length > 0) {
+    const matchedStudents = students.filter((s) => classesRoughlyMatch(s.class_name, desiredClass));
     if (matchedStudents.length > 0) {
-      effectiveClassFilter = (matchedStudents[0].class_name || "").trim() || classFilter;
+      effectiveClassFilter = (matchedStudents[0].class_name || "").trim() || desiredClass;
     } else {
       const counts = new Map<string, number>();
       for (const s of students) {

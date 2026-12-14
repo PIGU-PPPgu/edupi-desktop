@@ -1269,8 +1269,19 @@ export interface AgentMemoryGovernanceResponse {
 
 export type AgentMemoryMutatePayload =
   | { op: 'update_prefs'; prefs: Partial<AgentExecutionPrefs> }
-  | { op: 'add'; content: string; category?: 'teaching' | 'preference' | 'class_rule'; pinned?: boolean }
-  | { op: 'update'; memory_id: string; content?: string; category?: 'teaching' | 'preference' | 'class_rule'; pinned?: boolean }
+  | {
+      op: 'add';
+      content: string;
+      category?: 'teaching' | 'class' | 'preferences' | 'semester' | 'school' | 'preference' | 'class_rule';
+      pinned?: boolean;
+    }
+  | {
+      op: 'update';
+      memory_id: string;
+      content?: string;
+      category?: 'teaching' | 'class' | 'preferences' | 'semester' | 'school' | 'preference' | 'class_rule';
+      pinned?: boolean;
+    }
   | { op: 'delete'; memory_id: string };
 
 export function syncCommentsFromGraphApi(

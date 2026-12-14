@@ -99,7 +99,14 @@ export function CorrectionLedgerSheet({
         spokenText: opts.spokenText,
         awardPoints,
       });
-      if (res.resolved_count === 0) {
+      const failedCount = Number((res as { failed_count?: number }).failed_count || 0);
+      if ((res as { ok?: boolean }).ok === false || (res.resolved_count === 0 && failedCount > 0)) {
+        triggerErrorHaptic();
+        showToast(
+          (res as { error?: string }).error || `订正消账写入失败（${failedCount} 项未保存），请重试`,
+          'error',
+        );
+      } else if (res.resolved_count === 0) {
         showToast('未匹配到待订正条目，请核对学生姓名或勾选清单', 'info');
       } else {
         setSelectedKeys([]);
@@ -112,8 +119,8 @@ export function CorrectionLedgerSheet({
         ]);
         triggerSuccessHaptic();
         showToast(
-          `已消账 ${res.resolved_count} 项（${res.resolved_names.slice(0, 4).join('、')}${res.resolved_names.length > 4 ? '等' : ''}）${res.points_awarded > 0 ? ` · 积分 +1 (${res.points_awarded}人)` : ''}`,
-          'success',
+          `已消账 ${res.resolved_count} 项（${res.resolved_names.slice(0, 4).join('、')}${res.resolved_names.length > 4 ? '等' : ''}）${res.points_awarded > 0 ? ` · 积分 +1 (${res.points_awarded}人)` : ''}${failedCount > 0 ? ` · ${failedCount} 项失败` : ''}`,
+          failedCount > 0 ? 'warning' : 'success',
         );
       }
     } catch (err) {
@@ -144,6 +151,24 @@ export function CorrectionLedgerSheet({
             <ActivityIndicator size="small" color={colors.accent} />
             <Text style={[typography.caption1, { color: colors.textMuted }]}>正在汇总全班薄弱项与分簇…</Text>
           </View>
+        ) : query.isError ? (
+          <Card variant="soft" padding="md">
+            <View style={{ gap: 8 }}>
+              <Text style={[typography.subheadline, { color: colors.danger, fontWeight: '700' }]}>
+                订正账本加载失败
+              </Text>
+              <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                {query.error instanceof Error ? query.error.message : '网络或云端服务暂不可用，请重试'}
+              </Text>
+              <Button
+                title="重试加载"
+                size="sm"
+                variant="secondary"
+                onPress={() => void query.refetch()}
+                fullWidth
+              />
+            </View>
+          </Card>
         ) : tab === 'ledger' ? (
           <ScrollView style={{ maxHeight: 530 }} contentContainerStyle={{ gap: spacing.sm, paddingBottom: 18 }}>
             {/* Top metrics */}

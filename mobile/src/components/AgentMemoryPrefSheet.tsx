@@ -48,17 +48,17 @@ const DEFAULT_PREFS: AgentExecutionPrefs = {
 };
 
 const CATEGORY_OPTIONS: readonly {
-  id: 'teaching' | 'class_rule' | 'preference';
+  id: 'teaching' | 'class' | 'preferences';
   label: string;
 }[] = [
   { id: 'teaching', label: '教学习惯' },
-  { id: 'class_rule', label: '班级规矩' },
-  { id: 'preference', label: '个人偏好' },
+  { id: 'class', label: '班级规矩' },
+  { id: 'preferences', label: '个人偏好' },
 ];
 
 function categoryLabel(cat: string): string {
-  if (cat === 'class_rule') return '班级规矩';
-  if (cat === 'preference') return '个人偏好';
+  if (cat === 'class' || cat === 'class_rule') return '班级规矩';
+  if (cat === 'preferences' || cat === 'preference') return '个人偏好';
   return '教学习惯';
 }
 
@@ -71,7 +71,7 @@ export function AgentMemoryPrefSheet({ visible, onClose }: AgentMemoryPrefSheetP
   const [tab, setTab] = useState<'prefs' | 'memories'>('prefs');
   const [draftPrefs, setDraftPrefs] = useState<AgentExecutionPrefs | null>(null);
   const [newMemText, setNewMemText] = useState('');
-  const [newMemCategory, setNewMemCategory] = useState<'teaching' | 'class_rule' | 'preference'>('teaching');
+  const [newMemCategory, setNewMemCategory] = useState<'teaching' | 'class' | 'preferences'>('teaching');
   const [searchQuery, setSearchQuery] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');

@@ -562,6 +562,27 @@ export async function analyzeAndPersistHomeworkPhotoToGraph(params: {
     }
   }
 
+  // Guard: If BOTH vision model failed/returned empty AND teacher provided no note, DO NOT fabricate a fake weak diagnosis!
+  if (!rawModelOutput.trim() && !String(teacherNote || "").trim()) {
+    return {
+      ok: false,
+      diagnosis: {
+        subject: "学科",
+        topic: "未识别作业",
+        score_rate: null,
+        mastery: "developing",
+        error_patterns: [],
+        detected_student_name: null,
+        summary: "未能识别图片文字且未填写备注，未写入图谱，请清晰重拍或补充一句错因备注。",
+        next_step_tip: "请保持光线充足正拍作业，或手动补充简短错因备注后重试。",
+      },
+      matched_student: null,
+      persisted_event_count: 0,
+      updated_error_patterns: 0,
+      external_send: false,
+    };
+  }
+
   const diagnosis = parseHomeworkPhotoDiagnosisJson(rawModelOutput, teacherNote || undefined);
 
   // Safety gate check on diagnosis summary
