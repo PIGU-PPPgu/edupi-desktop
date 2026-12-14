@@ -1302,6 +1302,338 @@ export function applyAiGeneratedCommentDraft(
   return { state, lint, skippedApproved: false };
 }
 
+export interface ClassCommentDuplicatePair {
+  student_a: string;
+  student_b: string;
+  similarity_pct: number;
+}
+
+export interface ClassCommentsAuditReport {
+  class_name: string;
+  total_students: number;
+  drafted_count: number;
+  approved_count: number;
+  empty_count: number;
+  hard_error_count: number;
+  cross_name_error_count: number;
+  redline_error_count: number;
+  cliche_warning_count: number;
+  pass_rate_pct: number;
+  hard_error_students: Array<{ name: string; errors: string[] }>;
+  duplicate_pairs: ClassCommentDuplicatePair[];
+  per_student: CommentLintItem[];
+}
+
+/**
+ * M96 (#7): Enriches Comments Studio student evidence directly from the fused knowledge & relationship graph.
+ */
+export function injectFusedGraphEvidenceIntoComments(
+  rawState: Record<string, unknown>,
+  graph: {
+    student_summaries?: Array<{
+      student_id: string;
+      name: string;
+      class_name?: string;
+      avg_score_rate?: number | null;
+      traits?: string[];
+    }>;
+    knowledge_items?: Array<{
+      student_name: string;
+      subject?: string;
+      topic: string;
+      mastery: string;
+      score_rate?: number | null;
+    }>;
+    relationship_edges?: Array<{
+      student_a_name: string;
+      student_b_name: string;
+      relation_label: string;
+      tone: string;
+    }>;
+  },
+): {
+  state: Record<string, unknown>;
+  enriched_students: number;
+  added_bullets: number;
+} {
+  const state = cloneJson(rawState);
+  const students = Array.isArray(state.students)
+    ? (state.students as Array<CommentStudentRecord & Record<string, unknown>>)
+    : [];
+  const byName = new Map<string, CommentStudentRecord & Record<string, unknown>>();
+  for (const s of students) {
+    const nm = String(s.name || "").trim();
+    if (nm) byName.set(nm, s);
+  }
+
+  for (const gs of graph.student_summaries || []) {
+    const nm = String(gs.name || "").trim();
+    if (!nm) continue;
+    if (!byName.has(nm)) {
+      const created: CommentStudentRecord & Record<string, unknown> = {
+        name: nm,
+        comment: "",
+        approved: false,
+        richness: "偏少",
+        evidence: {
+          traits: [],
+          events: [],
+          trajectory: [],
+          errorPatterns: [],
+          insights: [],
+          parentNotes: [],
+        },
+      };
+      students.push(created);
+      byName.set(nm, created);
+    }
+  }
+
+  const solidByStu = new Map<string, string[]>();
+  const weakByStu = new Map<string, string[]>();
+  for (const k of graph.knowledge_items || []) {
+    const nm = String(k.student_name || "").trim();
+    if (!nm || !k.topic) continue;
+    if (k.mastery === "solid") {
+      const arr = solidByStu.get(nm) || [];
+      if (!arr.includes(k.topic)) arr.push(k.topic);
+      solidByStu.set(nm, arr);
+    } else if (k.mastery === "weak") {
+      const arr = weakByStu.get(nm) || [];
+      if (!arr.includes(k.topic)) arr.push(k.topic);
+      weakByStu.set(nm, arr);
+    }
+  }
+
+  // Keep peer-support bullets anonymized (never embed another student's name into evidence,
+  // so AI comment generation cannot accidentally copy another name and cause a cross-name leak).
+  const supportByStu = new Map<string, string[]>();
+  for (const e of graph.relationship_edges || []) {
+    if (e.tone !== "supportive") continue;
+    const label = String(e.relation_label || "学习互助").trim();
+    if (e.student_a_name) {
+      const aArr = supportByStu.get(e.student_a_name) || [];
+      if (aArr.length < 2 && !aArr.includes(label)) aArr.push(label);
+      supportByStu.set(e.student_a_name, aArr);
+    }
+    if (e.student_b_name) {
+      const bArr = supportByStu.get(e.student_b_name) || [];
+      if (bArr.length < 2 && !bArr.includes(label)) bArr.push(label);
+      supportByStu.set(e.student_b_name, bArr);
+    }
+  }
+
+  const normalizeStrList = (raw: unknown): string[] =>
+    Array.isArray(raw)
+      ? raw.map((x) => (typeof x === "string" ? x.trim() : "")).filter(Boolean)
+      : [];
+
+  let enrichedStudents = 0;
+  let addedBullets = 0;
+
+  for (const gs of graph.student_summaries || []) {
+    const nm = String(gs.name || "").trim();
+    const row = byName.get(nm);
+    if (!row) continue;
+
+    const rawEv = row.evidence;
+    const evObj: Record<string, string[]> =
+      rawEv && typeof rawEv === "object" && !Array.isArray(rawEv)
+        ? {
+            traits: normalizeStrList((rawEv as Record<string, unknown>).traits),
+            events: normalizeStrList((rawEv as Record<string, unknown>).events),
+            trajectory: normalizeStrList((rawEv as Record<string, unknown>).trajectory),
+            errorPatterns: normalizeStrList((rawEv as Record<string, unknown>).errorPatterns),
+            insights: normalizeStrList((rawEv as Record<string, unknown>).insights),
+            parentNotes: normalizeStrList((rawEv as Record<string, unknown>).parentNotes),
+          }
+        : {
+            traits: [],
+            events: normalizeStrList(rawEv),
+            trajectory: [],
+            errorPatterns: [],
+            insights: [],
+            parentNotes: [],
+          };
+
+    let addedForStudent = 0;
+    const pushUnique = (bucket: keyof typeof evObj, line: string, cap = 20) => {
+      const clean = line.trim();
+      if (!clean) return;
+      const prefix = clean.slice(0, Math.min(14, clean.length));
+      if (!evObj[bucket].some((ex) => ex === clean || ex.includes(prefix))) {
+        evObj[bucket].unshift(clean);
+        evObj[bucket] = evObj[bucket].slice(0, cap);
+        addedForStudent += 1;
+      }
+    };
+
+    const solids = solidByStu.get(nm) || [];
+    if (solids.length > 0) {
+      pushUnique("insights", `[融合图谱·优势] 在「${solids.slice(0, 2).join("、")}」掌握扎实稳固`);
+    }
+    const weaks = weakByStu.get(nm) || [];
+    if (weaks.length > 0) {
+      pushUnique("errorPatterns", `[融合图谱·待巩固] 下阶段可在「${weaks.slice(0, 2).join("、")}」加强步骤复盘`);
+    }
+    const supports = supportByStu.get(nm) || [];
+    if (supports.length > 0) {
+      pushUnique("events", `[融合图谱·互助] 积极与同伴开展${supports[0]}互助`);
+    }
+    const traits = Array.isArray(gs.traits) ? gs.traits.filter(Boolean).slice(0, 3) : [];
+    for (const tr of traits) {
+      const cleanTr = String(tr || "").trim();
+      if (cleanTr && !evObj.traits.includes(cleanTr)) {
+        evObj.traits.push(cleanTr);
+        evObj.traits = evObj.traits.slice(0, 16);
+        addedForStudent += 1;
+      }
+    }
+
+    if (addedForStudent > 0) {
+      row.evidence = evObj;
+      const totalFacts =
+        evObj.traits.length +
+        evObj.events.length +
+        evObj.trajectory.length +
+        evObj.errorPatterns.length +
+        evObj.insights.length +
+        evObj.parentNotes.length;
+      row.richness = totalFacts >= 4 ? "充足" : totalFacts >= 2 ? "适中" : "偏少";
+      enrichedStudents += 1;
+      addedBullets += addedForStudent;
+    }
+  }
+
+  state.students = students;
+  return { state, enriched_students: enrichedStudents, added_bullets: addedBullets };
+}
+
+/**
+ * M96 (#7): Class-wide pairwise duplicate detection + cross-name leak + redline audit report.
+ */
+export function auditAllClassComments(
+  rawState: Record<string, unknown>,
+  options?: { minLen?: number; maxLen?: number; simThreshold?: number },
+): ClassCommentsAuditReport {
+  const className = String(rawState.className || "本班");
+  const students = Array.isArray(rawState.students)
+    ? (rawState.students as CommentStudentRecord[])
+    : [];
+  const perStudent: CommentLintItem[] = [];
+  const hardErrorStudents: Array<{ name: string; errors: string[] }> = [];
+  const dupPairMap = new Map<string, ClassCommentDuplicatePair>();
+
+  let draftedCount = 0;
+  let approvedCount = 0;
+  let emptyCount = 0;
+  let crossNameCount = 0;
+  let redlineCount = 0;
+  let clicheCount = 0;
+  let cleanDraftedCount = 0;
+
+  for (const stu of students) {
+    const nm = String(stu.name || "").trim();
+    if (!nm) continue;
+    const text = String(stu.comment || "").trim();
+    const lint = lintSingleStudentComment(students, nm, text, options);
+    perStudent.push(lint);
+
+    if (lint.length === 0) {
+      emptyCount += 1;
+      continue;
+    }
+    draftedCount += 1;
+    if (stu.approved) approvedCount += 1;
+
+    if (lint.errors.length > 0) {
+      hardErrorStudents.push({ name: nm, errors: lint.errors });
+      if (lint.errors.some((e) => e.includes("写错姓名"))) crossNameCount += 1;
+      if (lint.errors.some((e) => e.includes("标签化"))) redlineCount += 1;
+    }
+    if (lint.warnings.some((w) => w.includes("套话") || w.includes("万能结尾"))) {
+      clicheCount += 1;
+    }
+    for (const sim of lint.similarTo) {
+      const k = pairKey(nm, sim.name);
+      const pct = Math.round(sim.similarity * 100);
+      const existing = dupPairMap.get(k);
+      if (!existing || pct > existing.similarity_pct) {
+        dupPairMap.set(k, {
+          student_a: nm < sim.name ? nm : sim.name,
+          student_b: nm < sim.name ? sim.name : nm,
+          similarity_pct: pct,
+        });
+      }
+    }
+    if (lint.errors.length === 0 && lint.similarTo.length === 0) {
+      cleanDraftedCount += 1;
+    }
+  }
+
+  const duplicatePairs = Array.from(dupPairMap.values())
+    .sort((a, b) => b.similarity_pct - a.similarity_pct)
+    .slice(0, 30);
+
+  return {
+    class_name: className,
+    total_students: perStudent.length,
+    drafted_count: draftedCount,
+    approved_count: approvedCount,
+    empty_count: emptyCount,
+    hard_error_count: hardErrorStudents.length,
+    cross_name_error_count: crossNameCount,
+    redline_error_count: redlineCount,
+    cliche_warning_count: clicheCount,
+    pass_rate_pct: draftedCount > 0 ? Math.round((cleanDraftedCount / draftedCount) * 100) : 100,
+    hard_error_students: hardErrorStudents,
+    duplicate_pairs: duplicatePairs,
+    per_student: perStudent,
+  };
+}
+
+function escapeCsvCell(raw: string): string {
+  const s = String(raw || "").replace(/\r\n/gu, "\n").replace(/\r/gu, "\n");
+  const safe = /^[=+\-@\t]/u.test(s) ? `'${s}` : s;
+  if (/[",\n]/u.test(safe)) {
+    return `"${safe.replace(/"/gu, '""')}"`;
+  }
+  return safe;
+}
+
+/**
+ * M96 (#7): Generates standard academic-system CSV with RFC-4180 escaping & CSV injection protection.
+ */
+export function buildCommentsAcademicCsv(
+  rawState: Record<string, unknown>,
+  options?: { approvedOnly?: boolean },
+): string {
+  const className = String(rawState.className || "本班");
+  const students = Array.isArray(rawState.students)
+    ? (rawState.students as CommentStudentRecord[])
+    : [];
+  const header = "班级,姓名,状态,字数,评语正文";
+  const lines = [header];
+  for (const stu of students) {
+    const nm = String(stu.name || "").trim();
+    if (!nm) continue;
+    const text = String(stu.comment || "").trim();
+    if (options?.approvedOnly && !stu.approved) continue;
+    const charLen = text.replace(/\s+/gu, "").length;
+    const status = stu.approved ? "已定稿" : charLen > 0 ? "待定稿" : "未起草";
+    lines.push(
+      [
+        escapeCsvCell(className),
+        escapeCsvCell(nm),
+        escapeCsvCell(status),
+        String(charLen),
+        escapeCsvCell(text),
+      ].join(","),
+    );
+  }
+  return lines.join("\n");
+}
+
 // ---------------------------------------------------------------------------
 // 5B. MENTOR-APPRENTICE STUDIO (mentor_pair v1) — Sandbox-optional customization
 // ---------------------------------------------------------------------------

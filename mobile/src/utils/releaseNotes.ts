@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 82;
+  return 83;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 83,
+    version: '1.0.0',
+    date: '2026-12-14',
+    title: '评语工作台升级「融合图谱灌入 + 全班防雷质检 + 教务 CSV」，设置新增「小派记忆与直出执行自检台」',
+    summary:
+      '评语工作台一键灌入融合图谱的学科亮点、待巩固知识点与同伴互助证据（自动去名防串档），支持全班两两查重、错名串档检测、红线词扫描与一键复制防注入教务 CSV；设置页新增「小派记忆与直出执行自检台」，可直接查看、纠偏或删除小派记住的长期习惯，并把默认 PDF/Word、默认带答案、自动验算与直出免反复反问直接注入每次对话。',
+    highlights: [
+      {
+        icon: 'checkmark.shield',
+        title: '全班评语融合图谱灌入与一键防雷质检',
+        desc: '自动从学生知识图谱与关系图谱补齐评语素材，全班扫描错名串档、伤害性标签词、套话与两两雷同对，点一下直接跳进对应学生修改。',
+      },
+      {
+        icon: 'doc.on.clipboard',
+        title: '一键复制教务系统 CSV',
+        desc: '按「班级、姓名、状态、字数、评语正文」输出标准表格并防表格公式注入，复制后直接粘贴进 Excel 或学校教务系统。',
+      },
+      {
+        icon: 'brain.head.profile',
+        title: '小派记忆与直出执行偏好自检台',
+        desc: '在「设置 → 小派记忆与直出执行自检台」查看、新增、纠偏或删除小派长期记忆，固定默认 PDF/Word、默认附答案、自动验算与直出免反问规矩。',
+      },
+    ],
+  },
   {
     build_number: 82,
     version: '1.0.0',

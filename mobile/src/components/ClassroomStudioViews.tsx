@@ -14,6 +14,7 @@ import {
 
 import {
   assignClassroomSeat,
+  auditClassCommentsApi,
   configureClassroomSeatingLayout,
   confirmClassroomSeating,
   generateClassroomCommentsAi,
@@ -25,9 +26,11 @@ import {
   StudioApiError,
   swapClassroomDuty,
   swapClassroomSeats,
+  syncCommentsFromGraphApi,
   toggleClassroomDuty,
   toggleClassroomSeatLock,
   undoClassroomPoints,
+  type ClassCommentsAuditReport,
   type ClassroomStudioRecord,
   type OptimizeSeatingGraphResponse,
 } from '@/api';
@@ -2557,6 +2560,10 @@ export function CommentsStudioView({
   const batchCancelRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [syncingGraph, setSyncingGraph] = useState(false);
+  const [auditingAll, setAuditingAll] = useState(false);
+  const [auditReport, setAuditReport] = useState<ClassCommentsAuditReport | null>(null);
+  const [auditCsv, setAuditCsv] = useState<string>('');
 
   const state = record?.state_json;
   const students = useMemo(() => state?.students ?? [], [state?.students]);
@@ -2673,6 +2680,81 @@ export function CommentsStudioView({
     } finally {
       setExportingPdf(false);
     }
+  };
+
+  const handleSyncGraphEvidence = async () => {
+    if (syncingGraph || busy) return;
+    setSyncingGraph(true);
+    try {
+      const res = await syncCommentsFromGraphApi(workspaceId, record.class_name);
+      if (res.studio) {
+        onUpdated(res.studio as ClassroomStudioRecord<CommentsStudioState>);
+      }
+      triggerSuccessHaptic();
+      showToast(
+        res.added_bullets > 0
+          ? `已为 ${res.enriched_students} 名同学灌入 ${res.added_bullets} 条融合图谱证据`
+          : '全班融合图谱证据已是最新',
+        'success',
+      );
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '灌入图谱素材失败', 'error');
+    } finally {
+      setSyncingGraph(false);
+    }
+  };
+
+  const handleAuditAllClass = async () => {
+    if (auditingAll) return;
+    setAuditingAll(true);
+    try {
+      const res = await auditClassCommentsApi(workspaceId, { className: record.class_name });
+      setAuditReport(res.audit);
+      setAuditCsv(res.csv_text);
+      triggerSuccessHaptic();
+      showToast(
+        res.audit.hard_error_count === 0 && res.audit.duplicate_pairs.length === 0
+          ? `全班质检通过（通过率 ${res.audit.pass_rate_pct}%）`
+          : `检出硬错 ${res.audit.hard_error_count} 处 · 雷同对 ${res.audit.duplicate_pairs.length} 组`,
+        res.audit.hard_error_count > 0 ? 'warning' : 'success',
+      );
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '全班质检失败', 'error');
+    } finally {
+      setAuditingAll(false);
+    }
+  };
+
+  const handleCopyAcademicCsv = async () => {
+    if (auditingAll) return;
+    try {
+      let csv = auditCsv;
+      if (!csv) {
+        setAuditingAll(true);
+        const res = await auditClassCommentsApi(workspaceId, { className: record.class_name });
+        setAuditReport(res.audit);
+        setAuditCsv(res.csv_text);
+        csv = res.csv_text;
+      }
+      await Clipboard.setStringAsync(csv);
+      triggerSuccessHaptic();
+      showToast('已复制教务系统 CSV，可直接粘贴进 Excel', 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '导出教务 CSV 失败', 'error');
+    } finally {
+      setAuditingAll(false);
+    }
+  };
+
+  const jumpToStudentEditor = (studentName: string) => {
+    const found = students.find((s) => s.name === studentName);
+    if (!found) return;
+    triggerSelectionHaptic();
+    setEditingName(found.name);
+    setDraftText(String(found.comment || ''));
   };
 
   const handleExportPdfTrigger = () => {
@@ -2882,6 +2964,155 @@ export function CommentsStudioView({
           </View>
         )}
       </View>
+
+      {/* M96 (#7): Graph evidence enrichment + class-wide anti-error audit + academic CSV */}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+        <Pressable
+          disabled={syncingGraph || busy}
+          onPress={() => void handleSyncGraphEvidence()}
+          style={[
+            styles.inlineBtn,
+            { backgroundColor: colors.accentSoft, borderColor: colors.accentBorder },
+          ]}>
+          {syncingGraph ? (
+            <ActivityIndicator size="small" color={colors.accent} />
+          ) : (
+            <SymbolIcon name="link" size={12} color={colors.accent} />
+          )}
+          <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
+            灌入融合图谱素材
+          </Text>
+        </Pressable>
+        <Pressable
+          disabled={auditingAll || draftedCount === 0}
+          onPress={() => void handleAuditAllClass()}
+          style={[
+            styles.inlineBtn,
+            {
+              backgroundColor: colors.surfaceSoft,
+              borderColor: colors.border,
+              opacity: draftedCount === 0 ? 0.5 : 1,
+            },
+          ]}>
+          {auditingAll ? (
+            <ActivityIndicator size="small" color={colors.accent} />
+          ) : (
+            <SymbolIcon name="checkmark.shield" size={12} color={colors.text} />
+          )}
+          <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+            全班防雷质检
+          </Text>
+        </Pressable>
+        <Pressable
+          disabled={auditingAll || draftedCount === 0}
+          onPress={() => void handleCopyAcademicCsv()}
+          style={[
+            styles.inlineBtn,
+            {
+              backgroundColor: colors.surfaceSoft,
+              borderColor: colors.border,
+              opacity: draftedCount === 0 ? 0.5 : 1,
+            },
+          ]}>
+          <SymbolIcon name="doc.on.clipboard" size={12} color={colors.text} />
+          <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+            复制教务 CSV
+          </Text>
+        </Pressable>
+      </ScrollView>
+
+      {auditReport ? (
+        <Card padding="md">
+          <View style={{ gap: 8 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+                全班防雷质检 · 通过率 {auditReport.pass_rate_pct}%
+              </Text>
+              <Pressable onPress={() => setAuditReport(null)} hitSlop={8}>
+                <SymbolIcon name="xmark" size={13} color={colors.textMuted} />
+              </Pressable>
+            </View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              <Pill label={`已起草 ${auditReport.drafted_count}/${auditReport.total_students}`} tone="neutral" />
+              <Pill
+                label={`硬错 ${auditReport.hard_error_count}`}
+                tone={auditReport.hard_error_count > 0 ? 'danger' : 'success'}
+              />
+              <Pill
+                label={`雷同对 ${auditReport.duplicate_pairs.length}`}
+                tone={auditReport.duplicate_pairs.length > 0 ? 'warning' : 'success'}
+              />
+              {auditReport.cliche_warning_count > 0 ? (
+                <Pill label={`套话提醒 ${auditReport.cliche_warning_count}`} tone="warning" />
+              ) : null}
+            </View>
+
+            {auditReport.hard_error_students.length > 0 ? (
+              <View style={{ gap: 4 }}>
+                <Text style={[typography.caption2, { color: colors.danger, fontWeight: '700' }]}>
+                  需立刻修正（错名串档 / 红线词 / 字数超限）：
+                </Text>
+                {auditReport.hard_error_students.slice(0, 8).map((item) => (
+                  <Pressable
+                    key={item.name}
+                    onPress={() => jumpToStudentEditor(item.name)}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      paddingVertical: 5,
+                      paddingHorizontal: 8,
+                      borderRadius: 8,
+                      backgroundColor: colors.dangerSoft,
+                    }}>
+                    <Text style={[typography.caption2, { color: colors.danger, flex: 1 }]} numberOfLines={2}>
+                      {item.name}：{item.errors.join('；')}
+                    </Text>
+                    <Text style={[typography.caption2, { color: colors.danger, fontWeight: '700', marginLeft: 6 }]}>
+                      去改 →
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            ) : null}
+
+            {auditReport.duplicate_pairs.length > 0 ? (
+              <View style={{ gap: 4 }}>
+                <Text style={[typography.caption2, { color: colors.warning, fontWeight: '700' }]}>
+                  两两查重偏高（建议调整句式）：
+                </Text>
+                {auditReport.duplicate_pairs.slice(0, 6).map((pair) => (
+                  <Pressable
+                    key={`${pair.student_a}-${pair.student_b}`}
+                    onPress={() => jumpToStudentEditor(pair.student_a)}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      paddingVertical: 4,
+                      paddingHorizontal: 8,
+                      borderRadius: 8,
+                      backgroundColor: colors.surfaceSoft,
+                    }}>
+                    <Text style={[typography.caption2, { color: colors.text }]}>
+                      {pair.student_a} ↔ {pair.student_b}（相似度 {pair.similarity_pct}%）
+                    </Text>
+                    <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
+                      点改 {pair.student_a}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            ) : null}
+
+            {auditReport.hard_error_students.length === 0 && auditReport.duplicate_pairs.length === 0 ? (
+              <Text style={[typography.caption2, { color: colors.textMuted }]}>
+                未检出串档写错姓名、红线词或高雷同评语，可直接点上方「复制教务 CSV」或「导出 PDF」。
+              </Text>
+            ) : null}
+          </View>
+        </Card>
+      ) : null}
 
       {/* Tone & Length selectors for AI comments */}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>

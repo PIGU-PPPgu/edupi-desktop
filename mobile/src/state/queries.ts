@@ -18,6 +18,7 @@ import {
   deleteWorkspaceSkill,
   discoverWorkspaceMcpTools,
   executeWorkspaceConnectorAction,
+  fetchAgentMemoryGovernance,
   fetchAiModelConfig,
   fetchArtifactsList,
   fetchChatSessions,
@@ -34,6 +35,7 @@ import {
   fetchProactiveTransparency,
   fetchStudentRemediation,
   gradePhotoToGraphApi,
+  mutateAgentMemoryApi,
   mutateProactiveRuleApi,
   fetchHarnessState,
   fetchL4Cockpit,
@@ -72,6 +74,7 @@ import {
   upsertWorkspaceConnector,
   upsertWorkspaceMcpServer,
   upsertWorkspaceSkill,
+  type AgentMemoryMutatePayload,
   type ClassroomDomain,
   type ExecutionTarget,
   type GraphBatchNoteEntry,
@@ -1085,6 +1088,38 @@ export function useClassTrendsAndPreClassQuery(params?: {
     enabled: phase === 'ready' && Boolean(workspaceId) && (params?.enabled ?? true),
     staleTime: 45_000,
     retry: false,
+  });
+}
+
+export function useAgentMemoryGovernanceQuery(enabled = true) {
+  const { workspaceId, phase } = useSession();
+  return useQuery({
+    queryKey: ['agent-memory-governance', workspaceId] as const,
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchAgentMemoryGovernance(workspaceId);
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
+    staleTime: 20_000,
+    retry: false,
+  });
+}
+
+export function useAgentMemoryMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: AgentMemoryMutatePayload) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return mutateAgentMemoryApi(workspaceId, payload);
+    },
+    onSuccess: async () => {
+      if (!workspaceId) return;
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['agent-memory-governance', workspaceId] }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.memories(workspaceId) }),
+      ]);
+    },
   });
 }
 

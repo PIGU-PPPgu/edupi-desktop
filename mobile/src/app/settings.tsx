@@ -21,6 +21,7 @@ import {
   setCoreUsageConsentApi,
 } from '@/api';
 import { AccountSheet } from '@/components/AccountSheet';
+import { AgentMemoryPrefSheet } from '@/components/AgentMemoryPrefSheet';
 import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
 import { BetaAdminSheet } from '@/components/BetaAdminSheet';
 import { ChinaConnectorsSheet } from '@/components/ChinaConnectorsSheet';
@@ -37,6 +38,7 @@ import { ReleaseChangelogSheet } from '@/components/WhatsNewModal';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
 import { subscribeAppControlEvents } from '@/state/appControl';
 import {
+  useAgentMemoryGovernanceQuery,
   useAiModelConfigQuery,
   useChatSessionsQuery,
   useDashboardData,
@@ -72,6 +74,7 @@ export default function SettingsScreen() {
   const sessionsQuery = useChatSessionsQuery(true);
   const remindersQuery = useRemindersQuery(true);
   const aiConfigQuery = useAiModelConfigQuery(true);
+  const memoryGovQuery = useAgentMemoryGovernanceQuery(true);
   const harnessQuery = useHarnessQuery(true);
   const l4CockpitQuery = useL4CockpitQuery(true);
   const saveL4PolicyMutation = useSaveL4PolicyMutation();
@@ -108,6 +111,7 @@ export default function SettingsScreen() {
   const [betaAdminOpen, setBetaAdminOpen] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [deliveryPolicyOpen, setDeliveryPolicyOpen] = useState(false);
+  const [memoryGovOpen, setMemoryGovOpen] = useState(false);
   const [urgentCallOpen, setUrgentCallOpen] = useState(false);
   const [remindersOpen, setRemindersOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
@@ -126,6 +130,7 @@ export default function SettingsScreen() {
       if (t === 'all' || t === 'current') setBetaAdminOpen(false);
       if (t === 'all' || t === 'current' || t === 'changelog') setChangelogOpen(false);
       if (t === 'all' || t === 'current' || t === 'delivery_policy') setDeliveryPolicyOpen(false);
+      if (t === 'all' || t === 'current') setMemoryGovOpen(false);
       if (t === 'all' || t === 'current' || t === 'urgent_call') setUrgentCallOpen(false);
       if (t === 'all' || t === 'current' || t === 'reminders') setRemindersOpen(false);
       if (t === 'all' || t === 'current' || t === 'onboarding') setOnboardingOpen(false);
@@ -254,6 +259,22 @@ export default function SettingsScreen() {
               value={`${deliverySummary.autoCount} 项直出`}
               chevron
               onPress={() => setDeliveryPolicyOpen(true)}
+            />
+            <Row
+              title="小派记忆与直出执行自检台"
+              subtitle={
+                memoryGovQuery.data
+                  ? `${memoryGovQuery.data.total_memories} 条记忆 · 默认 ${memoryGovQuery.data.execution_prefs.default_doc_format === 'word_docx' ? 'Word' : 'PDF'} · ${memoryGovQuery.data.execution_prefs.direct_execute_without_asking ? '直出免反问' : '先确认选项'}`
+                  : '查看纠偏小派记忆 · 默认 PDF/Word · 直出免反问'
+              }
+              icon="brain.head.profile"
+              value={
+                memoryGovQuery.data
+                  ? `${memoryGovQuery.data.total_memories} 条`
+                  : undefined
+              }
+              chevron
+              onPress={() => setMemoryGovOpen(true)}
             />
             <Row
               title="教学技能与工具扩展"
@@ -429,6 +450,7 @@ export default function SettingsScreen() {
       </ScrollView>
 
       <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
+      <AgentMemoryPrefSheet visible={memoryGovOpen} onClose={() => setMemoryGovOpen(false)} />
       <WslhConnectSheet visible={wslhConnectOpen} onClose={() => setWslhConnectOpen(false)} />
       <ChinaConnectorsSheet visible={connectorsOpen} onClose={() => setConnectorsOpen(false)} />
       <AiModelConfigSheet visible={aiConfigOpen} onClose={() => setAiConfigOpen(false)} />

@@ -1196,3 +1196,140 @@ export function optimizeSeatingFromGraphApi(
     },
   });
 }
+
+// ---- M96 (#7 & #9): Comments Graph Enrichment + Class Audit/CSV + Agent Memory Governance ----
+
+export interface ClassCommentDuplicatePair {
+  student_a: string;
+  student_b: string;
+  similarity_pct: number;
+}
+
+export interface ClassCommentsAuditReport {
+  class_name: string;
+  total_students: number;
+  drafted_count: number;
+  approved_count: number;
+  empty_count: number;
+  hard_error_count: number;
+  cross_name_error_count: number;
+  redline_error_count: number;
+  cliche_warning_count: number;
+  pass_rate_pct: number;
+  hard_error_students: { name: string; errors: string[] }[];
+  duplicate_pairs: ClassCommentDuplicatePair[];
+}
+
+export interface CommentsSyncGraphResponse {
+  ok: true;
+  studio: unknown;
+  enriched_students: number;
+  added_bullets: number;
+  external_send: false;
+}
+
+export interface CommentsAuditAllResponse {
+  ok: true;
+  audit: ClassCommentsAuditReport;
+  csv_text: string;
+  approved_only: boolean;
+  external_send: false;
+}
+
+export type DefaultDocFormat = 'latex_pdf' | 'word_docx';
+
+export interface AgentExecutionPrefs {
+  default_doc_format: DefaultDocFormat;
+  include_answer_key_by_default: boolean;
+  auto_verify_math: boolean;
+  direct_execute_without_asking: boolean;
+  custom_execution_note: string;
+  updated_at?: string | null;
+}
+
+export interface GovernedMemoryItem {
+  memory_id: string;
+  category: string;
+  content: string;
+  pinned: boolean;
+  kind: string;
+  updated_at: string;
+  created_at: string;
+}
+
+export interface AgentMemoryGovernanceResponse {
+  ok: true;
+  memories: GovernedMemoryItem[];
+  total_memories: number;
+  execution_prefs: AgentExecutionPrefs;
+  external_send: false;
+}
+
+export type AgentMemoryMutatePayload =
+  | { op: 'update_prefs'; prefs: Partial<AgentExecutionPrefs> }
+  | { op: 'add'; content: string; category?: 'teaching' | 'preference' | 'class_rule'; pinned?: boolean }
+  | { op: 'update'; memory_id: string; content?: string; category?: 'teaching' | 'preference' | 'class_rule'; pinned?: boolean }
+  | { op: 'delete'; memory_id: string };
+
+export function syncCommentsFromGraphApi(
+  workspaceId: string,
+  className: string,
+): Promise<CommentsSyncGraphResponse> {
+  return requestMobileEdge<CommentsSyncGraphResponse>({
+    method: 'POST',
+    workspaceId,
+    timeoutMs: 30_000,
+    body: {
+      action: 'classroom_comments_sync_graph',
+      class_name: className,
+    },
+  });
+}
+
+export function auditClassCommentsApi(
+  workspaceId: string,
+  params: { className: string; approvedOnly?: boolean },
+): Promise<CommentsAuditAllResponse> {
+  return requestMobileEdge<CommentsAuditAllResponse>({
+    method: 'POST',
+    workspaceId,
+    timeoutMs: 25_000,
+    body: {
+      action: 'classroom_comments_audit_all',
+      class_name: params.className,
+      approved_only: params.approvedOnly === true,
+    },
+  });
+}
+
+export function fetchAgentMemoryGovernance(
+  workspaceId: string,
+): Promise<AgentMemoryGovernanceResponse> {
+  return requestMobileEdge<AgentMemoryGovernanceResponse>({
+    method: 'GET',
+    workspaceId,
+    query: 'mode=agent_memory_governance',
+  });
+}
+
+export function mutateAgentMemoryApi(
+  workspaceId: string,
+  payload: AgentMemoryMutatePayload,
+): Promise<{
+  ok: true;
+  op: string;
+  execution_prefs?: AgentExecutionPrefs;
+  item?: GovernedMemoryItem;
+  memory_id?: string;
+  deleted?: boolean;
+  external_send: false;
+}> {
+  return requestMobileEdge({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'agent_memory_mutate',
+      ...payload,
+    },
+  });
+}
