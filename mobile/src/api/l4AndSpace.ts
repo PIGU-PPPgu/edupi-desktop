@@ -977,3 +977,101 @@ export function fetchClassZeroNameDigest(
     query: qs.toString(),
   });
 }
+
+// M94: Longitudinal Class Trends Radar & 60-Second Pre-Class On-Stage Brief API
+
+export interface StudentTrendEntry {
+  student_id: string;
+  name: string;
+  class_name: string;
+  prev_avg: number;
+  recent_avg: number;
+  delta_pct: number;
+  consecutive_drops: number;
+  is_middle_tier_hidden: boolean;
+  latest_date: string;
+  latest_topic: string;
+  sparkline: number[];
+  reason: string;
+}
+
+export interface StubbornTopicEntry {
+  topic: string;
+  subject: string;
+  avg_score_pct: number | null;
+  weak_count: number;
+  repeat_appearances: number;
+  sample_students: string[];
+  teaching_tip: string;
+}
+
+export interface ClassLongitudinalTrendsPayload {
+  class_name: string;
+  generated_at: string;
+  tracked_students: number;
+  silent_slippers: StudentTrendEntry[];
+  rising_stars: StudentTrendEntry[];
+  stubborn_topics: StubbornTopicEntry[];
+  summary_line: string;
+}
+
+export interface PreClassCallOnSuggestion {
+  student_id: string;
+  name: string;
+  role: 'quiet_activate' | 'rising_praise' | 'gentle_foundation';
+  role_label: string;
+  question_level: string;
+  reason: string;
+}
+
+export interface PreClassReviewTopic {
+  topic: string;
+  subject: string;
+  weak_count: number;
+  avg_score_pct: number | null;
+  is_stubborn: boolean;
+  tip: string;
+}
+
+export interface PreClassOnStageBrief {
+  generated_at: string;
+  class_name: string;
+  subject: string;
+  slot_label: string;
+  is_today: boolean;
+  period: number | null;
+  day_of_week: number | null;
+  notes: string;
+  review_topics: PreClassReviewTopic[];
+  call_on_suggestions: PreClassCallOnSuggestion[];
+  warmup_title: string;
+  warmup_outline: string;
+  warmup_prompt: string;
+  last_lesson_carryover: {
+    title: string;
+    date: string;
+    summary: string;
+  } | null;
+}
+
+export interface ClassTrendsAndPreClassResponse {
+  ok: true;
+  trends: ClassLongitudinalTrendsPayload;
+  preclass_brief: PreClassOnStageBrief;
+  external_send: false;
+}
+
+export function fetchClassTrendsAndPreClass(
+  workspaceId: string,
+  className?: string,
+): Promise<ClassTrendsAndPreClassResponse> {
+  const qs = new URLSearchParams({ mode: 'class_trends_and_preclass' });
+  if (className && className !== 'ALL') {
+    qs.set('class_name', className);
+  }
+  return requestMobileEdge<ClassTrendsAndPreClassResponse>({
+    method: 'GET',
+    workspaceId,
+    query: qs.toString(),
+  });
+}

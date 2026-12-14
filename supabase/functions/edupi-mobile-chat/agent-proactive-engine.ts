@@ -8,6 +8,11 @@ import {
   sanitizeSensitiveLabeling,
   type AdminDb,
 } from "./l4-perception.ts";
+import {
+  computeClassLongitudinalTrends,
+  extractFreshProactiveTrendSignals,
+  type ProactiveTrendSignal,
+} from "./class-trends-and-brief.ts";
 
 export const PROACTIVE_AGENT_STATE_MEMORY_ID = "proactive-agent-state-v1";
 export const PROACTIVE_DAILY_MAX_NOTIFICATIONS = 2;
@@ -111,7 +116,7 @@ export interface ProactivePolicyLike {
 
 export interface SnapshotItem {
   id: string;
-  kind: "safety" | "inbox_signal" | "task" | "calendar" | "class" | "student_event";
+  kind: "safety" | "inbox_signal" | "task" | "calendar" | "class" | "student_event" | "trend_signal";
   topic_key: string;
   domain: ProactiveDomain;
   title: string;
@@ -562,6 +567,7 @@ export function buildProactiveFactSnapshot(params: {
   safetySignals: Array<{ memory_id: string; content: string; student_names: string[]; evidence_ids: string[]; last_seen_at: string }>;
   recentReminders: Array<{ reminder_id: string; title?: string | null; created_at?: string | null; acknowledged_at?: string | null; dedupe_key?: string | null }>;
   workCases: Array<{ work_case_id: string; current_state?: string; work_case?: Record<string, unknown> }>;
+  trendSignals?: ProactiveTrendSignal[];
   memoriesText?: string;
 }): ProactiveFactSnapshot {
   const { nowMs, state, policy } = params;
@@ -791,6 +797,32 @@ export function buildProactiveFactSnapshot(params: {
         // Fingerprint depends strictly on actual fresh event IDs — NEVER on calendar date!
         evidence_fingerprint: stableProactiveHash(`${stuName}|${evIds.join(",")}`),
         observed_or_updated_at: info.latestDate || bj.isoDate,
+      });
+    }
+
+    // 6.5 M94 Fresh Longitudinal Trend Signals (real multi-exam silent slip or rising star within 7 days)
+    for (const ts of (params.trendSignals || []).slice(0, 4)) {
+      const obsMs = parseIsoDateMs(ts.latest_date, 12);
+      if (obsMs !== null && obsMs < cutoffMs) continue;
+      const topicKey = `trend_${ts.kind}:${stableProactiveHash(ts.student_name).slice(0, 10)}`;
+      if (closedCaseKeys.has(topicKey)) continue;
+      freshItems.push({
+        id: `${topicKey}:${ts.latest_date}`,
+        kind: "trend_signal",
+        topic_key: topicKey,
+        domain: "g2_followup",
+        title:
+          ts.kind === "silent_slip"
+            ? `成绩隐形滑坡预警 · ${ts.student_name}`
+            : `近期进步黑马 · ${ts.student_name}`,
+        summary: sanitizeSensitiveLabeling(ts.summary).slice(0, 140),
+        time_hint: `最新测验 ${ts.latest_date}（${ts.delta_pct >= 0 ? `+${ts.delta_pct}%` : `${ts.delta_pct}%`}）`,
+        entity_keys: [ts.student_name, ...(ts.class_name ? [ts.class_name] : [])],
+        evidence_ids: [`trend:${ts.student_name}:${ts.latest_date}`],
+        evidence_fingerprint: stableProactiveHash(
+          `${ts.kind}|${ts.student_name}|${ts.latest_date}|${ts.delta_pct}|${ts.recent_avg}`,
+        ),
+        observed_or_updated_at: ts.latest_date,
       });
     }
   }
@@ -1248,6 +1280,8 @@ export async function runAgentProactiveCheckinForWorkspace(params: {
     workCasesRes,
     memoriesRes,
     subState,
+    studentsRes,
+    zhixueRes,
   ] = await Promise.all([
     adminDb
       .from("tasks")
@@ -1299,6 +1333,18 @@ export async function runAgentProactiveCheckinForWorkspace(params: {
       .is("deleted_at", null)
       .limit(50),
     loadSubconsciousState(adminDb, workspaceId),
+    adminDb
+      .from("student_profiles")
+      .select("student_id,name,class_name,profile")
+      .eq("workspace_id", workspaceId)
+      .is("deleted_at", null)
+      .limit(200),
+    adminDb
+      .from("zhixue_snapshots")
+      .select("snapshot_key,class_name,subject_name,month,synced_at,students_json,weak_points_json")
+      .eq("workspace_id", workspaceId)
+      .order("updated_at", { ascending: false })
+      .limit(6),
   ]);
 
   const recentReminders = Array.isArray(remindersRes.data) ? remindersRes.data : [];
@@ -1323,6 +1369,17 @@ export async function runAgentProactiveCheckinForWorkspace(params: {
     }
   }
 
+  const trendSignals = extractFreshProactiveTrendSignals(
+    computeClassLongitudinalTrends({
+      students: Array.isArray(studentsRes.data) ? studentsRes.data : [],
+      zhixueSnapshots: Array.isArray(zhixueRes.data) ? zhixueRes.data : [],
+      events: Array.isArray(eventsRes.data) ? eventsRes.data : [],
+      nowMs,
+    }),
+    nowMs,
+    PROACTIVE_FRESH_STUDENT_EVENT_DAYS,
+  );
+
   const snapshot = buildProactiveFactSnapshot({
     nowMs,
     state,
@@ -1334,6 +1391,7 @@ export async function runAgentProactiveCheckinForWorkspace(params: {
     safetySignals,
     recentReminders,
     workCases: Array.isArray(workCasesRes.data) ? workCasesRes.data : [],
+    trendSignals,
     memoriesText,
   });
 

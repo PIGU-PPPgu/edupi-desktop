@@ -28,6 +28,7 @@ import {
   fetchDeletedEducationFacts,
   fetchDocumentTemplates,
   fetchEducationFacts,
+  fetchClassTrendsAndPreClass,
   fetchClassZeroNameDigest,
   fetchFusedStudentGraph,
   fetchProactiveTransparency,
@@ -1065,6 +1066,24 @@ export function useClassZeroNameDigestQuery(params?: {
     },
     enabled: phase === 'ready' && Boolean(workspaceId) && (params?.enabled ?? true),
     staleTime: 30_000,
+    retry: false,
+  });
+}
+
+export function useClassTrendsAndPreClassQuery(params?: {
+  className?: string;
+  enabled?: boolean;
+}) {
+  const { workspaceId, phase } = useSession();
+  const className = params?.className || 'ALL';
+  return useQuery({
+    queryKey: ['class-trends-preclass', workspaceId, className] as const,
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchClassTrendsAndPreClass(workspaceId, className !== 'ALL' ? className : undefined);
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && (params?.enabled ?? true),
+    staleTime: 45_000,
     retry: false,
   });
 }

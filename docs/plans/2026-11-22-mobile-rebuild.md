@@ -2438,3 +2438,20 @@
   - **本地单测与静态检查**：Node `32/32` 通过（新增 `m93-heatmap-and-zero-name.test.mjs`，含 52 人合成班对抗性姓名注入清洗验证与桌面/云端一致性验证）；43 个模块（42 Edge + 桌面融合库）`transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
   - **WorkClaw 与 TestFlight 交付**：42/42 Edge `.ts` SHA-256 零漂移上线；iOS `EduPi 1.0.0 (80)` 通过三目标 plist、严格代码签名与 Hermes `main.jsbundle` 符号校验并上传成功，已登记 `edupi.app_releases` 并清理 `mobile/ios/` 及临时归档目录。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
+
+---
+
+### M94：全班纵向进步/隐形滑坡趋势雷达 + 课前 60 秒上场卡片（EduPi 1.0.0 Build 81，2026-12-14）
+
+- **状态**：**服务端全部变更已部署上线 WorkClaw（零数据库迁移，`--check-edge-drift` 确认 43/43 `.ts` 文件 SHA-256 一致、`RLS=80/80`、`client_errors_24h=0`）；本地 `36/36` Node 单元测试、44 个云端与桌面模块语法校验、移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 全绿；iOS TestFlight `EduPi 1.0.0 (81)` 已通过三目标版本校验、严格代码签名与包内符号验证，于 `2026-12-14 12:34:24 +0800` 上传成功、登记 `edupi.app_releases` 并清理本地构建产物**。
+- **改动清单（零 DB 迁移）**：
+  - **M94-A 云端纵向趋势引擎与课前上场简报（`class-trends-and-brief.ts`、`agent-proactive-engine.ts`、`index.ts`）**：
+    - 新建零循环依赖模块 `class-trends-and-brief.ts`：纯函数 `computeClassLongitudinalTrends` 汇总多期 `zhixue_snapshots` 与 `student_profiles.profile.trajectory`，自动识别连续下滑 ≥8% 且仍在及格线以上的「隐形滑坡生」、进步 ≥8% 的「近期进步黑马」与跨次复现低分的「顽固失分知识点」。
+    - 纯函数 `buildPreClassOnStageBrief` 融合下一节真实授课课表（跳过看班/自习）、上节课堂实录衔接、顽固知识点 Top 2、3 位不重复分层点名建议（安静生点亮 / 进步黑马点赞 / 滑坡托底关注）与 2 分钟黑板热身方案。
+    - 通过 `extractFreshProactiveTrendSignals` 将近 7 天真实趋势变化接入 M89 `agent-proactive-engine.ts` 自主巡检快照，严格遵循免打扰名单、冷却与静默时段；挂载 `GET mode=class_trends_and_preclass`。
+  - **M94-B 首页课前 60 秒上场卡与可展开趋势雷达（`PreClassOnStageCard.tsx`、`l4AndSpace.ts`、`queries.ts`、`index.tsx`、`app.json`、`releaseNotes.ts`）**：
+    - 新建 `PreClassOnStageCard.tsx` 挂载至首页并联动 `nextSlot`，展示回讲重点、分层点名（点击直达学生个人深诊页）、一键生成课前热身 PDF 以及可展开的「隐形滑坡 / 进步黑马 / 顽固点」趋势雷达；升版至 `1.0.0 (81)`。
+- **验证证据（2026-12-14，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：Node `36/36` 通过（新增 `m94-trends-and-preclass.test.mjs`，覆盖隐形滑坡、进步黑马、顽固主题归一、课前 3 位去重点名及 M89 免打扰抑制校验）；44 个模块 `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
+  - **WorkClaw 与 TestFlight 交付**：43/43 Edge `.ts` SHA-256 零漂移上线；iOS `EduPi 1.0.0 (81)` 通过三目标 plist、严格代码签名与 Hermes `main.jsbundle` 符号校验并上传成功，已登记 `edupi.app_releases` 并清理 `mobile/ios/` 及临时归档目录。
+  - Windows 构建按 2026-11-17 规定继续暂停，未触发。

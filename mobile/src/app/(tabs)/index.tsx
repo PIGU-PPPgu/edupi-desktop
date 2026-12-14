@@ -31,6 +31,7 @@ import { ChatFileCardGroup } from '@/components/ChatFileCard';
 import { ClassGraphSheet } from '@/components/ClassGraphSheet';
 import { GlobalSearchSheet } from '@/components/GlobalSearchSheet';
 import { L5MorningDeskSection } from '@/components/L5MorningDeskSection';
+import { PreClassOnStageCard } from '@/components/PreClassOnStageCard';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import {
   GettingStartedCard,
@@ -1103,6 +1104,10 @@ export default function HomeScreen() {
             <WeeklyDigestWeekendBanner
               workspaceId={workspaceId}
               onOpen={() => setWeeklyDigestOpen(true)}
+            />
+            <PreClassOnStageCard
+              className={nextSlot?.class_name ?? undefined}
+              onOpenChatWithPrompt={(prompt) => openChat({ prompt })}
             />
             {onboardingLoaded && !onboardingState.checklistDismissed ? (
               <GettingStartedCard
