@@ -2524,3 +2524,19 @@
   - **本地单测与静态检查**：M89–M98 全部 10 组测试通过（含新增 `m98-scoresheet-and-lesson-hw.test.mjs` 3/3）；48 个 Edge `.ts` `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
   - **WorkClaw 与 TestFlight 交付**：48/48 Edge `.ts` SHA-256 零漂移上线；iOS `EduPi 1.0.0 (85)` 验证并上传 TestFlight、登记 `edupi.app_releases` 且清理 `mobile/ios/` 与临时归档目录。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
+
+---
+
+### M99：作业订正批量消账与 7 天旧错回炉小测 + 考前精准分簇与一人一卷提分包（EduPi 1.0.0 Build 86，2026-12-14）
+
+- **状态**：**服务端新增与改动文件已部署上线 WorkClaw（零数据库迁移，`--check-edge-drift` 确认 49/49 `.ts` 文件 SHA-256 一致、`RLS=80/80`、`client_errors_24h=0`）；本地 M89–M99 全套 11 组测试、49 个云端 `.ts` 编译、移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 全绿；iOS TestFlight `EduPi 1.0.0 (86)` 通过三目标版本校验、严格签名与 Hermes 包内符号验真后上传登记并清理本地构建产物**。
+- **改动清单（零 DB 迁移）**：
+  - **M99-A 云端订正消账账本、7 天回炉与考前分簇引擎（`remediation-ledger.ts`、`index.ts`）**：
+    - 新建零依赖模块 `remediation-ledger.ts`：`buildCorrectionLedgerAndReforgePlan` 自动汇总全班融合图谱薄弱项为待订正清单并剔除近期已消账项，对满 5–7 天未过关的专题聚合输出「7 天旧错回炉 5 分钟小测」指令；`selectCorrectionItemsToResolve` 与 `commitCorrectionResolutions` 支持勾选或一句话报名字批量消账（幂等写入 `[订正过关]` 事件并可选跨命名对齐自动 +1 积分）；`buildTargetedReviewClustersAndPackets` 将全班自动聚成 3–4 个考前提分簇（含高分冲刺簇）并输出重点学生「1 页个人专属错题巩固单」指令。
+    - 挂载 `GET mode=correction_ledger` 与 `POST action=correction_ledger_resolve`。
+  - **M99-B 手机端双标签工作台（`CorrectionLedgerSheet.tsx`、`l4AndSpace.ts`、`classes.tsx`、`app.json`、`releaseNotes.ts`）**：
+    - 新建 `CorrectionLedgerSheet.tsx` 挂载到学生页「订正回炉与考前分簇」按钮，提供「订正与回炉」和「考前分簇/一人一卷」双标签操作；升版至 `1.0.0 (86)`。
+- **验证证据（2026-12-14，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：M89–M99 全部 11 组测试通过（含新增 `m99-remediation-ledger-and-clusters.test.mjs` 3/3）；49 个 Edge `.ts` `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
+  - **WorkClaw 与 TestFlight 交付**：49/49 Edge `.ts` SHA-256 零漂移上线；iOS `EduPi 1.0.0 (86)` 验证并上传 TestFlight、登记 `edupi.app_releases` 且清理 `mobile/ios/` 与临时归档目录。
+  - Windows 构建按 2026-11-17 规定继续暂停，未触发。

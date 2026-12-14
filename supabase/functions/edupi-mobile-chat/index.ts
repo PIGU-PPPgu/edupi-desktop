@@ -59,6 +59,12 @@ import {
   extractRecordingStickingPointsAndHomeworkPlan,
 } from "./lesson-to-homework.ts";
 import {
+  buildCorrectionLedgerAndReforgePlan,
+  buildTargetedReviewClustersAndPackets,
+  commitCorrectionResolutions,
+  selectCorrectionItemsToResolve,
+} from "./remediation-ledger.ts";
+import {
   assertHostnameResolvesPublic,
   checkInviteRedeemRateLimit,
   constantTimeEqual,
@@ -3772,6 +3778,38 @@ async function handleGet(request: Request): Promise<Response> {
     });
   }
 
+  // ---- M99 (#4 & #6): Correction Ledger + 7-Day Reforge + Exam Review Clusters ----
+  if (mode === "correction_ledger") {
+    const classFilter = text(url.searchParams.get("class_name"), 60) || "ALL";
+    const [fused, eventsRes] = await Promise.all([
+      loadFusedStudentGraphFromDb({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        classFilter,
+      }),
+      context.adminDb
+        .from("student_events")
+        .select("event_id,kind,class_name,student_ids,student_labels,topic,canonical_topic,summary,observed_on,recorded_at,updated_at")
+        .eq("workspace_id", context.workspaceId)
+        .is("deleted_at", null)
+        .order("observed_on", { ascending: false })
+        .limit(240),
+    ]);
+    const nowMs = Date.now();
+    const ledger = buildCorrectionLedgerAndReforgePlan({
+      fusedGraph: fused,
+      events: Array.isArray(eventsRes.data) ? eventsRes.data : [],
+      className: classFilter !== "ALL" ? classFilter : null,
+      nowMs,
+    });
+    const clusters = buildTargetedReviewClustersAndPackets({
+      fusedGraph: fused,
+      className: classFilter !== "ALL" ? classFilter : null,
+      nowMs,
+    });
+    return json({ ok: true, ledger, clusters, external_send: false });
+  }
+
   if (mode === "teaching_notes") {
     const { data, error } = await context.adminDb
       .from("memories")
@@ -7062,6 +7100,53 @@ async function handlePost(request: Request): Promise<Response> {
       observedOn,
     });
     return json({ ok: true, applied: false, inserted_events: 0, plan, external_send: false });
+  }
+
+  // ---- M99 (#4): Batch / Voice Resolve Homework Corrections ----
+  if (action === "correction_ledger_resolve") {
+    const classFilter = text(body.class_name, 60) || "ALL";
+    const itemKeys = Array.isArray(body.item_keys)
+      ? body.item_keys.map((k) => String(k || "").trim()).filter(Boolean)
+      : [];
+    const spokenText = longText(body.spoken_text, 2000) || "";
+    const awardPoints = body.award_points !== false;
+    if (itemKeys.length === 0 && !spokenText.trim()) {
+      throw new ApiError(400, "invalid_request", "请勾选待消账学生或输入过关名单");
+    }
+    const [fused, eventsRes] = await Promise.all([
+      loadFusedStudentGraphFromDb({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        classFilter,
+      }),
+      context.adminDb
+        .from("student_events")
+        .select("event_id,kind,class_name,student_ids,student_labels,topic,canonical_topic,summary,observed_on,recorded_at,updated_at")
+        .eq("workspace_id", context.workspaceId)
+        .is("deleted_at", null)
+        .order("observed_on", { ascending: false })
+        .limit(240),
+    ]);
+    const ledger = buildCorrectionLedgerAndReforgePlan({
+      fusedGraph: fused,
+      events: Array.isArray(eventsRes.data) ? eventsRes.data : [],
+      className: classFilter !== "ALL" ? classFilter : null,
+    });
+    const selected = selectCorrectionItemsToResolve({
+      pendingItems: ledger.pending_items,
+      itemKeys,
+      spokenText,
+    });
+    const observedOn = getProactiveBeijingParts().isoDate;
+    const out = await commitCorrectionResolutions({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      actorId: context.user.id,
+      items: selected,
+      awardPoints,
+      observedOn,
+    });
+    return json(out);
   }
 
   if (action === "update_student_profile") {
