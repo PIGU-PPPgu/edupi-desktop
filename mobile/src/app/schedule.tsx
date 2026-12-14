@@ -1,8 +1,10 @@
+import { useQuery } from '@tanstack/react-query';
 import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { type MobileCalendarItem, type MobileTimetableItem } from '@/api';
+import { fetchTempScheduleOverrides } from '@/api/l4AndSpace';
 import {
   useWslhAddScheduleItemMutation,
   useWslhClassTimetableQuery,
@@ -13,6 +15,7 @@ import type { WslhScheduleItem } from '@/api/wslh/types';
 import { AccountSheet } from '@/components/AccountSheet';
 import { CalendarImportSheet } from '@/components/CalendarImportSheet';
 import { ScheduleCoreDrawer } from '@/components/ScheduleCoreDrawer';
+import { TempScheduleOverrideSheet } from '@/components/TempScheduleOverrideSheet';
 import { WeeklyTimetableGrid } from '@/components/WeeklyTimetableGrid';
 import {
   useAddCalendarItemMutation,
@@ -108,6 +111,14 @@ export default function ScheduleScreen() {
   const [timetableView, setTimetableView] = useState<'grid' | 'list'>('grid');
   const [importSheetOpen, setImportSheetOpen] = useState(false);
   const [coreScheduleOpen, setCoreScheduleOpen] = useState(false);
+  const [tempOverrideOpen, setTempOverrideOpen] = useState(false);
+  const tempOverridesQuery = useQuery({
+    queryKey: ['temp-schedule-overrides', workspaceId],
+    queryFn: () => fetchTempScheduleOverrides(workspaceId!),
+    enabled: Boolean(workspaceId),
+    staleTime: 20_000,
+  });
+  const activeTempOverrides = tempOverridesQuery.data?.active_overrides ?? [];
   const [sharedImportFile, setSharedImportFile] = useState<{ uri: string; name: string } | null>(
     null,
   );
@@ -511,14 +522,52 @@ export default function ScheduleScreen() {
         />
       )}
 
-      <Button
-        title="课表冲突裁决 · 材料绑定"
-        icon="link"
-        variant="secondary"
-        size="sm"
-        onPress={() => setCoreScheduleOpen(true)}
-        fullWidth
-      />
+      <View style={styles.twoCol}>
+        <View style={{ flex: 1 }}>
+          <Button
+            title={
+              activeTempOverrides.length > 0
+                ? `本周临时调课 (${activeTempOverrides.length})`
+                : '本周临时调课'
+            }
+            icon="calendar.badge.clock"
+            variant={activeTempOverrides.length > 0 ? 'primary' : 'secondary'}
+            size="sm"
+            onPress={() => {
+              triggerSelectionHaptic();
+              setTempOverrideOpen(true);
+            }}
+            fullWidth
+          />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Button
+            title="冲突裁决 · 材料绑定"
+            icon="link"
+            variant="secondary"
+            size="sm"
+            onPress={() => setCoreScheduleOpen(true)}
+            fullWidth
+          />
+        </View>
+      </View>
+
+      {activeMode === 'timetable' && activeTempOverrides.length > 0 ? (
+        <Pressable
+          onPress={() => {
+            triggerSelectionHaptic();
+            setTempOverrideOpen(true);
+          }}>
+          <Card variant="soft" padding="sm">
+            <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
+              本周有 {activeTempOverrides.length} 项临时调课生效（下周一 {tempOverridesQuery.data?.next_reset_date ?? ''} 自动复原）
+            </Text>
+            <Text style={[typography.caption2, { color: colors.textMuted, marginTop: 2 }]} numberOfLines={2}>
+              {activeTempOverrides.map((ov) => ov.description || `周${ov.day_of_week}第${ov.period}节`).join('；')}
+            </Text>
+          </Card>
+        </Pressable>
+      ) : null}
 
       {query.isLoading && activeMode !== 'wslh' ? (
         <View style={{ gap: spacing.sm }}>
@@ -1392,6 +1441,10 @@ export default function ScheduleScreen() {
       </Sheet>
 
       <ScheduleCoreDrawer visible={coreScheduleOpen} onClose={() => setCoreScheduleOpen(false)} />
+      <TempScheduleOverrideSheet
+        visible={tempOverrideOpen}
+        onClose={() => setTempOverrideOpen(false)}
+      />
       <CalendarImportSheet
         visible={importSheetOpen}
         workspaceId={workspaceId}

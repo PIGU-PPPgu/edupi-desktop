@@ -14,6 +14,10 @@ import {
   type FusionStudioInput,
   type FusionZhixueSnapshotInput,
 } from "./student-graph-fusion.ts";
+import {
+  applyTempScheduleOverrides,
+  loadTempScheduleOverridesFromDb,
+} from "./temp-schedule-override.ts";
 
 function getBeijingPartsLocal(nowMs = Date.now()): { isoDate: string; weekday: number; hour: number; minute: number } {
   const shifted = new Date(nowMs + 8 * 3_600_000);
@@ -775,12 +779,14 @@ export async function loadClassTrendsAndPreClassFromDb(params: {
 }): Promise<{
   trends: ClassLongitudinalTrendsPayload;
   preclass_brief: PreClassOnStageBrief;
+  active_temp_overrides_count: number;
+  temp_override_summary: string;
 }> {
   const { adminDb, workspaceId } = params;
   const nowMs = params.nowMs ?? Date.now();
   const classFilter = params.classFilter || "ALL";
 
-  const [studentsRes, eventsRes, zhixueRes, studiosRes, recordingsRes, timetableRes] =
+  const [studentsRes, eventsRes, zhixueRes, studiosRes, recordingsRes, timetableRes, tempOverridesState] =
     await Promise.all([
       adminDb
         .from("student_profiles")
@@ -821,6 +827,7 @@ export async function loadClassTrendsAndPreClassFromDb(params: {
         .eq("input_kind", "timetable")
         .is("deleted_at", null)
         .limit(60),
+      loadTempScheduleOverridesFromDb(adminDb, workspaceId, nowMs),
     ]);
 
   const students: FusionStudentInput[] = Array.isArray(studentsRes.data) ? studentsRes.data : [];
@@ -829,7 +836,7 @@ export async function loadClassTrendsAndPreClassFromDb(params: {
   const studios: FusionStudioInput[] = Array.isArray(studiosRes.data) ? studiosRes.data : [];
   const recordings: FusionRecordingInput[] = Array.isArray(recordingsRes.data) ? recordingsRes.data : [];
 
-  const timetableSlots: TimetableSlotInput[] = (Array.isArray(timetableRes.data) ? timetableRes.data : [])
+  const baseTimetableSlots: TimetableSlotInput[] = (Array.isArray(timetableRes.data) ? timetableRes.data : [])
     .map((row) => {
       const p = row.payload && typeof row.payload === "object" ? (row.payload as Record<string, unknown>) : {};
       return {
@@ -842,6 +849,13 @@ export async function loadClassTrendsAndPreClassFromDb(params: {
       };
     })
     .filter((s) => Boolean(s.input_id));
+
+  const appliedSchedule = applyTempScheduleOverrides(
+    baseTimetableSlots,
+    tempOverridesState.overrides,
+    nowMs,
+  );
+  const timetableSlots: TimetableSlotInput[] = appliedSchedule.teaching_slots;
 
   // Align classFilter (e.g. timetable "703") to canonical rostered class ("703班");
   // if timetable points to an unrostered class (e.g. "702"), fall back to primary rostered class
@@ -895,5 +909,10 @@ export async function loadClassTrendsAndPreClassFromDb(params: {
     nowMs,
   });
 
-  return { trends, preclass_brief: preclassBrief };
+  return {
+    trends,
+    preclass_brief: preclassBrief,
+    active_temp_overrides_count: appliedSchedule.active_overrides.length,
+    temp_override_summary: appliedSchedule.summary_line,
+  };
 }

@@ -2557,3 +2557,20 @@
   - **本地单测与静态检查**：M89–M100 全部 12 组测试通过（含新增 `m100-notice-collection-and-care-radar.test.mjs` 3/3，覆盖通知拆解/语音批量消名/全员完结、≥2 类跨源信号硬拦截与系统记忆隔离）；50 个 Edge `.ts` `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
   - **WorkClaw 与 TestFlight 交付**：50/50 Edge `.ts` SHA-256 零漂移上线；iOS `EduPi 1.0.0 (87)` 验证并上传 TestFlight、登记 `edupi.app_releases` 且清理 `mobile/ios/` 与临时归档目录。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
+
+---
+
+### M101：本周临时调课/代课/考试停课覆写（下周一自动复原）+ 全双工语音中继新工具打通与语音连说断网离线草稿箱（EduPi 1.0.0 Build 88，2026-12-14）
+
+- **状态**：**服务端 3 个 Edge 文件与 WorkClaw 语音中继 `/usr/local/bin/edupi-voice-relay.py` 已同步部署上线（零数据库迁移，`--check-edge-drift` 确认 51/51 `.ts` 文件 SHA-256 一致、`edupi-voice-relay.service=active`、`RLS=80/80`、`client_errors_24h=0`）；本地 M89–M101 全套 13 组测试、语音中继 Python 编译、51 个云端 `.ts` 编译、移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 全绿；iOS TestFlight `EduPi 1.0.0 (88)` 通过三目标版本校验、严格签名与 Hermes 包内双编码符号验真后上传登记并清理本地构建产物**。
+- **改动清单（零 DB 迁移）**：
+  - **M101-A 本周临时调课/代课/考试停课覆写引擎（`temp-schedule-override.ts`、`class-trends-and-brief.ts`、`index.ts`、`TempScheduleOverrideSheet.tsx`、`schedule.tsx`）**：
+    - 新建零依赖模块 `temp-schedule-override.ts`：将本周临时改动存至 `edupi.memories` 系统隔离记录 `temp-schedule-overrides-v1`（绝不修改永久 `education_inputs` 周课表），按北京时间周一自动校验生效周，跨入下周一后旧周覆写自动失效复原；支持自然语言一句话解析（如「周三第2节和周五第4节对调」「明天第3节帮代702班数学」「周四第1节期中考试停课」）及手动结构化新增/撤销/一键清空。
+    - 接入 `class-trends-and-brief.ts`（首页「课前 60 秒卡」自动按本周临时课表准备下一节课并跳过已停课/考试节次），挂载 `GET mode=temp_schedule_overrides` 与 `POST action=temp_schedule_override_mutate`；在日程页新增「本周临时调课」入口、生效提醒横幅与编辑弹窗。
+  - **M101-B 全双工语音中继新工具全打通 + 语音连说断网离线草稿箱（`scripts/edupi-voice-relay.py`、`mobile/src/utils/offlineVoiceDrafts.ts`、`VoiceMultiStudentSheet.tsx`、`l4AndSpace.ts`、`app.json`、`releaseNotes.ts`）**：
+    - 升级 `edupi-voice-relay.py`：通话会话初始化同步加载教师 M96/M97 交付偏好（`agent-execution-prefs-v1`）与本周临时调课覆写（`temp-schedule-overrides-v1`），新增 4 项原生实时语音工具（`get_preclass_brief_and_trends`、`voice_quick_dispatch_multi_student`、`check_care_radar_and_collections`、`manage_temp_schedule_override`）直连本地 Edge 接口。
+    - 新建 `offlineVoiceDrafts.ts` 并升级 `VoiceMultiStudentSheet.tsx`：校园电梯/操场无网或弱网时，已录好的 `.m4a` 语音片段自动复制至本地文档目录、口述文字自动存入离线草稿箱，支持手动暂存与恢复信号后一键转写拆解入库；升版至 `1.0.0 (88)`。
+- **验证证据（2026-12-14，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：M89–M101 全部 13 组测试通过（含新增 `m101-temp-schedule-and-voice-offline.test.mjs` 3/3，覆盖自然语言调课解析、原课表零改动、下周一自动失效、系统记忆隔离、离线语音草稿箱与 `edupi-voice-relay.py` 语法及 4 工具接入检查）；51 个 Edge `.ts` `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
+  - **WorkClaw 与 TestFlight 交付**：51/51 Edge `.ts` SHA-256 零漂移且 `edupi-voice-relay.py` 远端 SHA-256 一致、服务运行正常；iOS `EduPi 1.0.0 (88)` 验证并上传 TestFlight、登记 `edupi.app_releases` 且清理 `mobile/ios/` 与临时归档目录。
+  - Windows 构建按 2026-11-17 规定继续暂停，未触发。
