@@ -18,6 +18,7 @@ import {
   confirmClassroomSeating,
   generateClassroomCommentsAi,
   mutateClassroomPoints,
+  optimizeSeatingFromGraphApi,
   redeemClassroomPoints,
   saveClassroomComment,
   setClassroomSeatPodium,
@@ -28,12 +29,14 @@ import {
   toggleClassroomSeatLock,
   undoClassroomPoints,
   type ClassroomStudioRecord,
+  type OptimizeSeatingGraphResponse,
 } from '@/api';
 import type { IngestReflexResult } from '@/api/classroomStudios';
 import type { SeatingDockPayload } from '@/components/SeatingPeekDock';
 import { useTheme } from '@/theme';
 import {
   Button,
+  Card,
   EmptyState,
   ListFoldFooter,
   Pill,
@@ -1410,6 +1413,8 @@ export function SeatingStudioView({
   const [compactFit, setCompactFit] = useState(false);
   const [layoutSheetOpen, setLayoutSheetOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [graphOptPreview, setGraphOptPreview] = useState<OptimizeSeatingGraphResponse | null>(null);
+  const [graphOptBusy, setGraphOptBusy] = useState(false);
 
   const state = record?.state_json;
   const students = useMemo(() => state?.students ?? [], [state?.students]);
@@ -1743,6 +1748,50 @@ export function SeatingStudioView({
       handleApiError(err);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handlePreviewGraphSeating = async () => {
+    if (busy || graphOptBusy) return;
+    triggerLightHaptic();
+    setGraphOptBusy(true);
+    try {
+      const res = await optimizeSeatingFromGraphApi(workspaceId, {
+        className: record.class_name,
+        apply: false,
+      });
+      setGraphOptPreview(res);
+      triggerSuccessHaptic();
+      if (!res.improved) {
+        showToast('当前座位已处于融合图谱高均衡状态，无需调换', 'info');
+      }
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setGraphOptBusy(false);
+    }
+  };
+
+  const handleApplyGraphSeating = async () => {
+    if (busy || graphOptBusy) return;
+    setGraphOptBusy(true);
+    try {
+      const res = await optimizeSeatingFromGraphApi(workspaceId, {
+        className: record.class_name,
+        apply: true,
+      });
+      if (res.studio) {
+        onUpdated(res.studio as ClassroomStudioRecord<SeatingStudioState>);
+      }
+      setGraphOptPreview(null);
+      setSelected(null);
+      setPreviewSwap(null);
+      triggerSuccessHaptic();
+      showToast(`已应用融合图谱智能换座（调换 ${res.swaps.length} 组）`, 'success');
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setGraphOptBusy(false);
     }
   };
 
@@ -2229,6 +2278,22 @@ export function SeatingStudioView({
         </View>
         <View style={styles.inlineRow}>
           <Pressable
+            disabled={busy || graphOptBusy}
+            onPress={() => void handlePreviewGraphSeating()}
+            style={[
+              styles.inlineBtn,
+              {
+                backgroundColor: colors.accentSoft,
+                borderColor: colors.accent,
+                opacity: busy || graphOptBusy ? 0.55 : 1,
+              },
+            ]}>
+            <SymbolIcon name="sparkles" size={12} color={colors.accent} />
+            <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+              {graphOptBusy ? '计算中…' : '图谱智能换座'}
+            </Text>
+          </Pressable>
+          <Pressable
             disabled={busy}
             onPress={openLayoutEditor}
             style={[
@@ -2252,6 +2317,86 @@ export function SeatingStudioView({
           </Pressable>
         </View>
       </View>
+
+      {/* M95 Graph-Driven Smart Seating Preview Panel */}
+      {graphOptPreview ? (
+        <Card variant="elevated" padding="sm">
+          <View style={{ gap: 8 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                <SymbolIcon name="sparkles" size={14} color={colors.accent} />
+                <Text style={[typography.footnote, { color: colors.text, fontWeight: '700' }]}>
+                  融合图谱智能换座方案预览
+                </Text>
+              </View>
+              <Pressable onPress={() => setGraphOptPreview(null)} hitSlop={8}>
+                <Text style={[typography.caption2, { color: colors.textMuted }]}>关闭</Text>
+              </Pressable>
+            </View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              <Pill
+                label={`学情方差 ${graphOptPreview.before_metrics.academic_sd} → ${graphOptPreview.after_metrics.academic_sd}`}
+                tone="accent"
+              />
+              <Pill
+                label={`冲突 ${graphOptPreview.before_metrics.avoid_violations} → ${graphOptPreview.after_metrics.avoid_violations}`}
+                tone="neutral"
+              />
+              <Pill
+                label={`互助同组 ${graphOptPreview.before_metrics.buddy_together} → ${graphOptPreview.after_metrics.buddy_together}`}
+                tone="neutral"
+              />
+              {graphOptPreview.locked_preserved > 0 ? (
+                <Pill label={`锁定 ${graphOptPreview.locked_preserved} 人保持不动`} tone="neutral" />
+              ) : null}
+            </View>
+            {graphOptPreview.swaps.length === 0 ? (
+              <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                当前座位表已充分避开冲突并兼顾前排与学情均衡，暂无需调换。
+              </Text>
+            ) : (
+              <View style={{ gap: 5 }}>
+                {graphOptPreview.swaps.map((sw, idx) => (
+                  <View
+                    key={`${sw.student_a}-${sw.student_b}-${idx}`}
+                    style={{
+                      paddingHorizontal: 9,
+                      paddingVertical: 6,
+                      borderRadius: radius.sm,
+                      backgroundColor: colors.surfaceSoft,
+                      borderWidth: StyleSheet.hairlineWidth,
+                      borderColor: colors.separator,
+                      gap: 2,
+                    }}>
+                    <Text style={[typography.caption1, { color: colors.text, fontWeight: '700' }]}>
+                      {sw.student_a}（{sw.group_a_label}）↔ {sw.student_b}（{sw.group_b_label}）
+                    </Text>
+                    <Text style={[typography.caption2, { color: colors.textMuted }]}>{sw.reason}</Text>
+                  </View>
+                ))}
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+                  <Button
+                    title="取消"
+                    variant="secondary"
+                    size="sm"
+                    onPress={() => setGraphOptPreview(null)}
+                  />
+                  <View style={{ flex: 1 }}>
+                    <Button
+                      title={graphOptBusy ? '正在应用…' : `确认应用这 ${graphOptPreview.swaps.length} 组换座`}
+                      icon="checkmark.circle.fill"
+                      size="sm"
+                      fullWidth
+                      disabled={graphOptBusy}
+                      onPress={() => void handleApplyGraphSeating()}
+                    />
+                  </View>
+                </View>
+              </View>
+            )}
+          </View>
+        </Card>
+      ) : null}
 
       {/* Privacy toggle + fit toggle */}
       <View

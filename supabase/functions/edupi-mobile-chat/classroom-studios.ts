@@ -863,6 +863,251 @@ export function assignSeatStudent(
   return state;
 }
 
+export interface SeatingGraphSwapRecord {
+  student_a: string;
+  group_a_label: string;
+  student_b: string;
+  group_b_label: string;
+  reason: string;
+}
+
+export interface SeatingGraphMetricsSnapshot {
+  balance_score: number;
+  avoid_violations: number;
+  front_missed: number;
+  academic_sd: number;
+  buddy_together: number;
+}
+
+export interface GraphSeatingOptimizationResult {
+  next_state: Record<string, unknown>;
+  swaps: SeatingGraphSwapRecord[];
+  before_metrics: SeatingGraphMetricsSnapshot;
+  after_metrics: SeatingGraphMetricsSnapshot;
+  locked_preserved: number;
+  improved: boolean;
+}
+
+/**
+ * M95 (#5): Graph-Driven Smart Seating Optimizer.
+ * Strictly preserves `lockedNames` and `frontPriority` row-0 constraints,
+ * resolves `avoidPairs` (merged from seating + fused graph), rewards `buddyPairs`,
+ * and balances group-level academic score standard deviation.
+ */
+export function optimizeSeatingFromFusedGraph(
+  rawState: Record<string, unknown>,
+  graphSignals: {
+    scoreByName: Record<string, number>;
+    extraAvoidPairs?: Array<{ a: string; b: string }>;
+    extraBuddyPairs?: Array<{ a: string; b: string }>;
+    maxSwaps?: number;
+  },
+): GraphSeatingOptimizationResult {
+  const state = cloneJson(rawState);
+  const students = Array.isArray(state.students) ? (state.students as SeatStudent[]) : [];
+  const groups = Array.isArray(state.groups)
+    ? (state.groups as Array<Array<number | null>>).map((g) => [...(g || [])])
+    : [];
+  const cols = Math.max(1, Number(state.colsPerRow || 4));
+  const layoutUnit = state.layoutMode === "desk" ? "桌" : "组";
+  const lockedSet = new Set(
+    Array.isArray(state.lockedNames)
+      ? state.lockedNames.map((n) => String(n || "").trim()).filter(Boolean)
+      : [],
+  );
+
+  const avoidSet = new Set<string>();
+  const rawAvoid = Array.isArray(state.avoidPairs) ? (state.avoidPairs as SeatPairRule[]) : [];
+  for (const r of rawAvoid) {
+    if (r && r.active !== false && r.a && r.b && r.a !== r.b) avoidSet.add(pairKey(r.a, r.b));
+  }
+  for (const r of graphSignals.extraAvoidPairs || []) {
+    if (r && r.a && r.b && r.a !== r.b) avoidSet.add(pairKey(r.a, r.b));
+  }
+
+  const buddySet = new Set<string>();
+  const rawBuddy = Array.isArray(state.buddyPairs) ? (state.buddyPairs as SeatPairRule[]) : [];
+  for (const r of rawBuddy) {
+    if (r && r.active !== false && r.a && r.b && r.a !== r.b) buddySet.add(pairKey(r.a, r.b));
+  }
+  for (const r of graphSignals.extraBuddyPairs || []) {
+    if (r && r.a && r.b && r.a !== r.b) buddySet.add(pairKey(r.a, r.b));
+  }
+
+  const scoreVals = Object.values(graphSignals.scoreByName || {}).filter(
+    (v) => typeof v === "number" && Number.isFinite(v),
+  );
+  const defaultScore =
+    scoreVals.length > 0
+      ? scoreVals.reduce((a, b) => a + b, 0) / scoreVals.length
+      : 75;
+  const scoreForIndex = (si: number): number => {
+    const nm = students[si]?.name?.trim() || "";
+    const raw = nm ? graphSignals.scoreByName[nm] : undefined;
+    if (typeof raw !== "number" || !Number.isFinite(raw)) return defaultScore;
+    return raw <= 1 ? raw * 100 : raw;
+  };
+
+  const evaluateLayout = (curGroups: Array<Array<number | null>>) => {
+    const tempState = { ...state, groups: curGroups };
+    const base = computeSeatingMetrics(tempState);
+    let avoidCount = 0;
+    let buddyCount = 0;
+    let frontMissed = 0;
+    const groupScoreMeans: number[] = [];
+
+    for (let gi = 0; gi < curGroups.length; gi += 1) {
+      const g = curGroups[gi] || [];
+      const rowNo = Math.floor(gi / cols);
+      const present: number[] = [];
+      for (const si of g) {
+        if (si !== null && si !== undefined && students[si]) {
+          present.push(si);
+          if (students[si].frontPriority && rowNo > 0) frontMissed += 1;
+        }
+      }
+      if (present.length > 0) {
+        const mean = present.reduce((acc, si) => acc + scoreForIndex(si), 0) / present.length;
+        groupScoreMeans.push(mean);
+      }
+      for (let i = 0; i < present.length; i += 1) {
+        for (let j = i + 1; j < present.length; j += 1) {
+          const k = pairKey(students[present[i]].name, students[present[j]].name);
+          if (avoidSet.has(k)) avoidCount += 1;
+          if (buddySet.has(k)) buddyCount += 1;
+        }
+      }
+    }
+
+    const academicSd =
+      groupScoreMeans.length >= 2 ? round2(Math.sqrt(pvariance(groupScoreMeans))) : 0;
+    const objective =
+      base.penalty +
+      avoidCount * 80 +
+      frontMissed * 50 -
+      buddyCount * 6 +
+      academicSd * 2.5;
+
+    return {
+      objective,
+      snapshot: {
+        balance_score: base.balanceScore,
+        avoid_violations: avoidCount,
+        front_missed: frontMissed,
+        academic_sd: academicSd,
+        buddy_together: buddyCount,
+      } satisfies SeatingGraphMetricsSnapshot,
+    };
+  };
+
+  const beforeEval = evaluateLayout(groups);
+  const maxSwaps = Math.max(1, Math.min(12, Math.round(graphSignals.maxSwaps ?? 8)));
+  const swaps: SeatingGraphSwapRecord[] = [];
+  let curEval = beforeEval;
+
+  // Collect all unlocked occupied seat coordinates
+  const getMovableCoords = () => {
+    const coords: Array<{ gi: number; pos: number; si: number; rowNo: number }> = [];
+    for (let gi = 0; gi < groups.length; gi += 1) {
+      const g = groups[gi] || [];
+      const rowNo = Math.floor(gi / cols);
+      for (let pos = 0; pos < g.length; pos += 1) {
+        const si = g[pos];
+        if (si === null || si === undefined || !students[si]) continue;
+        if (lockedSet.has(students[si].name)) continue;
+        coords.push({ gi, pos, si, rowNo });
+      }
+    }
+    return coords;
+  };
+
+  for (let round = 0; round < maxSwaps; round += 1) {
+    const coords = getMovableCoords();
+    let bestDelta = 0.25;
+    let bestMove: {
+      a: (typeof coords)[number];
+      b: (typeof coords)[number];
+      nextEval: ReturnType<typeof evaluateLayout>;
+    } | null = null;
+
+    for (let i = 0; i < coords.length; i += 1) {
+      const a = coords[i];
+      const stuA = students[a.si];
+      for (let j = i + 1; j < coords.length; j += 1) {
+        const b = coords[j];
+        if (a.gi === b.gi) continue;
+        const stuB = students[b.si];
+        // Hard guard: never move a frontPriority student out of row 0
+        if (stuA.frontPriority && b.rowNo > 0) continue;
+        if (stuB.frontPriority && a.rowNo > 0) continue;
+
+        // Trial swap
+        groups[a.gi][a.pos] = b.si;
+        groups[b.gi][b.pos] = a.si;
+        const trialEval = evaluateLayout(groups);
+        // Revert immediately
+        groups[a.gi][a.pos] = a.si;
+        groups[b.gi][b.pos] = b.si;
+
+        // Hard guard: never worsen avoid violations or front-row misses
+        if (trialEval.snapshot.avoid_violations > curEval.snapshot.avoid_violations) continue;
+        if (trialEval.snapshot.front_missed > curEval.snapshot.front_missed) continue;
+
+        const gain = curEval.objective - trialEval.objective;
+        if (gain > bestDelta) {
+          bestDelta = gain;
+          bestMove = { a, b, nextEval: trialEval };
+        }
+      }
+    }
+
+    if (!bestMove) break;
+
+    const { a, b, nextEval } = bestMove;
+    groups[a.gi][a.pos] = b.si;
+    groups[b.gi][b.pos] = a.si;
+
+    const reasons: string[] = [];
+    if (nextEval.snapshot.avoid_violations < curEval.snapshot.avoid_violations) {
+      reasons.push("消除冲突避让组合");
+    }
+    if (nextEval.snapshot.buddy_together > curEval.snapshot.buddy_together) {
+      reasons.push("拉近互助搭档");
+    }
+    if (nextEval.snapshot.academic_sd < curEval.snapshot.academic_sd) {
+      reasons.push(
+        `小组学情均分标准差 ${curEval.snapshot.academic_sd}→${nextEval.snapshot.academic_sd}`,
+      );
+    }
+    if (reasons.length === 0) reasons.push("提升整体小组均衡度");
+
+    swaps.push({
+      student_a: students[a.si].name,
+      group_a_label: `第 ${a.gi + 1} ${layoutUnit}`,
+      student_b: students[b.si].name,
+      group_b_label: `第 ${b.gi + 1} ${layoutUnit}`,
+      reason: reasons.join("；"),
+    });
+    curEval = nextEval;
+  }
+
+  state.groups = groups;
+  state.configured = groups.length > 0;
+  if (swaps.length > 0) {
+    state.source = "graph_smart_seating";
+  }
+  state.initialMetrics = computeSeatingMetrics(state);
+
+  return {
+    next_state: state,
+    swaps,
+    before_metrics: beforeEval.snapshot,
+    after_metrics: curEval.snapshot,
+    locked_preserved: lockedSet.size,
+    improved: swaps.length > 0,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // 5. COMMENTS STUDIO (evidence_cards.json v1) — Exact Comment Studio v2 lint
 // ---------------------------------------------------------------------------

@@ -2455,3 +2455,21 @@
   - **本地单测与静态检查**：Node `36/36` 通过（新增 `m94-trends-and-preclass.test.mjs`，覆盖隐形滑坡、进步黑马、顽固主题归一、课前 3 位去重点名及 M89 免打扰抑制校验）；44 个模块 `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
   - **WorkClaw 与 TestFlight 交付**：43/43 Edge `.ts` SHA-256 零漂移上线；iOS `EduPi 1.0.0 (81)` 通过三目标 plist、严格代码签名与 Hermes `main.jsbundle` 符号校验并上传成功，已登记 `edupi.app_releases` 并清理 `mobile/ios/` 及临时归档目录。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
+
+---
+
+### M95：30 秒随口语音连说多生拆解 + 排座融合图谱智能换座（EduPi 1.0.0 Build 82，2026-12-14）
+
+- **状态**：**服务端全部变更已部署上线 WorkClaw（零数据库迁移，`--check-edge-drift` 确认 45/45 `.ts` 文件 SHA-256 一致、`RLS=80/80`、`client_errors_24h=0`）；本地 `39/39` Node 单元测试、46 个云端与桌面模块语法校验、移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 全绿；iOS TestFlight `EduPi 1.0.0 (82)` 已通过三目标版本校验、严格代码签名与包内符号验证，上传成功、登记 `edupi.app_releases` 并清理本地构建产物**。
+- **改动清单（零 DB 迁移）**：
+  - **M95-A 云端语音多生拆解引擎与图谱智能换座优化器（`voice-multi-dispatch.ts`、`classroom-studios.ts`、`student-remediation.ts`、`index.ts`）**：
+    - 新建 `voice-multi-dispatch.ts`：`parseMultiStudentVoiceTranscript` 将自然口述一段话按句拆解并匹配花名册，自动识别家校沟通、师徒互助、积分加减与学情/同伴互动卡片；`commitMultiStudentVoiceActions` 按老师勾选确认并行幂等落库 `student_events`、`student_profiles.profile.parent_notes`、`classroom_studios.points` 与 `classroom_studios.mentor_pair`；同时加固了 `evaluateL4SafetyGate` 的结构化调用签名。
+    - 在 `classroom-studios.ts` 新增 `optimizeSeatingFromFusedGraph`：严格锁定 `lockedNames` 与 `frontPriority` 前排学生不动，合并排座与融合图谱冲突关系硬消解 `avoidPairs`，奖励 `buddyPairs` 同组，并通过确定性成对调换降低小组学情均分标准差。
+    - 挂载 `POST action=voice_multi_student_parse`、`voice_multi_student_commit` 与 `studio_optimize_seating_from_graph`。
+  - **M95-B 手机端语音连说弹窗与排座智能换座预览（`VoiceMultiStudentSheet.tsx`、`ClassroomStudioViews.tsx`、`index.tsx`、`l4AndSpace.ts`、`app.json`、`releaseNotes.ts`）**：
+    - 新建 `VoiceMultiStudentSheet.tsx` 复用 `expo-audio` 与云端 ASR 转写，支持一键录音或粘贴口述、勾选与 `+/-` 微调积分卡片后一键并行入库，并在首页快捷栏新增「语音连说」入口。
+    - 升级 `SeatingStudioView` 新增「图谱智能换座」对比预览卡片（展示换座前后学情方差、冲突变化、互助同组与具体调换名单）并支持一键应用；升版至 `1.0.0 (82)`。
+- **验证证据（2026-12-14，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：Node `39/39` 通过（新增 `m95-voice-dispatch-and-seating.test.mjs`，覆盖多生口语拆解 4 类卡片、换座消解冲突且不移动锁定/前排学生校验）；46 个模块 `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
+  - **WorkClaw 与 TestFlight 交付**：45/45 Edge `.ts` SHA-256 零漂移上线；iOS `EduPi 1.0.0 (82)` 通过三目标 plist、严格代码签名与 Hermes `main.jsbundle` 符号校验并上传成功，已登记 `edupi.app_releases` 并清理 `mobile/ios/` 及临时归档目录。
+  - Windows 构建按 2026-11-17 规定继续暂停，未触发。

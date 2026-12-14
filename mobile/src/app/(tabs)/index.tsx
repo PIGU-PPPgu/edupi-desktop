@@ -53,6 +53,7 @@ import { SpaceFactsSheet } from '@/components/SpaceFactsSheet';
 import { TaskDetailSheet } from '@/components/TaskDetailSheet';
 import { TaskFormSheet } from '@/components/TaskFormSheet';
 import { TeachingPrioritiesAndReflectionSheet } from '@/components/TeachingPrioritiesAndReflectionSheet';
+import { VoiceMultiStudentSheet } from '@/components/VoiceMultiStudentSheet';
 import {
   WeeklyDigestSheet,
   WeeklyDigestWeekendBanner,
@@ -233,6 +234,7 @@ export default function HomeScreen() {
   const [accountOpen, setAccountOpen] = useState(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [quickSnapOpen, setQuickSnapOpen] = useState(false);
+  const [voiceMultiOpen, setVoiceMultiOpen] = useState(false);
   const [outboxSheetOpen, setOutboxSheetOpen] = useState(false);
   const [aiConfigOpen, setAiConfigOpen] = useState(false);
   const [onboardingState, setOnboardingState] = useState<OnboardingState>({
@@ -1211,6 +1213,12 @@ export default function HomeScreen() {
                     onPress: () => setQuickSnapOpen(true),
                   },
                   {
+                    key: 'voice_multi',
+                    label: '语音连说',
+                    icon: 'mic.badge.plus' as const,
+                    onPress: () => setVoiceMultiOpen(true),
+                  },
+                  {
                     key: 'live',
                     label: '课堂实录',
                     icon: 'waveform.path.ecg' as const,
@@ -2011,6 +2019,11 @@ export default function HomeScreen() {
             params: { sharedFileUri: photoUri, sharedFileName: fileName },
           } as unknown as Href);
         }}
+      />
+      <VoiceMultiStudentSheet
+        visible={voiceMultiOpen}
+        onClose={() => setVoiceMultiOpen(false)}
+        defaultClassName={nextSlot?.class_name ?? undefined}
       />
 
       <Sheet

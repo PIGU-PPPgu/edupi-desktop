@@ -237,6 +237,12 @@ import {
   buildStudentRemediationPrescription,
 } from "./student-remediation.ts";
 import { loadClassTrendsAndPreClassFromDb } from "./class-trends-and-brief.ts";
+import { optimizeSeatingFromFusedGraph } from "./classroom-studios.ts";
+import {
+  commitMultiStudentVoiceActions,
+  parseMultiStudentVoiceTranscript,
+  type VoiceActionCard,
+} from "./voice-multi-dispatch.ts";
 import {
   applyL4InsightFeedback,
   applyL4OpportunityFeedback,
@@ -6501,6 +6507,132 @@ async function handlePost(request: Request): Promise<Response> {
       throw new ApiError(500, "db_error", `应用图谱智能师徒结对失败：${saveErr.message}`);
     }
     return json({ ok: true, applied: true, proposal, studio: saved, external_send: false });
+  }
+
+  if (action === "voice_multi_student_parse") {
+    const rawTranscript = longText(body.text, 6000) || "";
+    if (!rawTranscript.trim()) {
+      throw new ApiError(400, "invalid_request", "请先录音或输入要拆解的口述内容");
+    }
+    const defaultClassName = text(body.class_name, 60) || "";
+    const observedOn = getProactiveBeijingParts().isoDate;
+    const { data: rosterRows } = await context.adminDb
+      .from("student_profiles")
+      .select("student_id,name,class_name")
+      .eq("workspace_id", context.workspaceId)
+      .is("deleted_at", null)
+      .limit(240);
+    const roster = Array.isArray(rosterRows) ? rosterRows : [];
+    const parsed = parseMultiStudentVoiceTranscript({
+      text: rawTranscript,
+      roster,
+      defaultClassName,
+      observedOn,
+    });
+    return json({ ok: true, ...parsed, observed_on: observedOn, external_send: false });
+  }
+
+  if (action === "voice_multi_student_commit") {
+    const rawCards = Array.isArray(body.cards) ? (body.cards as VoiceActionCard[]) : [];
+    if (rawCards.length === 0) {
+      throw new ApiError(400, "invalid_request", "没有勾选需要保存的记录卡片");
+    }
+    const observedOn = getProactiveBeijingParts().isoDate;
+    const out = await commitMultiStudentVoiceActions({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      actorId: context.user.id,
+      cards: rawCards,
+      observedOn,
+    });
+    return json(out);
+  }
+
+  if (action === "studio_optimize_seating_from_graph") {
+    const className = text(body.class_name, 60);
+    if (!className) throw new ApiError(400, "invalid_request", "缺少 class_name");
+    const apply = body.apply === true;
+    const { data: seatRow } = await context.adminDb
+      .from("classroom_studios")
+      .select("studio_id,class_name,kind,schema_version,revision,source,snapshot_as_of,state_json,updated_at")
+      .eq("workspace_id", context.workspaceId)
+      .eq("class_name", className)
+      .eq("kind", "seating")
+      .maybeSingle();
+    if (!seatRow || !seatRow.state_json || typeof seatRow.state_json !== "object") {
+      throw new ApiError(404, "seating_not_found", "请先初始化当前班级的座位表");
+    }
+    const fused = await loadFusedStudentGraphFromDb({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      classFilter: className,
+    });
+    const scoreByName: Record<string, number> = {};
+    for (const st of fused.student_summaries) {
+      if (st.name && typeof st.avg_score_rate === "number" && Number.isFinite(st.avg_score_rate)) {
+        scoreByName[st.name] = st.avg_score_rate;
+      }
+    }
+    const extraAvoidPairs = fused.relationship_edges
+      .filter((e) => e.relation_kind === "avoid_pair" || e.tone === "tense")
+      .map((e) => ({ a: e.student_a_name, b: e.student_b_name }));
+    const extraBuddyPairs = fused.relationship_edges
+      .filter(
+        (e) =>
+          e.relation_kind === "buddy_pair" ||
+          e.relation_kind === "mentor_pair" ||
+          e.tone === "supportive",
+      )
+      .map((e) => ({ a: e.student_a_name, b: e.student_b_name }));
+
+    const result = optimizeSeatingFromFusedGraph(seatRow.state_json as Record<string, unknown>, {
+      scoreByName,
+      extraAvoidPairs,
+      extraBuddyPairs,
+    });
+
+    if (!apply || !result.improved) {
+      return json({
+        ok: true,
+        applied: false,
+        improved: result.improved,
+        swaps: result.swaps,
+        before_metrics: result.before_metrics,
+        after_metrics: result.after_metrics,
+        locked_preserved: result.locked_preserved,
+        external_send: false,
+      });
+    }
+
+    const nextRev = Number(seatRow.revision || 1) + 1;
+    const { data: saved, error: saveErr } = await context.adminDb
+      .from("classroom_studios")
+      .update({
+        state_json: result.next_state,
+        revision: nextRev,
+        source: "graph_smart_seating",
+        snapshot_as_of: getProactiveBeijingParts().isoDate,
+        updated_by: context.user.id,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("workspace_id", context.workspaceId)
+      .eq("studio_id", seatRow.studio_id)
+      .select("studio_id,class_name,kind,schema_version,revision,source,snapshot_as_of,state_json,updated_at")
+      .single();
+    if (saveErr) {
+      throw new ApiError(500, "db_error", `保存图谱智能换座方案失败：${saveErr.message}`);
+    }
+    return json({
+      ok: true,
+      applied: true,
+      improved: result.improved,
+      swaps: result.swaps,
+      before_metrics: result.before_metrics,
+      after_metrics: result.after_metrics,
+      locked_preserved: result.locked_preserved,
+      studio: saved,
+      external_send: false,
+    });
   }
 
   if (action === "update_student_profile") {
