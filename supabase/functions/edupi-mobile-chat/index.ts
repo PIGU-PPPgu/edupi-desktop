@@ -65,6 +65,13 @@ import {
   selectCorrectionItemsToResolve,
 } from "./remediation-ledger.ts";
 import {
+  applyNoticeCollectionToggle,
+  evaluateCrossSourceCareRadar,
+  NOTICE_COLLECTION_MEMORY_KIND,
+  parseSchoolNoticeToChecklist,
+  type NoticeCollectionChecklist,
+} from "./notice-and-care-radar.ts";
+import {
   assertHostnameResolvesPublic,
   checkInviteRedeemRateLimit,
   constantTimeEqual,
@@ -3810,6 +3817,59 @@ async function handleGet(request: Request): Promise<Response> {
     return json({ ok: true, ledger, clusters, external_send: false });
   }
 
+  // ---- M100 (#5): List Active School Notice 52-Student Collection Checklists ----
+  if (mode === "notice_collections") {
+    const { data, error } = await context.adminDb
+      .from("memories")
+      .select("memory_id,content,memory,updated_at")
+      .eq("workspace_id", context.workspaceId)
+      .eq("state", "active")
+      .is("deleted_at", null)
+      .order("updated_at", { ascending: false })
+      .limit(80);
+    if (error) throw new ApiError(503, "collections_unavailable", "读取通知收齐清点卡失败");
+    const collections: NoticeCollectionChecklist[] = [];
+    for (const row of Array.isArray(data) ? data : []) {
+      const mem = row.memory && typeof row.memory === "object" ? (row.memory as Record<string, unknown>) : {};
+      if (mem.kind !== NOTICE_COLLECTION_MEMORY_KIND) continue;
+      if (mem.checklist && typeof mem.checklist === "object") {
+        collections.push(mem.checklist as NoticeCollectionChecklist);
+      }
+    }
+    return json({ ok: true, collections, external_send: false });
+  }
+
+  // ---- M100 (#7): Cross-Source (>=2 Categories / 14d) Homeroom Care Radar ----
+  if (mode === "cross_source_care_radar") {
+    const classFilter = text(url.searchParams.get("class_name"), 60) || "ALL";
+    const [fused, trendsOut, eventsRes] = await Promise.all([
+      loadFusedStudentGraphFromDb({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        classFilter,
+      }),
+      loadClassTrendsAndPreClassFromDb({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        classFilter,
+      }),
+      context.adminDb
+        .from("student_events")
+        .select("event_id,kind,class_name,student_ids,student_labels,topic,canonical_topic,summary,observed_on,recorded_at,updated_at")
+        .eq("workspace_id", context.workspaceId)
+        .is("deleted_at", null)
+        .order("observed_on", { ascending: false })
+        .limit(240),
+    ]);
+    const radar = evaluateCrossSourceCareRadar({
+      fusedGraph: fused,
+      trends: trendsOut.trends,
+      events: Array.isArray(eventsRes.data) ? eventsRes.data : [],
+      className: classFilter !== "ALL" ? classFilter : null,
+    });
+    return json({ ok: true, radar, external_send: false });
+  }
+
   if (mode === "teaching_notes") {
     const { data, error } = await context.adminDb
       .from("memories")
@@ -7147,6 +7207,149 @@ async function handlePost(request: Request): Promise<Response> {
       observedOn,
     });
     return json(out);
+  }
+
+  // ---- M100 (#5): Create School Notice Task + 52-Student Collection Checklist (Text or Photo OCR) ----
+  if (action === "notice_collection_create") {
+    let rawText = longText(body.text, 16_000) || "";
+    const imageBase64 = typeof body.image_base64 === "string" ? body.image_base64.trim() : "";
+    const mimeType = text(body.mime_type, 40) || "image/jpeg";
+    if (!rawText.trim() && imageBase64) {
+      rawText = await ocrImagesWithQwenVision(
+        [`data:${mimeType};base64,${imageBase64}`],
+        "请完整准确提取这张学校通知截图里的文字内容（保留标题、截止时间、必交材料与调课说明），不要加多余解释。",
+      );
+      if (!rawText.trim()) {
+        throw new ApiError(422, "notice_ocr_empty", "未能从通知截图中识别出文字，请重新截图或直接粘贴通知正文");
+      }
+    }
+    if (!rawText.trim()) {
+      throw new ApiError(400, "invalid_request", "请粘贴学校通知正文或上传通知截图");
+    }
+    const defaultClassName = text(body.class_name, 60) || "";
+    const createTask = body.create_task !== false;
+    const observedOn = getProactiveBeijingParts().isoDate;
+    const { data: rosterRows } = await context.adminDb
+      .from("student_profiles")
+      .select("student_id,name,class_name")
+      .eq("workspace_id", context.workspaceId)
+      .is("deleted_at", null)
+      .limit(300);
+
+    const checklist = parseSchoolNoticeToChecklist({
+      text: rawText,
+      roster: (Array.isArray(rosterRows) ? rosterRows : []) as Array<{ student_id: string; name: string; class_name?: string | null }>,
+      defaultClassName,
+      observedOn,
+    });
+
+    const nowIso = new Date().toISOString();
+    if (createTask) {
+      const taskId = `task_col_${checklist.collection_id.slice(-10)}`;
+      const { error: tErr } = await context.adminDb
+        .from("tasks")
+        .upsert(
+          {
+            workspace_id: context.workspaceId,
+            task_id: taskId,
+            title: `收齐：${checklist.title}`,
+            stage: "todo",
+            due_date: checklist.due_date,
+            note: `必交材料：${checklist.required_items.join("、")}${checklist.schedule_impact ? ` · 课表影响：${checklist.schedule_impact}` : ""}`.slice(0, 300),
+            updated_at: nowIso,
+            deleted_at: null,
+          },
+          { onConflict: "workspace_id,task_id" },
+        );
+      if (!tErr) checklist.linked_task_id = taskId;
+    }
+
+    const { error: mErr } = await context.adminDb
+      .from("memories")
+      .upsert(
+        {
+          workspace_id: context.workspaceId,
+          memory_id: checklist.collection_id,
+          category: "class_rule",
+          content: `[通知收齐] ${checklist.title} (${checklist.class_name})`,
+          state: "active",
+          memory: {
+            kind: NOTICE_COLLECTION_MEMORY_KIND,
+            checklist,
+          },
+          deleted_at: null,
+          updated_at: nowIso,
+        },
+        { onConflict: "workspace_id,memory_id" },
+      );
+    if (mErr) throw new ApiError(500, "db_error", `保存收齐清点卡失败：${mErr.message}`);
+    return json({ ok: true, checklist, ocr_text: imageBase64 ? rawText.slice(0, 2000) : undefined, external_send: false });
+  }
+
+  if (action === "notice_collection_toggle") {
+    const collectionId = text(body.collection_id, 120);
+    if (!collectionId) throw new ApiError(400, "invalid_request", "缺少 collection_id");
+    const op = text(body.op, 32) || "toggle";
+    const nowIso = new Date().toISOString();
+
+    if (op === "delete") {
+      await context.adminDb
+        .from("memories")
+        .update({ state: "archived", deleted_at: nowIso, updated_at: nowIso })
+        .eq("workspace_id", context.workspaceId)
+        .eq("memory_id", collectionId);
+      return json({ ok: true, op: "delete", collection_id: collectionId, external_send: false });
+    }
+
+    const { data: row } = await context.adminDb
+      .from("memories")
+      .select("memory_id,memory")
+      .eq("workspace_id", context.workspaceId)
+      .eq("memory_id", collectionId)
+      .is("deleted_at", null)
+      .maybeSingle();
+    const mem = row?.memory && typeof row.memory === "object" ? (row.memory as Record<string, unknown>) : null;
+    if (!mem || mem.kind !== NOTICE_COLLECTION_MEMORY_KIND || !mem.checklist) {
+      throw new ApiError(404, "collection_not_found", "未找到对应的收齐清点卡");
+    }
+
+    const studentIds = Array.isArray(body.student_ids) ? body.student_ids.map((s) => String(s)) : undefined;
+    const spokenText = longText(body.spoken_text, 2000) || undefined;
+    const markSubmitted = typeof body.mark_submitted === "boolean" ? body.mark_submitted : undefined;
+
+    const updated = applyNoticeCollectionToggle({
+      checklist: mem.checklist as NoticeCollectionChecklist,
+      studentIds,
+      spokenText,
+      markSubmitted,
+      nowIso,
+    });
+
+    const { error: uErr } = await context.adminDb
+      .from("memories")
+      .update({
+        memory: { kind: NOTICE_COLLECTION_MEMORY_KIND, checklist: updated.checklist },
+        updated_at: nowIso,
+      })
+      .eq("workspace_id", context.workspaceId)
+      .eq("memory_id", collectionId);
+    if (uErr) throw new ApiError(500, "db_error", `更新收齐进度失败：${uErr.message}`);
+
+    // If all submitted and linked task exists, mark linked task done automatically
+    if (updated.checklist.pending_count === 0 && updated.checklist.linked_task_id) {
+      await context.adminDb
+        .from("tasks")
+        .update({ stage: "done", updated_at: nowIso })
+        .eq("workspace_id", context.workspaceId)
+        .eq("task_id", updated.checklist.linked_task_id);
+    }
+
+    return json({
+      ok: true,
+      checklist: updated.checklist,
+      changed_names: updated.changed_names,
+      external_send: false,
+    });
   }
 
   if (action === "update_student_profile") {

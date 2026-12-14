@@ -36,6 +36,8 @@ const INTERNAL_MEMORY_KINDS = new Set([
   "core_v2_anticipatory_prefs",
   "agent_execution_prefs",
   "proactive_agent_state",
+  "notice_collection_checklist",
+  "temp_schedule_overrides",
 ]);
 
 const INTERNAL_MEMORY_IDS = new Set([
@@ -43,6 +45,7 @@ const INTERNAL_MEMORY_IDS = new Set([
   "proactive-agent-state-v1",
   "l4-policy-v1",
   "core-v2-anticipatory-prefs-v1",
+  "temp-schedule-overrides-v1",
 ]);
 
 export const DEFAULT_AGENT_EXECUTION_PREFS: AgentExecutionPrefs = {

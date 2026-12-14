@@ -1611,3 +1611,139 @@ export function resolveCorrectionLedgerApi(
     },
   });
 }
+
+// ---- M100 (#5 & #7): Notice Collection Checklists & Cross-Source Care Radar ----
+
+export interface NoticeCollectionStudentItem {
+  student_id: string;
+  name: string;
+  submitted: boolean;
+  submitted_at: string | null;
+}
+
+export interface NoticeCollectionChecklist {
+  collection_id: string;
+  title: string;
+  class_name: string;
+  due_date: string | null;
+  target_scope: string;
+  required_items: string[];
+  schedule_impact: string | null;
+  source_excerpt: string;
+  created_on: string;
+  updated_at: string;
+  linked_task_id: string | null;
+  students: NoticeCollectionStudentItem[];
+  submitted_count: number;
+  pending_count: number;
+  unsubmitted_reminder_draft: string;
+}
+
+export interface CareRadarEvidencePoint {
+  date: string;
+  category: string;
+  category_label: string;
+  summary: string;
+}
+
+export interface CareRadarStudentCard {
+  student_id: string;
+  name: string;
+  class_name: string;
+  care_level: 'priority' | 'watch';
+  signal_categories: string[];
+  signal_labels: string[];
+  signal_count: number;
+  summary_line: string;
+  timeline: CareRadarEvidencePoint[];
+  talk_outline: string[];
+  parent_icebreaker_draft: string;
+}
+
+export interface CrossSourceCareRadarResponse {
+  ok: true;
+  radar: {
+    class_name: string;
+    generated_at: string;
+    window_days: number;
+    scanned_students: number;
+    flagged_count: number;
+    priority_count: number;
+    cards: CareRadarStudentCard[];
+    summary_line: string;
+  };
+  external_send: false;
+}
+
+export function fetchNoticeCollections(
+  workspaceId: string,
+): Promise<{ ok: true; collections: NoticeCollectionChecklist[]; external_send: false }> {
+  return requestMobileEdge({
+    method: 'GET',
+    workspaceId,
+    query: 'mode=notice_collections',
+  });
+}
+
+export function createNoticeCollectionApi(
+  workspaceId: string,
+  payload: {
+    text?: string;
+    imageBase64?: string;
+    mimeType?: string;
+    className?: string;
+    createTask?: boolean;
+  },
+): Promise<{ ok: true; checklist: NoticeCollectionChecklist; ocr_text?: string; external_send: false }> {
+  return requestMobileEdge({
+    method: 'POST',
+    workspaceId,
+    timeoutMs: 45_000,
+    body: {
+      action: 'notice_collection_create',
+      ...(payload.text ? { text: payload.text } : {}),
+      ...(payload.imageBase64 ? { image_base64: payload.imageBase64 } : {}),
+      ...(payload.mimeType ? { mime_type: payload.mimeType } : {}),
+      ...(payload.className ? { class_name: payload.className } : {}),
+      create_task: payload.createTask !== false,
+    },
+  });
+}
+
+export function mutateNoticeCollectionApi(
+  workspaceId: string,
+  payload: {
+    collectionId: string;
+    op?: 'toggle' | 'batch_spoken' | 'delete';
+    studentIds?: string[];
+    spokenText?: string;
+    markSubmitted?: boolean;
+  },
+): Promise<{ ok: true; checklist?: NoticeCollectionChecklist; changed_names?: string[]; external_send: false }> {
+  return requestMobileEdge({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'notice_collection_toggle',
+      collection_id: payload.collectionId,
+      op: payload.op || 'toggle',
+      ...(payload.studentIds ? { student_ids: payload.studentIds } : {}),
+      ...(payload.spokenText ? { spoken_text: payload.spokenText } : {}),
+      ...(typeof payload.markSubmitted === 'boolean' ? { mark_submitted: payload.markSubmitted } : {}),
+    },
+  });
+}
+
+export function fetchCrossSourceCareRadar(
+  workspaceId: string,
+  className?: string,
+): Promise<CrossSourceCareRadarResponse> {
+  const query = className && className !== 'ALL'
+    ? `mode=cross_source_care_radar&class_name=${encodeURIComponent(className)}`
+    : 'mode=cross_source_care_radar';
+  return requestMobileEdge<CrossSourceCareRadarResponse>({
+    method: 'GET',
+    workspaceId,
+    query,
+  });
+}

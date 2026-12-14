@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 86;
+  return 87;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 87,
+    version: '1.0.0',
+    date: '2026-12-14',
+    title: '首页新增「学校通知拆待办与 52 人收齐清点卡」及「班主任跨源关心雷达」',
+    summary:
+      '首页快捷栏新增「通知清点」与「关心雷达」：粘贴学校通知或选一张截图，自动拆出截止日、必交材料并创建联动待办与全班收齐清点单（支持点名字或一句名单批量消名、一键复制未交提醒草稿，收齐后待办自动勾选完成）；「关心雷达」严格坚持单一事件不打扰，只在同一学生近 14 天同时命中 2 类以上跨源异动（请假/缺交/成绩暗滑/同伴情绪/家校联系）时给出温和非标签化时间线、约谈提纲与破冰草稿。',
+    highlights: [
+      {
+        icon: 'checklist',
+        title: '通知长文/截图一键生成待办 + 52 人收齐清点单',
+        desc: '自动识别截止日、必交回执与课表影响，点选或输入「甲乙丙已交」即可批量消名，一键复制未交提醒草稿（绝不自动外发）。',
+      },
+      {
+        icon: 'heart.text.square',
+        title: '跨源多维早预警（近 14 天 ≥2 类异动才提醒）',
+        desc: '交叉扫描考勤请假、缺交作业、成绩暗滑、同伴情绪波动与家校联系，去标签化输出证据时间线与三步温和约谈提纲。',
+      },
+      {
+        icon: 'shield.lefthalf.filled',
+        title: '内部状态零污染小派记忆台',
+        desc: '清点卡与系统配置自动从老师可见的「小派记忆列表」隔离，保持记忆自检台清爽干净。',
+      },
+    ],
+  },
   {
     build_number: 86,
     version: '1.0.0',
