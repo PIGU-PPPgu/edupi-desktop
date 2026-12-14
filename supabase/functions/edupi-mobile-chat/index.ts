@@ -13,13 +13,17 @@ import {
   appendMentorEvidenceToComments,
   applyAiGeneratedCommentDraft,
   assignSeatStudent,
+  auditAllClassComments,
+  buildCommentsAcademicCsv,
   buildDefaultStudioFromRoster,
   checkZeroNameLeak,
   computeSnapshotStaleness,
   confirmSeatingState,
+  injectFusedGraphEvidenceIntoComments,
   isStudioKind,
   makeStudioId,
   mutatePointsState,
+  optimizeSeatingFromFusedGraph,
   reconfigureSeatingLayout,
   recordMentorCheckin,
   redeemPointsReward,
@@ -36,6 +40,15 @@ import {
   type ClassroomStudioKind,
   type ClassroomStudioRow,
 } from "./classroom-studios.ts";
+import {
+  AGENT_EXECUTION_PREFS_MEMORY_ID,
+  extractAgentExecutionPrefsFromRows,
+  formatAgentExecutionPrefsPromptBlock,
+  isInternalSystemMemoryRow,
+  isUserVisibleMemoryRow,
+  normalizeAgentExecutionPrefs,
+  toGovernedMemoryItem,
+} from "./agent-memory-governance.ts";
 import {
   assertHostnameResolvesPublic,
   checkInviteRedeemRateLimit,
@@ -237,7 +250,6 @@ import {
   buildStudentRemediationPrescription,
 } from "./student-remediation.ts";
 import { loadClassTrendsAndPreClassFromDb } from "./class-trends-and-brief.ts";
-import { optimizeSeatingFromFusedGraph } from "./classroom-studios.ts";
 import {
   commitMultiStudentVoiceActions,
   parseMultiStudentVoiceTranscript,
@@ -686,6 +698,7 @@ async function buildWorkspaceSystemPrompt(
     inputsRes,
     studentsRes,
     memoriesRes,
+    execPrefsRowRes,
     eventsRes,
     l4Policy,
     deliverableSpecs,
@@ -716,12 +729,19 @@ async function buildWorkspaceSystemPrompt(
       .limit(120),
     adminDb
       .from("memories")
-      .select("memory_id,category,content,memory")
+      .select("memory_id,category,content,memory,state,updated_at")
       .eq("workspace_id", workspaceId)
       .eq("state", "active")
       .is("deleted_at", null)
       .order("updated_at", { ascending: false })
-      .limit(20),
+      .limit(36),
+    adminDb
+      .from("memories")
+      .select("memory_id,category,content,memory,updated_at")
+      .eq("workspace_id", workspaceId)
+      .eq("memory_id", AGENT_EXECUTION_PREFS_MEMORY_ID)
+      .is("deleted_at", null)
+      .maybeSingle(),
     adminDb
       .from("student_events")
       .select("kind,summary,topic,observed_on,student_labels")
@@ -749,15 +769,13 @@ async function buildWorkspaceSystemPrompt(
   const inputs = Array.isArray(inputsRes.data) ? inputsRes.data : [];
   const students = Array.isArray(studentsRes.data) ? studentsRes.data : [];
   const rawMemories = Array.isArray(memoriesRes.data) ? memoriesRes.data : [];
-  const memories = rawMemories.filter((m: { memory?: Record<string, unknown> }) => {
-    const kind = m.memory?.kind;
-    return (
-      kind !== "l4_policy" &&
-      kind !== "subconscious_signal" &&
-      kind !== "deliverable_preference" &&
-      kind !== "core_v2_anticipatory_prefs"
-    );
-  });
+  const execPrefs = extractAgentExecutionPrefsFromRows(
+    execPrefsRowRes?.data
+      ? [execPrefsRowRes.data as Record<string, unknown>]
+      : (rawMemories as Record<string, unknown>[]),
+  );
+  const execPrefsPromptBlock = formatAgentExecutionPrefsPromptBlock(execPrefs);
+  const memories = rawMemories.filter((m) => isUserVisibleMemoryRow(m as Record<string, unknown>));
   const events = Array.isArray(eventsRes.data) ? eventsRes.data : [];
 
   const timetableLines: string[] = [];
@@ -854,6 +872,10 @@ async function buildWorkspaceSystemPrompt(
       "## 老师已定好的交付版式与习惯（直接照做，不用重复再问）",
       specPromptBlock,
     );
+  }
+
+  if (execPrefsPromptBlock) {
+    lines.push("", execPrefsPromptBlock);
   }
 
   const activeClassroomStandards = enabledSkills.filter((s) => s.skill_kind === "classroom_standard");
@@ -3693,6 +3715,48 @@ async function handleGet(request: Request): Promise<Response> {
       muted_entities: state.muted_entities,
       recent_decisions: state.recent_decisions.slice(0, 15),
       active_cooldowns: activeCooldowns,
+      external_send: false,
+    });
+  }
+
+  if (mode === "agent_memory_governance") {
+    const [memListRes, prefsRes] = await Promise.all([
+      context.adminDb
+        .from("memories")
+        .select("memory_id,category,content,state,memory,created_at,updated_at")
+        .eq("workspace_id", context.workspaceId)
+        .eq("state", "active")
+        .is("deleted_at", null)
+        .order("updated_at", { ascending: false })
+        .limit(120),
+      context.adminDb
+        .from("memories")
+        .select("memory_id,category,content,state,memory,created_at,updated_at")
+        .eq("workspace_id", context.workspaceId)
+        .eq("memory_id", AGENT_EXECUTION_PREFS_MEMORY_ID)
+        .is("deleted_at", null)
+        .maybeSingle(),
+    ]);
+    if (memListRes.error) {
+      throw new ApiError(503, "memories_unavailable", "读取小派记忆列表失败");
+    }
+    const rawRows = (Array.isArray(memListRes.data) ? memListRes.data : []) as Record<string, unknown>[];
+    const executionPrefs = extractAgentExecutionPrefsFromRows(
+      prefsRes.data ? [prefsRes.data as Record<string, unknown>] : rawRows,
+    );
+    const visibleMemories = rawRows
+      .filter((r) => isUserVisibleMemoryRow(r))
+      .map((r) => toGovernedMemoryItem(r))
+      .sort((a, b) => {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        return b.updated_at.localeCompare(a.updated_at);
+      })
+      .slice(0, 80);
+    return json({
+      ok: true,
+      memories: visibleMemories,
+      total_memories: visibleMemories.length,
+      execution_prefs: executionPrefs,
       external_send: false,
     });
   }
@@ -6631,6 +6695,242 @@ async function handlePost(request: Request): Promise<Response> {
       after_metrics: result.after_metrics,
       locked_preserved: result.locked_preserved,
       studio: saved,
+      external_send: false,
+    });
+  }
+
+  if (action === "agent_memory_mutate") {
+    const op = text(body.op, 32);
+    const nowIso = new Date().toISOString();
+    if (op === "update_prefs") {
+      const nextPrefs = normalizeAgentExecutionPrefs(
+        body.prefs && typeof body.prefs === "object" ? body.prefs : body,
+      );
+      nextPrefs.updated_at = nowIso;
+      const summary = `默认格式:${nextPrefs.default_doc_format === "word_docx" ? "Word" : "PDF"} · 默认带答案:${nextPrefs.include_answer_key_by_default ? "是" : "否"} · 自动验算:${nextPrefs.auto_verify_math ? "是" : "否"} · 直出免反问:${nextPrefs.direct_execute_without_asking ? "是" : "否"}`;
+      const { error: upErr } = await context.adminDb
+        .from("memories")
+        .upsert(
+          {
+            workspace_id: context.workspaceId,
+            memory_id: AGENT_EXECUTION_PREFS_MEMORY_ID,
+            category: "preference",
+            content: summary,
+            state: "active",
+            memory: {
+              kind: "agent_execution_prefs",
+              ...nextPrefs,
+            },
+            deleted_at: null,
+            updated_at: nowIso,
+          },
+          { onConflict: "workspace_id,memory_id" },
+        );
+      if (upErr) {
+        throw new ApiError(500, "db_error", `保存直出执行偏好失败：${upErr.message}`);
+      }
+      return json({ ok: true, op: "update_prefs", execution_prefs: nextPrefs, external_send: false });
+    }
+
+    if (op === "add") {
+      const content = text(body.content, 300);
+      if (!content || content.length < 2) {
+        throw new ApiError(400, "invalid_request", "请输入至少 2 个字的记忆内容");
+      }
+      const rawCat = text(body.category, 32) || "teaching";
+      const category = ["teaching", "preference", "class_rule"].includes(rawCat) ? rawCat : "teaching";
+      const pinned = body.pinned !== false;
+      const memoryId = `mem_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`;
+      const { data: inserted, error: insErr } = await context.adminDb
+        .from("memories")
+        .insert({
+          workspace_id: context.workspaceId,
+          memory_id: memoryId,
+          category,
+          content,
+          state: "active",
+          memory: { kind: "teacher_pinned", pinned },
+          created_at: nowIso,
+          updated_at: nowIso,
+        })
+        .select("memory_id,category,content,state,memory,created_at,updated_at")
+        .single();
+      if (insErr) {
+        throw new ApiError(500, "db_error", `新增记忆失败：${insErr.message}`);
+      }
+      return json({
+        ok: true,
+        op: "add",
+        item: toGovernedMemoryItem((inserted || {}) as Record<string, unknown>),
+        external_send: false,
+      });
+    }
+
+    if (op === "update") {
+      const memoryId = text(body.memory_id, 120);
+      if (!memoryId) throw new ApiError(400, "invalid_request", "缺少 memory_id");
+      const { data: existing } = await context.adminDb
+        .from("memories")
+        .select("memory_id,category,content,state,memory,created_at,updated_at")
+        .eq("workspace_id", context.workspaceId)
+        .eq("memory_id", memoryId)
+        .is("deleted_at", null)
+        .maybeSingle();
+      if (!existing) throw new ApiError(404, "memory_not_found", "未找到该条记忆");
+      if (isInternalSystemMemoryRow(existing as Record<string, unknown>)) {
+        throw new ApiError(403, "system_memory_protected", "系统内部配置项请通过对应开关修改");
+      }
+      const nextContent = typeof body.content === "string" ? text(body.content, 300) : String(existing.content || "");
+      if (!nextContent || nextContent.length < 2) {
+        throw new ApiError(400, "invalid_request", "记忆内容不能少于 2 个字");
+      }
+      const rawCat = typeof body.category === "string" ? text(body.category, 32) : String(existing.category || "teaching");
+      const nextCategory = rawCat && ["teaching", "preference", "class_rule"].includes(rawCat) ? rawCat : String(existing.category || "teaching");
+      const existingMem = existing.memory && typeof existing.memory === "object" && !Array.isArray(existing.memory)
+        ? (existing.memory as Record<string, unknown>)
+        : {};
+      const nextMem = {
+        ...existingMem,
+        ...(typeof body.pinned === "boolean" ? { pinned: body.pinned } : {}),
+      };
+      const { data: updated, error: updErr } = await context.adminDb
+        .from("memories")
+        .update({
+          content: nextContent,
+          category: nextCategory,
+          memory: nextMem,
+          updated_at: nowIso,
+        })
+        .eq("workspace_id", context.workspaceId)
+        .eq("memory_id", memoryId)
+        .select("memory_id,category,content,state,memory,created_at,updated_at")
+        .single();
+      if (updErr) {
+        throw new ApiError(500, "db_error", `修改记忆失败：${updErr.message}`);
+      }
+      return json({
+        ok: true,
+        op: "update",
+        item: toGovernedMemoryItem((updated || {}) as Record<string, unknown>),
+        external_send: false,
+      });
+    }
+
+    if (op === "delete") {
+      const memoryId = text(body.memory_id, 120);
+      if (!memoryId) throw new ApiError(400, "invalid_request", "缺少 memory_id");
+      const { data: existing } = await context.adminDb
+        .from("memories")
+        .select("memory_id,memory")
+        .eq("workspace_id", context.workspaceId)
+        .eq("memory_id", memoryId)
+        .is("deleted_at", null)
+        .maybeSingle();
+      if (!existing) {
+        return json({ ok: true, op: "delete", memory_id: memoryId, deleted: false, external_send: false });
+      }
+      if (isInternalSystemMemoryRow(existing as Record<string, unknown>)) {
+        throw new ApiError(403, "system_memory_protected", "系统内部配置项不支持删除");
+      }
+      const { error: delErr } = await context.adminDb
+        .from("memories")
+        .update({ state: "archived", deleted_at: nowIso, updated_at: nowIso })
+        .eq("workspace_id", context.workspaceId)
+        .eq("memory_id", memoryId);
+      if (delErr) {
+        throw new ApiError(500, "db_error", `删除记忆失败：${delErr.message}`);
+      }
+      return json({ ok: true, op: "delete", memory_id: memoryId, deleted: true, external_send: false });
+    }
+
+    throw new ApiError(400, "invalid_request", "不支持的记忆操作类型");
+  }
+
+  if (action === "classroom_comments_sync_graph") {
+    const className = text(body.class_name, 60);
+    if (!className) throw new ApiError(400, "invalid_request", "缺少 class_name");
+    const [fused, existingRes] = await Promise.all([
+      loadFusedStudentGraphFromDb({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        classFilter: className,
+      }),
+      context.adminDb
+        .from("classroom_studios")
+        .select("studio_id,class_name,kind,schema_version,revision,source,snapshot_as_of,state_json,updated_at")
+        .eq("workspace_id", context.workspaceId)
+        .eq("class_name", className)
+        .eq("kind", "comments")
+        .maybeSingle(),
+    ]);
+    const todayIso = getProactiveBeijingParts().isoDate;
+    const nowIso = new Date().toISOString();
+    const existingRow = existingRes.data;
+    const baseState =
+      existingRow?.state_json && typeof existingRow.state_json === "object"
+        ? (existingRow.state_json as Record<string, unknown>)
+        : buildDefaultStudioFromRoster(
+            className,
+            "comments",
+            fused.student_summaries.map((s) => s.name),
+          );
+    const enriched = injectFusedGraphEvidenceIntoComments(baseState, fused);
+    const studioId = existingRow?.studio_id || makeStudioId(className, "comments");
+    const nextRev = existingRow ? Number(existingRow.revision || 1) + 1 : 1;
+    const { data: saved, error: saveErr } = await context.adminDb
+      .from("classroom_studios")
+      .upsert(
+        {
+          workspace_id: context.workspaceId,
+          studio_id: studioId,
+          class_name: className,
+          kind: "comments",
+          schema_version: 1,
+          revision: nextRev,
+          source: "graph_enriched_comments",
+          snapshot_as_of: todayIso,
+          state_json: enriched.state,
+          updated_by: context.user.id,
+          updated_at: nowIso,
+        },
+        { onConflict: "workspace_id,studio_id" },
+      )
+      .select("studio_id,class_name,kind,schema_version,revision,source,snapshot_as_of,state_json,updated_at")
+      .single();
+    if (saveErr) {
+      throw new ApiError(500, "db_error", `灌入融合图谱素材失败：${saveErr.message}`);
+    }
+    return json({
+      ok: true,
+      studio: saved,
+      enriched_students: enriched.enriched_students,
+      added_bullets: enriched.added_bullets,
+      external_send: false,
+    });
+  }
+
+  if (action === "classroom_comments_audit_all") {
+    const className = text(body.class_name, 60);
+    if (!className) throw new ApiError(400, "invalid_request", "缺少 class_name");
+    const approvedOnly = body.approved_only === true;
+    const { data: row } = await context.adminDb
+      .from("classroom_studios")
+      .select("studio_id,class_name,state_json")
+      .eq("workspace_id", context.workspaceId)
+      .eq("class_name", className)
+      .eq("kind", "comments")
+      .maybeSingle();
+    if (!row || !row.state_json || typeof row.state_json !== "object") {
+      throw new ApiError(404, "comments_not_found", "请先初始化当前班级的评语工作台");
+    }
+    const stateObj = row.state_json as Record<string, unknown>;
+    const audit = auditAllClassComments(stateObj);
+    const csvText = buildCommentsAcademicCsv(stateObj, { approvedOnly });
+    return json({
+      ok: true,
+      audit,
+      csv_text: csvText,
+      approved_only: approvedOnly,
       external_send: false,
     });
   }

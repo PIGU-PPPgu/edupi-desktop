@@ -2473,3 +2473,21 @@
   - **本地单测与静态检查**：Node `39/39` 通过（新增 `m95-voice-dispatch-and-seating.test.mjs`，覆盖多生口语拆解 4 类卡片、换座消解冲突且不移动锁定/前排学生校验）；46 个模块 `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
   - **WorkClaw 与 TestFlight 交付**：45/45 Edge `.ts` SHA-256 零漂移上线；iOS `EduPi 1.0.0 (82)` 通过三目标 plist、严格代码签名与 Hermes `main.jsbundle` 符号校验并上传成功，已登记 `edupi.app_releases` 并清理 `mobile/ios/` 及临时归档目录。
   - Windows 构建按 2026-11-17 规定继续暂停，未触发。
+
+---
+
+### M96：全班评语融合图谱防雷批产/查重质检/教务 CSV + 小派记忆与直出执行自检台（EduPi 1.0.0 Build 83，2026-12-14）
+
+- **状态**：**服务端全部变更已部署上线 WorkClaw（零数据库迁移，`--check-edge-drift` 确认 46/46 `.ts` 文件 SHA-256 一致、`RLS=80/80`、`client_errors_24h=0`）；本地 M89–M96 全套 8 组单元测试、46 个云端 `.ts` 模块编译校验、移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 全绿；iOS TestFlight `EduPi 1.0.0 (83)` 已通过三目标版本校验、严格代码签名与包内双编码符号验证，于 `2026-12-14 13:59:44 +0800` 上传成功、登记 `edupi.app_releases` 并清理本地构建产物**。
+- **改动清单（零 DB 迁移）**：
+  - **M96-A 云端评语融合图谱灌入、全班防雷质检、防注入 CSV 与记忆偏好治理（`agent-memory-governance.ts`、`classroom-studios.ts`、`index.ts`）**：
+    - 在 `classroom-studios.ts` 新增 `injectFusedGraphEvidenceIntoComments`（按结构化 `evidence` 对象写入融合图谱优势、薄弱点、特征与匿名化同伴互助素材，防止 AI 误写他人姓名引起串档）、`auditAllClassComments`（全班一次性扫描错名串档、伤害性标签词、套话及 2-gram 两两雷同对并计算通过率）与 `buildCommentsAcademicCsv`（标准 5 列教务 CSV，含 RFC-4180 转义与 `=,+,-,@,\t` 公式注入防护）。
+    - 新建 `agent-memory-governance.ts`：复用既有 `edupi.memories` 存储确定性记录 `agent-execution-prefs-v1`，统一过滤全部系统内部状态项，并通过 `formatAgentExecutionPrefsPromptBlock` 将老师设定的默认文档格式（印刷 PDF / 可编辑 Word）、默认附答案解析、数学自动验算、直出免反复反问与自定义规矩注入每轮对话系统提示词。
+    - 挂载 `GET mode=agent_memory_governance` 与 `POST action=agent_memory_mutate`、`classroom_comments_sync_graph`、`classroom_comments_audit_all`。
+  - **M96-B 手机端评语防雷质检与小派记忆自检台（`ClassroomStudioViews.tsx`、`AgentMemoryPrefSheet.tsx`、`settings.tsx`、`l4AndSpace.ts`、`queries.ts`、`app.json`、`releaseNotes.ts`）**：
+    - 升级 `CommentsStudioView` 新增「灌入融合图谱素材」「全班防雷质检」「复制教务 CSV」三项快捷能力与内联质检报告卡片，点击硬错或雷同条目可直接跳入对应学生评语编辑框修正。
+    - 新建 `AgentMemoryPrefSheet.tsx` 并挂载到「设置 → 小派助手与自动帮忙 → 小派记忆与直出执行自检台」，支持可视化切换默认交付格式与三项直出开关，并随时新增、搜索、纠偏或删除小派长期记忆；升版至 `1.0.0 (83)`。
+- **验证证据（2026-12-14，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：M89–M96 全套 8 组 Node 测试通过（新增 `m96-comments-audit-and-memory-gov.test.mjs` 6/6，覆盖结构化证据融合与去名防串档、错名/红线/套话/两两雷同审计、CSV 防公式注入、系统记忆隔离与提示词注入）；46 个 Edge `.ts` `transpileModule` `0` 错误；移动端 `npx tsc --noEmit` `0` 错误，`eslint --max-warnings 0` `0` 警告。
+  - **WorkClaw 与 TestFlight 交付**：46/46 Edge `.ts` SHA-256 零漂移上线；iOS `EduPi 1.0.0 (83)` 通过三目标 plist（`EduPi.app` / `EduPiShare.appex` / `EduPiWidget.appex`）、严格代码签名与 Hermes `main.jsbundle` ASCII + UTF-16LE 符号校验并上传成功，已登记 `edupi.app_releases` 并清理 `mobile/ios/` 及临时归档目录。
+  - Windows 构建按 2026-11-17 规定继续暂停，未触发。
