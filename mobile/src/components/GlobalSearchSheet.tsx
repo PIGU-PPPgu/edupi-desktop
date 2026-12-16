@@ -1,10 +1,12 @@
 // Global Spotlight-style Instant Search across Students, Tasks, Materials, Memories, Chats & 47 Core Skills (M43)
 // Zero network wait on keystroke — searches local React Query caches instantaneously!
 import { type Href, useRouter } from 'expo-router';
+import * as SecureStore from 'expo-secure-store';
 import { type SFSymbol } from 'expo-symbols';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -29,7 +31,15 @@ import {
   Sheet,
   SymbolIcon,
   triggerLightHaptic,
+  triggerSelectionHaptic,
 } from '@/ui';
+import {
+  appendRecentSearch,
+  splitHighlightSegments,
+  type GlobalSearchScope,
+} from '@/utils/searchHistoryHelpers';
+
+const SEARCH_HISTORY_KEY = 'edupi_global_search_history_v1';
 
 export interface GlobalSearchSheetProps {
   visible: boolean;
@@ -47,7 +57,38 @@ export function GlobalSearchSheet({
   const router = useRouter();
 
   const [query, setQuery] = useState('');
+  const [scope, setScope] = useState<GlobalSearchScope>('all');
+  const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [coreSkills, setCoreSkills] = useState<CoreSkillItem[]>([]);
+
+  useEffect(() => {
+    if (!visible) return;
+    let active = true;
+    void SecureStore.getItemAsync(SEARCH_HISTORY_KEY)
+      .then((raw) => {
+        if (!active || !raw) return;
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) {
+          setRecentSearches(
+            parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0),
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [visible]);
+
+  const recordSearchTerm = (term: string) => {
+    const clean = term.trim();
+    if (!clean) return;
+    setRecentSearches((prev) => {
+      const next = appendRecentSearch(prev, clean, 6);
+      void SecureStore.setItemAsync(SEARCH_HISTORY_KEY, JSON.stringify(next)).catch(() => {});
+      return next;
+    });
+  };
 
   const { students, tasks, timetable, calendar } = useDashboardData();
   const materialsQuery = useMaterialsQuery(visible);
@@ -178,7 +219,25 @@ export function GlobalSearchSheet({
     results.skills.length +
     results.schedule.length;
 
+  const scopePills: { key: GlobalSearchScope; label: string; count: number }[] = [
+    { key: 'all', label: '全部', count: totalCount },
+    { key: 'students', label: '学生', count: results.students.length },
+    { key: 'tasks', label: '任务', count: results.tasks.length },
+    { key: 'skills', label: '技能', count: results.skills.length },
+    { key: 'sessions', label: '对话', count: results.sessions.length },
+    { key: 'schedule', label: '课表', count: results.schedule.length },
+    { key: 'materials', label: '材料', count: results.materials.length },
+  ];
+
+  const showScope = (key: GlobalSearchScope) => scope === 'all' || scope === key;
+
+  const scopedCount =
+    scope === 'all'
+      ? totalCount
+      : scopePills.find((p) => p.key === scope)?.count ?? 0;
+
   const navigate = (href: Href) => {
+    if (q) recordSearchTerm(query);
     triggerLightHaptic();
     onClose();
     router.push(href);
@@ -200,6 +259,7 @@ export function GlobalSearchSheet({
           <TextInput
             value={query}
             onChangeText={setQuery}
+            onSubmitEditing={() => recordSearchTerm(query)}
             autoFocus
             returnKeyType="search"
             placeholder="搜学生、待办、课表、材料、历史对话、47 项技能…"
@@ -213,26 +273,122 @@ export function GlobalSearchSheet({
           ) : null}
         </View>
 
-        {!q ? (
-          <View style={styles.hintWrap}>
-            {(['评语', '期中', '家长', '备课'] as const).map((kw) => (
+        {/* M118: Category Scope Filter Pills */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ gap: 6 }}>
+          {scopePills.map((item) => {
+            const active = scope === item.key;
+            return (
               <Pressable
-                key={kw}
+                key={item.key}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
                 onPress={() => {
-                  triggerLightHaptic();
-                  setQuery(kw);
+                  triggerSelectionHaptic();
+                  setScope(item.key);
                 }}
                 style={[
-                  styles.hintChip,
-                  { backgroundColor: colors.surfaceSoft, borderColor: colors.border, borderRadius: radii.pill },
+                  styles.scopePill,
+                  {
+                    borderRadius: radii.pill,
+                    backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
+                    borderColor: active ? colors.accentBorder : colors.separator,
+                  },
                 ]}>
-                <Text style={[typography.caption1, { color: colors.textMuted }]}>{kw}</Text>
+                <Text
+                  style={[
+                    typography.caption2,
+                    {
+                      color: active ? colors.accent : colors.textMuted,
+                      fontWeight: active ? '700' : '500',
+                      fontVariant: ['tabular-nums'],
+                    },
+                  ]}>
+                  {q && item.count > 0 ? `${item.label} ${item.count}` : item.label}
+                </Text>
               </Pressable>
-            ))}
-          </View>
-        ) : null}
+            );
+          })}
+        </ScrollView>
 
-        {totalCount === 0 ? (
+        {!q ? (
+          <View style={{ gap: 8 }}>
+            {recentSearches.length > 0 ? (
+              <View style={{ gap: 6 }}>
+                <View style={styles.recentHeader}>
+                  <Text style={[typography.caption2, { color: colors.textDim, fontWeight: '600' }]}>
+                    最近搜索
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      setRecentSearches([]);
+                      void SecureStore.deleteItemAsync(SEARCH_HISTORY_KEY).catch(() => {});
+                    }}>
+                    <Text style={[typography.caption2, { color: colors.textMuted }]}>清空</Text>
+                  </Pressable>
+                </View>
+                <View style={styles.hintWrap}>
+                  {recentSearches.map((term) => (
+                    <Pressable
+                      key={`rec-${term}`}
+                      onPress={() => {
+                        triggerLightHaptic();
+                        setQuery(term);
+                      }}
+                      style={[
+                        styles.hintChip,
+                        {
+                          backgroundColor: colors.surface,
+                          borderColor: colors.border,
+                          borderRadius: radii.pill,
+                        },
+                      ]}>
+                      <Text style={[typography.caption1, { color: colors.text }]}>{term}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            ) : null}
+
+            <View style={styles.hintWrap}>
+              {(['评语', '期中', '家长', '备课'] as const).map((kw) => (
+                <Pressable
+                  key={kw}
+                  onPress={() => {
+                    triggerLightHaptic();
+                    setQuery(kw);
+                    recordSearchTerm(kw);
+                  }}
+                  style={[
+                    styles.hintChip,
+                    { backgroundColor: colors.surfaceSoft, borderColor: colors.border, borderRadius: radii.pill },
+                  ]}>
+                  <Text style={[typography.caption1, { color: colors.textMuted }]}>{kw}</Text>
+                </Pressable>
+              ))}
+            </View>
+          </View>
+        ) : (
+          <View style={styles.matchSummaryRow}>
+            <Text style={[typography.caption2, { color: colors.textMuted }]}>
+              {`关键词 `}
+              {splitHighlightSegments(query.trim(), query.trim()).map((seg, i) => (
+                <Text
+                  key={`hl-${i}`}
+                  style={{ color: seg.match ? colors.accent : colors.text, fontWeight: '700' }}>
+                  {seg.text}
+                </Text>
+              ))}
+              {` · 命中 ${scopedCount} 项`}
+            </Text>
+          </View>
+        )}
+
+        {scopedCount === 0 ? (
           <EmptyState
             icon="magnifyingglass"
             title={`没找到「${query.trim()}」`}
@@ -247,7 +403,7 @@ export function GlobalSearchSheet({
           />
         ) : (
           <View style={{ gap: spacing.md }}>
-            {results.students.length > 0 ? (
+            {showScope('students') && results.students.length > 0 ? (
               <View style={{ gap: spacing.xs }}>
                 <SectionHeader title={q ? `学生档案 (${results.students.length})` : '常用学生'} />
                 <GroupedList variant="flat">
@@ -265,7 +421,7 @@ export function GlobalSearchSheet({
               </View>
             ) : null}
 
-            {results.tasks.length > 0 ? (
+            {showScope('tasks') && results.tasks.length > 0 ? (
               <View style={{ gap: spacing.xs }}>
                 <SectionHeader title={q ? `教学任务 (${results.tasks.length})` : '待处理任务'} />
                 <GroupedList variant="flat">
@@ -292,7 +448,7 @@ export function GlobalSearchSheet({
               </View>
             ) : null}
 
-            {results.skills.length > 0 ? (
+            {showScope('skills') && results.skills.length > 0 ? (
               <View style={{ gap: spacing.xs }}>
                 <SectionHeader title={q ? `Core 教学技能 (${results.skills.length})` : '热门 Core 技能'} />
                 <GroupedList variant="flat">
@@ -320,7 +476,7 @@ export function GlobalSearchSheet({
               </View>
             ) : null}
 
-            {results.sessions.length > 0 ? (
+            {showScope('sessions') && results.sessions.length > 0 ? (
               <View style={{ gap: spacing.xs }}>
                 <SectionHeader title={q ? `历史对话 (${results.sessions.length})` : '最近对话'} />
                 <GroupedList variant="flat">
@@ -344,7 +500,7 @@ export function GlobalSearchSheet({
               </View>
             ) : null}
 
-            {results.schedule.length > 0 ? (
+            {showScope('schedule') && results.schedule.length > 0 ? (
               <View style={{ gap: spacing.xs }}>
                 <SectionHeader title={`课表与校历 (${results.schedule.length})`} />
                 <GroupedList variant="flat">
@@ -362,7 +518,7 @@ export function GlobalSearchSheet({
               </View>
             ) : null}
 
-            {results.materials.length > 0 ? (
+            {showScope('materials') && results.materials.length > 0 ? (
               <View style={{ gap: spacing.xs }}>
                 <SectionHeader title={q ? `教学材料 (${results.materials.length})` : '最近材料'} />
                 <GroupedList variant="flat">
@@ -385,7 +541,7 @@ export function GlobalSearchSheet({
               </View>
             ) : null}
 
-            {results.memories.length > 0 ? (
+            {scope === 'all' && results.memories.length > 0 ? (
               <View style={{ gap: spacing.xs }}>
                 <SectionHeader title={q ? `教学记忆 (${results.memories.length})` : '工作区记忆'} />
                 <GroupedList variant="flat">
@@ -402,6 +558,27 @@ export function GlobalSearchSheet({
                   ))}
                 </GroupedList>
               </View>
+            ) : null}
+
+            {q ? (
+              <GroupedList variant="flat">
+                <Row
+                  title={`免登录全网搜公开真题：「${query.trim()}」`}
+                  subtitle="直达公开搜题与组卷台或让小派检索变式题"
+                  icon="globe.asia.australia.fill"
+                  iconTone="accent"
+                  chevron
+                  onPress={() =>
+                    navigate({
+                      pathname: '/chat',
+                      params: {
+                        prompt: `请免登录全网公开检索关于「${query.trim()}」的 4 道典型真题与解析。`,
+                        autoSend: '1',
+                      },
+                    } as unknown as Href)
+                  }
+                />
+              </GroupedList>
             ) : null}
           </View>
         )}
@@ -427,5 +604,20 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 5,
     borderWidth: StyleSheet.hairlineWidth,
+  },
+  scopePill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  recentHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  matchSummaryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
 });
