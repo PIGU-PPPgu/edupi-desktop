@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 106;
+  return 107;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 107,
+    version: '1.0.0',
+    date: '2026-12-17',
+    title: '设置页顶部「外观三件套快控台」与版本更新日志垂直时间线（十连精修收官版）',
+    summary:
+      '夜间 UI/美观/易用性十连优化第 10 版（收官版）：把「深浅模式 / 7 套主题强调色 / 紧凑·标准·舒适三档阅读字号」直接前置到设置页顶部快捷台，免进二级弹窗一键调出顺眼界面；同时把版本更新记录升级为编辑风垂直时间线，清晰标识当前安装与最新版本。',
+    highlights: [
+      {
+        icon: 'paintbrush.pointed.fill',
+        title: '设置页顶部「随手调外观」三件套快捷控制卡',
+        desc: '浅色纸面/深炭护眼、7 色主题圆点与三档全局阅读字号直出在设置页首屏，即点即生效。',
+      },
+      {
+        icon: 'list.bullet.indent',
+        title: '版本更新记录升级编辑风垂直时间线',
+        desc: '左侧连线节点清晰呈现每次版本演进，并高亮标出「当前安装」与「最新」版本。',
+      },
+    ],
+  },
   {
     build_number: 106,
     version: '1.0.0',
