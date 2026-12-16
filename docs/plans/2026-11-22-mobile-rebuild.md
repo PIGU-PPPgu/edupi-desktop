@@ -2820,3 +2820,14 @@
   1. 新建零依赖工具 `mobile/src/utils/searchHistoryHelpers.ts`（最近搜索去重队列 `appendRecentSearch` 与关键词高亮分段 `splitHighlightSegments`）。
   2. 升级 `GlobalSearchSheet.tsx`：新增 7 组分类胶囊筛选、持久化最近搜索历史（`edupi_global_search_history_v1`）、关键词高亮汇总与直达「免登录全网搜公开真题」入口。
 - **未验证条件（如实记录）**：夜间 macOS 钥匙串锁屏未执行 TestFlight 上传与真机/模拟器截屏；Windows 构建继续暂停。
+
+---
+
+### M119：积累页直达公开搜题、搜题台自动折叠筛选与全局空态/分页条精修（EduPi 1.0.0 Build 106，2026-12-17）
+
+- **状态**：**纯移动端视觉与高频操作流精修（零数据库迁移）；M-系列全量回归测试、`tsc --noEmit` 与 `eslint --max-warnings 0` 全绿并合入 `main`；TestFlight 上传待钥匙串解锁后随最终版统一上传**。
+- **核心改动**：
+  1. `mobile/src/app/(tabs)/workbench.tsx` 在四大核心资产下方新增「公开搜题与组卷」免登录直达卡。
+  2. `mobile/src/app/question-bank.tsx` 新增可折叠筛选摘要栏（`filtersExpanded`），真题结果返回后自动折叠 4 行筛选胶囊与热门专题条，随时点击「调整筛选」展开，释放 40%+ 真题阅读空间。
+  3. 升级全局 `EmptyState.tsx` 柔彩双环编辑风徽章与 `ListFoldFooter.tsx` 顶部 2.5px 水平阅读进度条。
+- **未验证条件（如实记录）**：夜间 macOS 钥匙串锁屏未执行 TestFlight 上传与真机/模拟器截屏；Windows 构建继续暂停。

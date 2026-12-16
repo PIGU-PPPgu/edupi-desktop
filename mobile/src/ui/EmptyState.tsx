@@ -32,34 +32,46 @@ export function EmptyState({
         styles.root,
         {
           backgroundColor: colors.surfaceSoft,
-          borderRadius: radii.md,
+          borderColor: colors.separator,
+          borderWidth: StyleSheet.hairlineWidth,
+          borderRadius: radii.lg,
           paddingHorizontal: spacing.lg,
-          paddingVertical: spacing.lg,
+          paddingVertical: spacing.xl,
           gap: spacing.xs,
         },
         style,
       ]}>
+      {/* M119: Subtle Editorial Double-Ring Medallion */}
       <View
         style={[
-          styles.medallion,
+          styles.medallionHalo,
           {
-            backgroundColor: colors.surface,
-            borderColor: colors.border,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderRadius: radii.md,
+            backgroundColor: colors.accentSoft,
+            borderRadius: radii.lg,
           },
         ]}>
-        <SymbolIcon name={icon} size={20} color={colors.textMuted} weight="medium" />
+        <View
+          style={[
+            styles.medallion,
+            {
+              backgroundColor: colors.surface,
+              borderColor: colors.accentBorder,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderRadius: radii.md,
+            },
+          ]}>
+          <SymbolIcon name={icon} size={20} color={colors.accent} weight="medium" />
+        </View>
       </View>
 
-      <Text style={[typography.headline, { color: colors.text, textAlign: 'center', marginTop: 4 }]}>
+      <Text style={[typography.headline, { color: colors.text, textAlign: 'center', marginTop: 6 }]}>
         {title}
       </Text>
       {message ? (
         <Text
           style={[
             typography.footnote,
-            { color: colors.textMuted, textAlign: 'center', maxWidth: 270 },
+            { color: colors.textMuted, textAlign: 'center', maxWidth: 276 },
           ]}>
           {message}
         </Text>
@@ -70,7 +82,7 @@ export function EmptyState({
           onPress={onAction}
           variant="secondary"
           size="sm"
-          style={{ marginTop: spacing.xs }}
+          style={{ marginTop: spacing.sm }}
         />
       ) : null}
     </View>
@@ -82,9 +94,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  medallionHalo: {
+    width: 56,
+    height: 56,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   medallion: {
-    width: 44,
-    height: 44,
+    width: 42,
+    height: 42,
     alignItems: 'center',
     justifyContent: 'center',
   },

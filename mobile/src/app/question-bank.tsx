@@ -279,6 +279,8 @@ export default function QuestionBankScreen() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [expandedAnswerIds, setExpandedAnswerIds] = useState<Record<string, boolean>>({});
   const [searchError, setSearchError] = useState<string | null>(null);
+  // M119: Collapsible filter drawer — auto-folds after results arrive to maximize question reading space
+  const [filtersExpanded, setFiltersExpanded] = useState(true);
 
   const handleOpenQuestionSearch = useCallback(
     async (overrides?: { query?: string; grade?: string; subject?: string }) => {
@@ -312,6 +314,9 @@ export default function QuestionBankScreen() {
         setLastSearchMs(res.ms ?? null);
         setSelectedIds((res.questions || []).map((item) => item.id));
         setExpandedAnswerIds({});
+        if ((res.questions || []).length > 0) {
+          setFiltersExpanded(false);
+        }
         triggerSuccessHaptic();
       } catch (err) {
         const msg = err instanceof Error ? err.message : '全网公开搜题失败，请重试';
@@ -973,59 +978,106 @@ export default function QuestionBankScreen() {
                   ) : null}
                 </View>
 
-                {/* 4 Compact Filter Chip Rows */}
-                <View style={{ gap: 8 }}>
-                  {(
-                    [
-                      { label: '年级', items: OPEN_GRADES, value: selectedGrade, setter: setSelectedGrade },
-                      { label: '学科', items: OPEN_SUBJECTS, value: selectedSubject, setter: setSelectedSubject },
-                      { label: '题型', items: OPEN_TYPES, value: selectedType, setter: setSelectedType },
-                      { label: '难度', items: OPEN_DIFFICULTIES, value: selectedDifficulty, setter: setSelectedDifficulty },
-                    ] as const
-                  ).map((group) => (
-                    <View key={group.label} style={styles.filterGroupRow}>
-                      <Text style={[typography.caption2, { color: colors.textDim, width: 30, fontWeight: '600' }]}>
-                        {group.label}
-                      </Text>
-                      <ScrollView
-                        horizontal
-                        showsHorizontalScrollIndicator={false}
-                        contentContainerStyle={styles.filterChipRow}>
-                        {group.items.map((opt) => {
-                          const active = group.value === opt;
-                          return (
-                            <Pressable
-                              key={opt}
-                              accessibilityRole="button"
-                              onPress={() => {
-                                triggerSelectionHaptic();
-                                group.setter(opt);
-                              }}
-                              style={[
-                                styles.filterPill,
-                                {
-                                  backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
-                                  borderColor: active ? colors.accent : colors.separator,
-                                  borderRadius: radii.pill,
-                                },
-                              ]}>
-                              <Text
+                {/* M119: Collapsible Filter Summary & Toggle Bar */}
+                <View style={styles.filterSummaryRow}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1 }}>
+                    <SymbolIcon name="line.3.horizontal.decrease.circle" size={13} color={colors.accent} />
+                    <Text
+                      numberOfLines={1}
+                      style={[typography.caption1, { color: colors.textMuted, flex: 1 }]}>
+                      筛选条件：{selectedGrade} · {selectedSubject} · {selectedType} · {selectedDifficulty}
+                    </Text>
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={filtersExpanded ? '收起筛选条件' : '展开筛选条件'}
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      setFiltersExpanded((prev) => !prev);
+                    }}
+                    style={({ pressed }) => [
+                      styles.filterTogglePill,
+                      {
+                        backgroundColor: filtersExpanded ? colors.surfaceSoft : colors.accentSoft,
+                        borderColor: filtersExpanded ? colors.separator : colors.accentBorder,
+                        borderRadius: radii.pill,
+                        opacity: pressed ? 0.72 : 1,
+                      },
+                    ]}>
+                    <Text
+                      style={[
+                        typography.caption2,
+                        {
+                          color: filtersExpanded ? colors.textMuted : colors.accent,
+                          fontWeight: '600',
+                        },
+                      ]}>
+                      {filtersExpanded ? '收起筛选' : '调整筛选'}
+                    </Text>
+                    <SymbolIcon
+                      name={filtersExpanded ? 'chevron.up' : 'chevron.down'}
+                      size={10}
+                      color={filtersExpanded ? colors.textMuted : colors.accent}
+                      weight="semibold"
+                    />
+                  </Pressable>
+                </View>
+
+                {/* 4 Compact Filter Chip Rows (collapsible once results load) */}
+                {filtersExpanded ? (
+                  <View style={{ gap: 8 }}>
+                    {(
+                      [
+                        { label: '年级', items: OPEN_GRADES, value: selectedGrade, setter: setSelectedGrade },
+                        { label: '学科', items: OPEN_SUBJECTS, value: selectedSubject, setter: setSelectedSubject },
+                        { label: '题型', items: OPEN_TYPES, value: selectedType, setter: setSelectedType },
+                        { label: '难度', items: OPEN_DIFFICULTIES, value: selectedDifficulty, setter: setSelectedDifficulty },
+                      ] as const
+                    ).map((group) => (
+                      <View key={group.label} style={styles.filterGroupRow}>
+                        <Text style={[typography.caption2, { color: colors.textDim, width: 30, fontWeight: '600' }]}>
+                          {group.label}
+                        </Text>
+                        <ScrollView
+                          horizontal
+                          showsHorizontalScrollIndicator={false}
+                          contentContainerStyle={styles.filterChipRow}>
+                          {group.items.map((opt) => {
+                            const active = group.value === opt;
+                            return (
+                              <Pressable
+                                key={opt}
+                                accessibilityRole="button"
+                                onPress={() => {
+                                  triggerSelectionHaptic();
+                                  group.setter(opt);
+                                }}
                                 style={[
-                                  typography.caption1,
+                                  styles.filterPill,
                                   {
-                                    color: active ? colors.accent : colors.textMuted,
-                                    fontWeight: active ? '700' : '500',
+                                    backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
+                                    borderColor: active ? colors.accent : colors.separator,
+                                    borderRadius: radii.pill,
                                   },
                                 ]}>
-                                {opt}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </ScrollView>
-                    </View>
-                  ))}
-                </View>
+                                <Text
+                                  style={[
+                                    typography.caption1,
+                                    {
+                                      color: active ? colors.accent : colors.textMuted,
+                                      fontWeight: active ? '700' : '500',
+                                    },
+                                  ]}>
+                                  {opt}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                        </ScrollView>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
 
                 <Button
                   title={searchingOpen ? '正在全网提取公开真题…' : '免登录全网找真题'}
@@ -1038,38 +1090,40 @@ export default function QuestionBankScreen() {
                   onPress={() => void handleOpenQuestionSearch()}
                 />
 
-                {/* Hot Starter Topic Chips */}
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.filterChipRow}>
-                  {HOT_SEARCH_TOPICS.map((topic) => (
-                    <Pressable
-                      key={topic.label}
-                      accessibilityRole="button"
-                      disabled={searchingOpen}
-                      onPress={() =>
-                        void handleOpenQuestionSearch({
-                          query: topic.query,
-                          grade: topic.grade,
-                          subject: topic.subject,
-                        })
-                      }
-                      style={[
-                        styles.topicPill,
-                        {
-                          backgroundColor: colors.canvasPlain,
-                          borderColor: colors.border,
-                          borderRadius: radii.pill,
-                        },
-                      ]}>
-                      <SymbolIcon name="sparkles" size={11} color={colors.accent} />
-                      <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
-                        {topic.label}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </ScrollView>
+                {/* Hot Starter Topic Chips (auto-hidden once question cards are displayed) */}
+                {openResults.length === 0 ? (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.filterChipRow}>
+                    {HOT_SEARCH_TOPICS.map((topic) => (
+                      <Pressable
+                        key={topic.label}
+                        accessibilityRole="button"
+                        disabled={searchingOpen}
+                        onPress={() =>
+                          void handleOpenQuestionSearch({
+                            query: topic.query,
+                            grade: topic.grade,
+                            subject: topic.subject,
+                          })
+                        }
+                        style={[
+                          styles.topicPill,
+                          {
+                            backgroundColor: colors.canvasPlain,
+                            borderColor: colors.border,
+                            borderRadius: radii.pill,
+                          },
+                        ]}>
+                        <SymbolIcon name="sparkles" size={11} color={colors.accent} />
+                        <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                          {topic.label}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </ScrollView>
+                ) : null}
               </View>
             </Card>
 
@@ -1540,6 +1594,20 @@ const styles = StyleSheet.create({
   searchInputField: {
     flex: 1,
     paddingVertical: 8,
+  },
+  filterSummaryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  filterTogglePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   filterGroupRow: {
     flexDirection: 'row',
