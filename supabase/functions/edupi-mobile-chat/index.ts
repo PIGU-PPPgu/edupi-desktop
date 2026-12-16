@@ -157,6 +157,7 @@ import {
   detectPrematureTypesetHesitation,
   evaluateCloudGvrTurn,
   normalizeCloudAnticipatoryPrefs,
+  parseOpenQuestionsFromSummary,
   planCloudAnticipatoryDeliveries,
   runCloudBktDiagnosis,
   solveCloudBalancedGroups,
@@ -7577,6 +7578,80 @@ async function handlePost(request: Request): Promise<Response> {
       })),
       summary_line: applied.summary_line,
       external_send: false,
+    });
+  }
+
+  if (action === "open_question_search") {
+    const query = text(body.query, 260);
+    if (!query) throw new ApiError(400, "invalid_request", "请输入要检索的知识点或题目关键词");
+    const grade = text(body.grade, 32);
+    const subject = text(body.subject, 32);
+    const questionType = text(body.question_type, 32);
+    const difficulty = text(body.difficulty, 24);
+    const count = Math.max(1, Math.min(10, Number(body.count ?? 5) || 5));
+
+    const quota = await resolveWorkspaceQuotaPolicy(context.adminDb, context.workspaceId);
+    const { data: aiRow } = await context.adminDb
+      .from("workspace_ai_settings")
+      .select("image_api_key,voice_openai_api_key,saved_profiles")
+      .eq("workspace_id", context.workspaceId)
+      .maybeSingle();
+    const savedProfs = aiRow?.saved_profiles && typeof aiRow.saved_profiles === "object"
+      ? (aiRow.saved_profiles as Record<string, { api_key?: string }>)
+      : {};
+    const ownOpenAiKey =
+      (await decryptSecret(savedProfs.openai?.api_key)) ||
+      (await decryptSecret(aiRow?.voice_openai_api_key)) ||
+      (await decryptSecret(aiRow?.image_api_key));
+    const allowServerKey = Boolean(quota.is_owner || quota.allow_server_default_llm);
+
+    const studioRes = await callDocStudio(
+      "/search/questions",
+      {
+        query,
+        grade,
+        subject,
+        question_type: questionType,
+        difficulty,
+        count,
+        enrich_pages: true,
+        ...(ownOpenAiKey ? { api_key_override: ownOpenAiKey } : {}),
+        allow_server_key: allowServerKey,
+      },
+      42_000,
+    );
+    if (!studioRes || studioRes.ok !== true) {
+      throw new ApiError(
+        studioRes?.code === "byok_required" ? 402 : 502,
+        String(studioRes?.code || "open_search_failed"),
+        String(studioRes?.error || "全网公开搜题暂未返回结果，请换个关键词重试"),
+      );
+    }
+    const summaryText = String(studioRes.summary || "").trim();
+    const openCites = Array.isArray(studioRes.open_citations)
+      ? (studioRes.open_citations as Array<{ title?: string; url?: string }>)
+      : [];
+    const allCites = Array.isArray(studioRes.citations)
+      ? (studioRes.citations as Array<{ title?: string; url?: string }>)
+      : openCites;
+    const questions = parseOpenQuestionsFromSummary(summaryText, openCites.length > 0 ? openCites : allCites, {
+      question_type: questionType,
+      difficulty,
+    });
+    return json({
+      ok: true,
+      query,
+      grade,
+      subject,
+      question_type: questionType,
+      difficulty,
+      questions,
+      summary: summaryText,
+      open_citations: openCites,
+      citations: allCites,
+      skipped_gated_domains: Number(studioRes.skipped_gated_domains || 0),
+      login_required: false,
+      ms: Number(studioRes.ms || 0),
     });
   }
 

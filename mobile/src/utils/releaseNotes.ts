@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 93;
+  return 94;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 94,
+    version: '1.0.0',
+    date: '2026-12-16',
+    title: '可视化公开搜题与选题组卷台 + 云端 Edge 内存回收与感知告警治理',
+    summary:
+      '把「题库与教学资源」全面升级为免登录可视化公开搜题与选题组卷台：支持按年级/学科/题型/难度筛选全网公开真题、逐题展开解析并勾选加入「选题篮」，底部一键直达「排印刷 PDF 卷」或「排可编辑 Word」；同步治理云端 Edge 限流缓存过期回收与本地感知误报 warning 告警。',
+    highlights: [
+      {
+        icon: 'globe.asia.australia.fill',
+        title: '可视化公开搜题台：筛选、看解析、勾选进选题篮',
+        desc: '进入「公开搜题与组卷」默认免登录直用，支持年级/学科/题型/难度快捷筛选与热门专题一键找题，自动跳过需登录付费的外部站点。',
+      },
+      {
+        icon: 'doc.richtext.fill',
+        title: '选题篮一键直出印刷 PDF 或可编辑 Word 卷',
+        desc: '挑好题目后点底部「排印刷 PDF 卷」或「排可编辑 Word」，自动带入全部所选题干交给小派验算并直接排版交出成品文件卡。',
+      },
+      {
+        icon: 'checkmark.shield.fill',
+        title: '云端缓存定期回收与本地感知告警消除',
+        desc: '为云端限流 Map 补齐定期过期回收防止长驻内存增长，并修复云端智学快照已健康时本地感知仍误报 warning 的问题。',
+      },
+    ],
+  },
   {
     build_number: 93,
     version: '1.0.0',

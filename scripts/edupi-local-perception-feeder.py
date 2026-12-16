@@ -1705,7 +1705,17 @@ ON CONFLICT (workspace_id) DO UPDATE SET
         "zhixue_insights_count": int(zx_stats.get("insights_count") or 0) if isinstance(zx_stats, dict) else 0,
         "l5_ok": bool(l5_ok),
     }
-    hb_status = "warning" if hb_meta["zhixue_local_status"] == "needs_login" else "ok"
+    # M107: Only mark local_perception_feeder as warning if local Zhixue needs login AND cloud/local Zhixue store isn't healthy.
+    # Always write a human-readable last_error when warning so health checks never show a mysterious blank warning.
+    zx_needs_reauth = hb_meta["zhixue_local_status"] == "needs_login"
+    if zx_needs_reauth and not hb_meta["zhixue_ok"]:
+        hb_status = "warning"
+        hb_error_sql = sql_s("本机智学网登录态待续期（电脑文件与其他感知正常）")
+    else:
+        hb_status = "ok"
+        hb_error_sql = "NULL"
+        if zx_needs_reauth:
+            hb_meta["zhixue_note"] = "cloud_ok_local_cookie_needs_reauth"
     hb_json = json.dumps(hb_meta, ensure_ascii=False)
     stmts.append(
         f"""
@@ -1714,12 +1724,12 @@ INSERT INTO edupi.workspace_connectors (
   credentials_json, meta_json, last_status, last_error, last_tested_at, updated_at
 ) VALUES (
   {sql_s(args.workspace)}::uuid, 'local_perception_feeder', '电脑文件与本地感知', 'campus', true,
-  '{{}}'::jsonb, {sql_dollar_text(hb_json)}::jsonb, {sql_s(hb_status)}, NULL, now(), now()
+  '{{}}'::jsonb, {sql_dollar_text(hb_json)}::jsonb, {sql_s(hb_status)}, {hb_error_sql}, now(), now()
 )
 ON CONFLICT (workspace_id, connector_id) DO UPDATE SET
   meta_json = EXCLUDED.meta_json,
   last_status = EXCLUDED.last_status,
-  last_error = NULL,
+  last_error = EXCLUDED.last_error,
   last_tested_at = now(),
   updated_at = now();
 """.strip()

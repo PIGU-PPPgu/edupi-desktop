@@ -2670,3 +2670,19 @@
 - **验证证据（2026-12-15，worktree `codex/mobile-rebuild-20261122`）**：
   - **本地与云端实测**：M80/M87–M106 全套回归单测全绿（含 `scripts/m106-open-question-pipeline-and-chat-polish.test.mjs`）；`edupi-doc-studio.py` 与 `edupi-voice-relay.py` Python 编译通过；51 个 Edge `.ts` 语义 0 错；移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 0 错 0 警；WorkClaw `/search/questions` 实测返回完整真题与公开引用；`--check-edge-drift` 确认 51/51 SHA-256 零漂移。
   - **TestFlight 交付**：iOS `EduPi 1.0.0 (93)` 三目标 plist、严格代码签名与 Hermes 符号验证通过上传 TestFlight、登记 `edupi.app_releases` 并清理本地构建产物；Windows 构建继续暂停。
+
+---
+
+### M107：可视化公开搜题与选题组卷台 + 云端 Edge 缓存回收与感知告警治理（EduPi 1.0.0 Build 94，2026-12-16）
+
+- **状态**：**服务端 4 个 Edge `.ts` 文件与 `scripts/edupi-local-perception-feeder.py` 已更新并部署 WorkClaw 零漂移上线（零数据库迁移，`--check-edge-drift` 确认 51/51 `.ts` SHA-256 一致、三服务 `active`、`RLS=80/80`）；本地 M80/M87–M107 全套回归测试、Edge 语义校验与移动端 `tsc`/`eslint` 全绿；iOS TestFlight `EduPi 1.0.0 (94)` 验真上传登记、清理本地构建产物并合入 `main`**。
+- **核心改动清单**：
+  1. **云端稳定性治理（`security-guards.ts`、`source-health.ts`、`scripts/edupi-local-perception-feeder.py`）**：
+     - 在 `security-guards.ts` 新增 `pruneExpiredInviteRateEntries` 定期清理过期限流条目，避免长驻 Edge 运行时内存累积。
+     - 修复 `edupi-local-perception-feeder.py` 在云端智学快照已健康（`zhixue_ok=true`）时仍因本机 Cookie 待续期而误报 `last_status='warning'` 且 `last_error=NULL` 的问题；完善 `source-health.ts` 提示文案并强调免登录公开搜题已就绪。
+  2. **可视化公开搜题与选题组卷台（`core-v2-engine.ts`、`index.ts`、`mobile/src/api/chat.ts`、`question-bank.tsx`、`chat.tsx`、`settings.tsx`）**：
+     - 在 `core-v2-engine.ts` 新增纯函数 `parseOpenQuestionsFromSummary` 将公开搜题结果拆分为结构化单题卡片（题干/答案解析/题型/难度/公开来源）；在 `index.ts` 挂载 `POST action=open_question_search` 直连接口。
+     - 将 `/question-bank` 升级为默认免登录「公开搜题与组卷」工作台（年级/学科/题型/难度 4 组筛选 + 热门专题 + 单题勾选选题篮 + 悬浮底部一键「排印刷 PDF 卷 / 排可编辑 Word」），私有菁优/21世纪账号收拢至顶部切换页签；在 `chat.tsx` 支持 `autoSend=1` 自动派发并在更多菜单新增入口。
+- **验证证据（2026-12-16，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地与云端实测**：M80/M87–M107 全套回归测试全绿（含新增 `scripts/m107-open-question-workbench-and-stability.test.mjs`）；51 个 Edge `.ts` 语义 0 错；移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 0 错 0 警；WorkClaw 51/51 SHA-256 零漂移。
+  - **TestFlight 交付**：iOS `EduPi 1.0.0 (94)` 三目标 plist、严格代码签名与 Hermes 符号验证通过上传 TestFlight、登记 `edupi.app_releases` 并清理本地构建产物；Windows 构建继续暂停。

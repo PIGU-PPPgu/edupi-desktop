@@ -320,6 +320,7 @@ export default function ChatModalScreen() {
     taskId?: string;
     taskTitle?: string;
     prompt?: string;
+    autoSend?: string;
     call?: string;
     sharedUri?: string;
     sharedName?: string;
@@ -334,6 +335,8 @@ export default function ChatModalScreen() {
       : null;
   const initialPrompt =
     typeof params.prompt === 'string' && params.prompt.trim() ? params.prompt.trim() : null;
+  const shouldAutoSendInitial = params.autoSend === '1' && Boolean(initialPrompt);
+  const autoSentPromptRef = useRef<string | null>(null);
   const initialSessionParam =
     typeof params.sessionId === 'string' && params.sessionId.trim()
       ? params.sessionId.trim()
@@ -1412,6 +1415,19 @@ export default function ChatModalScreen() {
       clearComposer: !overrideText,
     });
   };
+
+  // M107: Auto-dispatch structured prompts sent from Open Question Workbench / Student Dossier / Homework Remediation
+  useEffect(() => {
+    if (!shouldAutoSendInitial || !initialPrompt || !workspaceId || loading || sending || hasPendingTurn) {
+      return;
+    }
+    if (autoSentPromptRef.current === initialPrompt) return;
+    autoSentPromptRef.current = initialPrompt;
+    const t = setTimeout(() => {
+      void dispatchTurn({ content: initialPrompt, clearComposer: true });
+    }, 120);
+    return () => clearTimeout(t);
+  }, [dispatchTurn, hasPendingTurn, initialPrompt, loading, sending, shouldAutoSendInitial, workspaceId]);
 
   const handleSteerNow = async () => {
     const content = draft.trim();
@@ -3128,6 +3144,19 @@ export default function ChatModalScreen() {
         title="对话工具与配置"
         onClose={() => setMoreMenuOpen(false)}>
         <GroupedList variant="flat">
+          <Row
+            title="公开搜题与选题组卷台"
+            subtitle="按年级/学科/题型筛选免登录公开真题，勾选一键排 PDF/Word"
+            icon="globe.asia.australia.fill"
+            iconTone="accent"
+            chevron
+            onPress={() => {
+              setMoreMenuOpen(false);
+              setTimeout(() => {
+                router.push('/question-bank' as Href);
+              }, 160);
+            }}
+          />
           <Row
             title="智学网双通直连"
             subtitle="手机网页登录云端抓取 + 桌面端同步上云，AI 诊断并出分层卷"
