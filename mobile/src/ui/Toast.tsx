@@ -1,29 +1,40 @@
 import { BlurView } from 'expo-blur';
 import { type SFSymbol } from 'expo-symbols';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { Animated as RNAnimated, StyleSheet, Text, View } from 'react-native';
+import { Animated as RNAnimated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useTheme } from '@/theme';
 
+import { triggerLightHaptic } from './haptics';
 import { ASTRYX_EASING, SPRING_CONFIGS, useReducedMotion } from './motionHooks';
 import { SymbolIcon } from './SymbolIcon';
 
 export type ToastTone = 'info' | 'success' | 'warning' | 'error';
 
+export interface ToastActionOptions {
+  actionLabel?: string;
+  onAction?: () => void;
+  durationMs?: number;
+}
+
 interface ToastState {
   id: number;
   message: string;
   tone: ToastTone;
+  actionLabel?: string;
+  onAction?: () => void;
 }
 
 interface ToastContextValue {
-  showToast: (message: string, tone?: ToastTone) => void;
+  showToast: (message: string, tone?: ToastTone, options?: ToastActionOptions) => void;
+  dismissToast: () => void;
   activeToast: ToastState | null;
 }
 
 const ToastContext = createContext<ToastContextValue>({
   showToast: () => {},
+  dismissToast: () => {},
   activeToast: null,
 });
 
@@ -33,12 +44,14 @@ function AnimatedToastPill({
   opacity,
   translateY,
   scale,
+  onDismiss,
 }: {
   toast: ToastState;
   topOffset: number;
   opacity: RNAnimated.Value;
   translateY: RNAnimated.Value;
   scale: RNAnimated.Value;
+  onDismiss: () => void;
 }) {
   const { colors, isDark, radii, typography } = useTheme();
   const iconForTone: Record<ToastTone, { name: SFSymbol; color: string }> = {
@@ -48,33 +61,68 @@ function AnimatedToastPill({
     error: { name: 'xmark.octagon.fill', color: colors.danger },
   };
   return (
-    <View pointerEvents="none" style={[styles.host, { top: topOffset }]}>
+    <View pointerEvents="box-none" style={[styles.host, { top: topOffset }]}>
       <RNAnimated.View
-        style={[
-          styles.pill,
-          {
-            borderRadius: radii.pill,
-            borderColor: colors.border,
-            backgroundColor: colors.glassTint,
-            shadowColor: colors.shadowColor,
-            opacity,
-            transform: [{ translateY }, { scale }],
-          },
-        ]}>
-        <BlurView
-          intensity={65}
-          tint={isDark ? 'dark' : 'light'}
-          style={StyleSheet.absoluteFill}
-        />
-        <SymbolIcon
-          name={iconForTone[toast.tone].name}
-          size={15}
-          color={iconForTone[toast.tone].color}
-          weight="semibold"
-        />
-        <Text numberOfLines={2} style={[typography.footnote, styles.text, { color: colors.text }]}>
-          {toast.message}
-        </Text>
+        style={{
+          opacity,
+          transform: [{ translateY }, { scale }],
+          maxWidth: 400,
+        }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="轻点关闭提示"
+          onPress={() => {
+            triggerLightHaptic();
+            onDismiss();
+          }}
+          style={[
+            styles.pill,
+            {
+              borderRadius: radii.pill,
+              borderColor: isDark ? colors.borderStrong : colors.border,
+              backgroundColor: colors.glassTint,
+              shadowColor: colors.shadowColor,
+            },
+          ]}>
+          <BlurView
+            intensity={72}
+            tint={isDark ? 'dark' : 'light'}
+            style={StyleSheet.absoluteFill}
+          />
+          <SymbolIcon
+            name={iconForTone[toast.tone].name}
+            size={15}
+            color={iconForTone[toast.tone].color}
+            weight="semibold"
+          />
+          <Text numberOfLines={2} style={[typography.footnote, styles.text, { color: colors.text }]}>
+            {toast.message}
+          </Text>
+          {toast.actionLabel && toast.onAction ? (
+            <Pressable
+              accessibilityRole="button"
+              hitSlop={6}
+              onPress={(e) => {
+                e.stopPropagation();
+                triggerLightHaptic();
+                const fn = toast.onAction;
+                onDismiss();
+                fn?.();
+              }}
+              style={[
+                styles.actionPill,
+                {
+                  backgroundColor: colors.accentSoft,
+                  borderColor: colors.accentBorder,
+                  borderRadius: radii.pill,
+                },
+              ]}>
+              <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+                {toast.actionLabel}
+              </Text>
+            </Pressable>
+          ) : null}
+        </Pressable>
       </RNAnimated.View>
     </View>
   );
@@ -82,7 +130,7 @@ function AnimatedToastPill({
 
 /** Renders the active toast with smooth spring entrance inside iOS Modal sheets so alerts/errors are never hidden. */
 export function SheetToastOverlay() {
-  const { activeToast } = useContext(ToastContext);
+  const { activeToast, dismissToast } = useContext(ToastContext);
   const reduced = useReducedMotion();
   const [opacity] = useState(() => new RNAnimated.Value(0));
   const [translateY] = useState(() => new RNAnimated.Value(-12));
@@ -122,6 +170,7 @@ export function SheetToastOverlay() {
       opacity={opacity}
       translateY={translateY}
       scale={scale}
+      onDismiss={dismissToast}
     />
   );
 }
@@ -135,15 +184,48 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [translateY] = useState(() => new RNAnimated.Value(-12));
   const [scale] = useState(() => new RNAnimated.Value(0.95));
 
+  const dismissToast = useCallback(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    RNAnimated.parallel([
+      RNAnimated.timing(opacity, {
+        toValue: 0,
+        duration: 140,
+        easing: ASTRYX_EASING.exit,
+        useNativeDriver: true,
+      }),
+      ...(reduced
+        ? []
+        : [
+            RNAnimated.timing(translateY, {
+              toValue: -8,
+              duration: 140,
+              easing: ASTRYX_EASING.exit,
+              useNativeDriver: true,
+            }),
+          ]),
+    ]).start(() => {
+      setToast(null);
+    });
+  }, [opacity, reduced, translateY]);
+
   const showToast = useCallback(
-    (message: string, tone: ToastTone = 'info') => {
+    (message: string, tone: ToastTone = 'info', options?: ToastActionOptions) => {
       if (timerRef.current) clearTimeout(timerRef.current);
       opacity.stopAnimation();
       translateY.stopAnimation();
       scale.stopAnimation();
 
       const id = Date.now();
-      setToast({ id, message, tone });
+      setToast({
+        id,
+        message,
+        tone,
+        actionLabel: options?.actionLabel,
+        onAction: options?.onAction,
+      });
 
       if (reduced) {
         opacity.setValue(1);
@@ -164,6 +246,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           RNAnimated.spring(scale, { toValue: 1, ...SPRING_CONFIGS.snappy }),
         ]).start();
       }
+
+      const timeoutMs =
+        options?.durationMs ?? (options?.actionLabel ? 4200 : 2600);
 
       timerRef.current = setTimeout(() => {
         RNAnimated.parallel([
@@ -192,7 +277,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         ]).start(() => {
           setToast((current) => (current?.id === id ? null : current));
         });
-      }, 2600);
+      }, timeoutMs);
     },
     [opacity, reduced, scale, translateY],
   );
@@ -204,7 +289,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   return (
-    <ToastContext.Provider value={{ showToast, activeToast: toast }}>
+    <ToastContext.Provider value={{ showToast, dismissToast, activeToast: toast }}>
       {children}
       {toast ? (
         <AnimatedToastPill
@@ -213,6 +298,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           opacity={opacity}
           translateY={translateY}
           scale={scale}
+          onDismiss={dismissToast}
         />
       ) : null}
     </ToastContext.Provider>
@@ -247,5 +333,10 @@ const styles = StyleSheet.create({
   text: {
     fontWeight: '500',
     flexShrink: 1,
+  },
+  actionPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 3.5,
+    borderWidth: StyleSheet.hairlineWidth,
   },
 });
