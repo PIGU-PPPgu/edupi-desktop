@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 105;
+  return 106;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 106,
+    version: '1.0.0',
+    date: '2026-12-17',
+    title: '积累页直达公开搜题、搜题台自动折叠筛选与全局空状态/分页条精修',
+    summary:
+      '夜间 UI/美观/易用性十连优化第 9 版：在「积累」页四大核心资产下方补齐「公开搜题与组卷」一键直达卡；公开搜题台新增可折叠筛选摘要栏，真题结果返回后自动折叠 4 行筛选胶囊与热门专题条，把竖屏阅读空间还给题目卡片；同步升级全局 EmptyState 双环编辑风徽章与 ListFoldFooter 顶部细阅读进度条。',
+    highlights: [
+      {
+        icon: 'line.3.horizontal.decrease.circle',
+        title: '公开搜题台自动折叠筛选栏，多看 40%+ 真题视野',
+        desc: '搜出题目后自动收起筛选芯片只保留一行条件摘要，随时点「调整筛选」再展开。',
+      },
+      {
+        icon: 'sparkles',
+        title: '积累页补齐公开搜题直达 + 全局空状态与分页细进度条',
+        desc: '逛教学资产时一键去全网搜题组卷；长列表底部直观显示已翻阅进度条，空状态采用柔彩双环徽章。',
+      },
+    ],
+  },
   {
     build_number: 105,
     version: '1.0.0',

@@ -364,6 +364,44 @@ export default function ArchiveScreen() {
             </View>
           ))}
         </View>
+
+        {/* M119: 1-Tap Direct Entry to Open-Web Question Bank & Paper Composer */}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="打开公开搜题与免登录组卷"
+          onPress={() => {
+            triggerLightHaptic();
+            router.push('/question-bank' as Href);
+          }}
+          style={({ pressed }) => [
+            styles.openBankBanner,
+            {
+              backgroundColor: pressed ? colors.accentSoft : colors.surface,
+              borderColor: colors.accentBorder,
+              borderRadius: radii.lg,
+              transform: [{ scale: pressed ? 0.985 : 1 }],
+            },
+          ]}>
+          <View
+            style={[
+              styles.tileIconWrap,
+              { backgroundColor: colors.accentSoft, borderRadius: radii.md },
+            ]}>
+            <SymbolIcon name="globe.asia.australia.fill" size={17} color={colors.accent} />
+          </View>
+          <View style={{ flex: 1, gap: 2 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
+                公开搜题与组卷
+              </Text>
+              <Pill label="免登录" tone="accent" />
+            </View>
+            <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+              全网免登录检索真题 · 勾题直出 PDF / Word 练习卷
+            </Text>
+          </View>
+          <SymbolIcon name="chevron.right" size={13} color={colors.accent} weight="semibold" />
+        </Pressable>
       </View>
 
       {/* M84-A: Multi-Source Connection Health (Collapsed by default when healthy) */}
@@ -471,5 +509,14 @@ const styles = StyleSheet.create({
     height: 34,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  openBankBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    marginTop: 8,
+    borderWidth: StyleSheet.hairlineWidth,
   },
 });

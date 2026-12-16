@@ -174,12 +174,26 @@ export function ListFoldFooter({
   };
 
   const pageTokens = onPageChange ? buildCompactPages(currentPage, totalPages) : null;
+  const progressPercent = Math.min(100, Math.max(4, Math.round((endNum / Math.max(1, totalCount)) * 100)));
 
   return (
-    <View style={[styles.wrap, { borderTopColor: colors.separator }]}>
-      <Text style={[typography.caption1, { color: colors.textDim }]} numberOfLines={1}>
-        {startNum}–{endNum} / 共 {totalCount} {unitLabel}
-      </Text>
+    <View style={[styles.outerWrap, { borderTopColor: colors.separator }]}>
+      {/* M119: Delicate Reading Progress Indicator */}
+      <View style={[styles.progressTrack, { backgroundColor: colors.surfaceSoft }]}>
+        <View
+          style={[
+            styles.progressFill,
+            {
+              width: `${progressPercent}%`,
+              backgroundColor: colors.accent,
+            },
+          ]}
+        />
+      </View>
+      <View style={styles.wrap}>
+        <Text style={[typography.caption1, { color: colors.textDim, fontVariant: ['tabular-nums'] }]} numberOfLines={1}>
+          {startNum}–{endNum} / 共 {totalCount} {unitLabel}
+        </Text>
       <View style={styles.actions}>
         <Pressable
           accessibilityRole="button"
@@ -280,21 +294,35 @@ export function ListFoldFooter({
           />
         </Pressable>
       </View>
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  outerWrap: {
+    paddingTop: 10,
+    paddingBottom: 2,
+    marginTop: 4,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 8,
+  },
+  progressTrack: {
+    height: 2.5,
+    borderRadius: 999,
+    overflow: 'hidden',
+    width: '100%',
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: 999,
+  },
   wrap: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     flexWrap: 'wrap',
     gap: 8,
-    paddingTop: 10,
-    paddingBottom: 2,
-    marginTop: 4,
-    borderTopWidth: StyleSheet.hairlineWidth,
   },
   actions: {
     flexDirection: 'row',
