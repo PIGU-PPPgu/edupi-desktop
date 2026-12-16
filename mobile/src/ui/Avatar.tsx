@@ -8,6 +8,7 @@ interface AvatarProps {
   seed?: string;
   size?: number;
   shape?: 'circle' | 'rounded';
+  ringColor?: string;
   style?: ViewStyle;
 }
 
@@ -33,7 +34,7 @@ function formatInitials(name: string): string {
   return trimmed.slice(0, 2).toUpperCase();
 }
 
-export function Avatar({ name, seed, size = 40, shape = 'rounded', style }: AvatarProps) {
+export function Avatar({ name, seed, size = 40, shape = 'rounded', ringColor, style }: AvatarProps) {
   const { isDark } = useTheme();
   const tone = avatarTones[hashSeed(seed || name) % avatarTones.length];
   const bg = isDark ? tone.bgDark : tone.bgLight;
@@ -52,6 +53,7 @@ export function Avatar({ name, seed, size = 40, shape = 'rounded', style }: Avat
           height: size,
           borderRadius,
           backgroundColor: bg,
+          ...(ringColor ? { borderWidth: 1.5, borderColor: ringColor } : undefined),
         },
         style,
       ]}>

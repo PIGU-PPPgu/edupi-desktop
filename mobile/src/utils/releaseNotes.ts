@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 101;
+  return 102;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 102,
+    version: '1.0.0',
+    date: '2026-12-17',
+    title: '班级花名册紧凑/舒适双视图 + 学号快捷分段定位与关注光环',
+    summary:
+      '夜间 UI/美观/易用性十连优化第 5 版：50 人大班查找学生更省力——花名册右上角新增「紧凑 / 舒适」视图切换（紧凑模式单屏多看 50% 学生并自动记忆偏好）；按学号自动生成「1–15号 / 16–30号 / 31–45号 / 46号+」快捷定位胶囊；需重点关注的学生头像自动亮起强调色光环。',
+    highlights: [
+      {
+        icon: 'list.bullet',
+        title: '花名册「紧凑 / 舒适」双密度视图一键切换',
+        desc: '舒适档看全标签与近期动态，紧凑档单行极速扫读大班名单，本机自动记住你的习惯。',
+      },
+      {
+        icon: 'number.circle',
+        title: '学号分段 / 姓氏快捷定位条 + 关注学生头像光环',
+        desc: '告别长名单反复滑动，一点即跳目标号段；风险或需重点跟进学生的头像自带克制强调外环。',
+      },
+    ],
+  },
   {
     build_number: 101,
     version: '1.0.0',
