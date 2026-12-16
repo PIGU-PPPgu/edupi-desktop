@@ -605,6 +605,7 @@ export function applyTempScheduleOverrides(
 
 interface AdminDb {
   // deno-lint-ignore no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   from: (table: string) => any;
 }
 

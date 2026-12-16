@@ -6,10 +6,23 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import test from 'node:test';
-import ts from '../mobile/node_modules/typescript/lib/typescript.js';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const require = createRequire(import.meta.url);
+function loadTs() {
+  for (const candidate of ['typescript', path.join(ROOT, 'mobile/node_modules/typescript')]) {
+    try {
+      return require(candidate);
+    } catch {
+      // next
+    }
+  }
+  throw new Error('typescript module not found');
+}
+const ts = loadTs();
 
 function read(relPath) {
   return fs.readFileSync(path.join(ROOT, relPath), 'utf8');
