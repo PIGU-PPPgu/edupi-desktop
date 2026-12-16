@@ -44,6 +44,7 @@ import { subscribeAppControlEvents } from '@/state/appControl';
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
+import { setTabBadgeCount } from '@/utils/tabScrollToTop';
 import {
   Button,
   Card,
@@ -383,6 +384,19 @@ export default function WorkspaceBoardScreen() {
     return open.find((t) => t.stage === 'review') || open[0] || null;
   }, [tasks]);
 
+  // M108: Publish restrained badge count (overdue tasks + active incomplete notice collections) to bottom Tab bar
+  useEffect(() => {
+    const overdueTasks = tasks.filter(
+      (t) =>
+        t.stage !== 'done' &&
+        Boolean(t.due_date && /^\d{4}-\d{2}-\d{2}$/.test(t.due_date) && t.due_date < todayIso),
+    ).length;
+    const activeNotices = (noticeCollectionsQuery.data?.collections ?? []).filter(
+      (c) => c.pending_count > 0,
+    ).length;
+    setTabBadgeCount('tasks', overdueTasks + activeNotices);
+  }, [noticeCollectionsQuery.data?.collections, tasks, todayIso]);
+
   const eyebrow = wslh.linked
     ? `任务 ${tasks.length} · 作业 ${homeworks.length} · 通知与风险 ${wslhTasks.length + openRisks.length}`
     : `任务板 ${tasks.length} 项 · 产物 ${artifacts.length} 份`;
@@ -390,6 +404,7 @@ export default function WorkspaceBoardScreen() {
   return (
     <Screen
       hideTitle
+      scrollToTopKey="tasks"
       eyebrow={eyebrow}
       background="plain"
       refreshing={tasksRefreshing}

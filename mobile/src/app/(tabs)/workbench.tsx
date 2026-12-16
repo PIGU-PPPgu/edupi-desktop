@@ -206,6 +206,7 @@ export default function ArchiveScreen() {
   return (
     <Screen
       hideTitle
+      scrollToTopKey="workbench"
       eyebrow="教学资产与学情沉淀"
       background="plain"
       refreshing={refreshing}
