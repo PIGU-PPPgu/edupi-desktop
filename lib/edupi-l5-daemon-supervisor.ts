@@ -17,6 +17,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
@@ -151,6 +152,27 @@ function isSafeDirectory(dirPath: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function resolveL5SciencePythonBin(
+  env: Record<string, string | undefined> = process.env,
+  homeDir = os.homedir()
+): string | null {
+  const explicit = env.EDUPI_PYTHON_BIN?.trim();
+  if (explicit) return explicit;
+  if (!homeDir) return null;
+  const candidate =
+    process.platform === "win32"
+      ? path.join(homeDir, ".edupi", "science-venv", "Scripts", "python.exe")
+      : path.join(homeDir, ".edupi", "science-venv", "bin", "python3");
+  try {
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      return candidate;
+    }
+  } catch {
+    // non-fatal: fall back gracefully to pure-JS math verification
+  }
+  return null;
 }
 
 export function resolveL5BuiltinSkillsDir(
@@ -665,7 +687,9 @@ export async function resolveTeacherL5ModelEnv(params: {
 
 function fingerprintModelEnv(
   modelEnv: Record<string, string>,
-  qbContext?: L5QuestionBankContext | null
+  qbContext?: L5QuestionBankContext | null,
+  sciencePythonBin?: string | null,
+  disableSympy = false
 ): string {
   return crypto
     .createHash("sha256")
@@ -680,6 +704,8 @@ function fingerprintModelEnv(
         modelEnv.EDUPI_L5_ALLOW_LOOPBACK || "",
         modelEnv.EDUPI_L5_FALLBACK_REASON || "",
         qbContext ? JSON.stringify(qbContext) : "",
+        sciencePythonBin || "",
+        disableSympy ? "1" : "",
       ])
     )
     .digest("hex");
@@ -746,6 +772,10 @@ async function spawnSupervisedDaemon(
 
   const skillsDir = resolveL5BuiltinSkillsDir(cfg.entrypoint, env);
   const qbContext = buildSanitizedL5QuestionBankContext(cfg.dataRoot);
+  const sciencePythonBin = resolveL5SciencePythonBin(
+    env,
+    env.HOME || env.USERPROFILE || os.homedir()
+  );
 
   const childEnv: NodeJS.ProcessEnv = {
     PATH: env.PATH,
@@ -756,6 +786,7 @@ async function spawnSupervisedDaemon(
     EDUPI_L5_AUTH_TOKEN: entry.authToken,
     ...(skillsDir ? { EDUPI_L5_SKILLS_DIR: skillsDir } : {}),
     ...(qbContext ? { EDUPI_L5_QUESTION_BANK_CONTEXT_JSON: JSON.stringify(qbContext) } : {}),
+    ...(sciencePythonBin ? { EDUPI_PYTHON_BIN: sciencePythonBin } : {}),
     ...(env.EDUPI_L5_DISABLE_SYMPY === "1" ? { EDUPI_L5_DISABLE_SYMPY: "1" } : {}),
     ...modelEnv,
   };
@@ -853,7 +884,16 @@ export async function ensureEduPiL5DaemonTarget(
   const startPromise = (async (): Promise<ActiveL5DaemonTarget | null> => {
     const modelEnv = await resolveTeacherL5ModelEnv({ dataRoot: resolved.dataRoot, env });
     const qbContext = buildSanitizedL5QuestionBankContext(resolved.dataRoot);
-    const configFingerprint = fingerprintModelEnv(modelEnv, qbContext);
+    const sciencePythonBin = resolveL5SciencePythonBin(
+      env,
+      env.HOME || env.USERPROFILE || os.homedir()
+    );
+    const configFingerprint = fingerprintModelEnv(
+      modelEnv,
+      qbContext,
+      sciencePythonBin,
+      env.EDUPI_L5_DISABLE_SYMPY === "1"
+    );
     const existing = entries.get(key);
     if (existing) {
       const processAlive = Boolean(

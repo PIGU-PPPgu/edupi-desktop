@@ -1,8 +1,8 @@
-// Auto-extracted from pinned EduPi Core v2 commit f1663c196a15e8db3fcc2f5f00b298da84854b8e
-// (PIGU-PPPgu/edupi main PR #509: Phase 6 five-layer L4 alignment, working memory, read-only Mastra tools, revising Critic & zero-chrome artifacts)
+// Auto-extracted from pinned EduPi Core v2 commit 98b814234c73c8545088968793a1022d460e969d
+// (PIGU-PPPgu/edupi main PR #510 + #511: Phase 7 L4 speedup/normalizers & Phase 8 math/physics GVR tiering, pure-JS radicals/units & weekend chain deferral)
 // Contains all 47 Core teaching skills, 5 official Core capability packages, 1 core extension (8 tools), 6 modular packages, and 5 Core engines.
 
-export const PINNED_CORE_COMMIT = "f1663c196a15e8db3fcc2f5f00b298da84854b8e";
+export const PINNED_CORE_COMMIT = "98b814234c73c8545088968793a1022d460e969d";
 export const CORE_RUNTIME_EXTENSIONS_COUNT = 1;
 
 export const CORE_V2_ARCHITECTURE = {
