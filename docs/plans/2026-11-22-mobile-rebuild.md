@@ -2790,3 +2790,13 @@
   1. 新建零依赖分段定位模块 `mobile/src/utils/rosterQuickJump.ts`（学号 1–15 / 16–30 / 31–45 / 46+ 自动分段与无学号姓氏兜底）。
   2. `Avatar.tsx` 新增 `ringColor` 关注外环；`(tabs)/classes.tsx` 接入持久化「紧凑/舒适」双密度切换与快捷分段胶囊条。
 - **未验证条件（如实记录）**：夜间 macOS 钥匙串锁屏未执行 TestFlight 上传与真机/模拟器截屏；Windows 构建继续暂停。
+
+---
+
+### M116：班务驾驶舱「今日四项清零进度环」与一键直达缺口（EduPi 1.0.0 Build 103，2026-12-17）
+
+- **状态**：**纯移动端班务视觉减压与进度可视化升级（零数据库迁移）；M-系列全量回归测试、`tsc --noEmit` 与 `eslint --max-warnings 0` 全绿并合入 `main`；TestFlight 上传待钥匙串解锁后随最终版统一上传**。
+- **核心改动**：
+  1. 新建零依赖计算模块 `mobile/src/utils/homeroomCloseoutMetrics.ts`（班主任 4 项清零 / 科任 2 项自适应）。
+  2. 新建纯 SVG 进度环卡片 `mobile/src/components/HomeroomClearanceRingCard.tsx` 并接入 `(tabs)/homeroom.tsx`，支持轻点未完成胶囊一键直达对应处理面板。
+- **未验证条件（如实记录）**：夜间 macOS 钥匙串锁屏未执行 TestFlight 上传与真机/模拟器截屏；Windows 构建继续暂停。
