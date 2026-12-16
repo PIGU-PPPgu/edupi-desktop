@@ -2810,3 +2810,13 @@
   1. 新建零依赖工具 `mobile/src/utils/timetableVisualHelpers.ts`：按学科语义分配 6 套克制暖纸/深炭色系，计算每节上课时刻及当日 `liveSlotId` / `nextSlotId`。
   2. 升级 `WeeklyTimetableGrid.tsx`（左侧时刻标尺、语义色块、正在上/下节高亮与临时调课角标）及 `schedule.tsx` 顶部「今日课序快捷条」。
 - **未验证条件（如实记录）**：夜间 macOS 钥匙串锁屏未执行 TestFlight 上传与真机/模拟器截屏；Windows 构建继续暂停。
+
+---
+
+### M118：全局极速搜索升级——分类筛选胶囊、最近搜索历史与全网搜题直达（EduPi 1.0.0 Build 105，2026-12-17）
+
+- **状态**：**纯移动端极速检索交互精修（零数据库迁移）；M-系列全量回归测试、`tsc --noEmit` 与 `eslint --max-warnings 0` 全绿并合入 `main`；TestFlight 上传待钥匙串解锁后随最终版统一上传**。
+- **核心改动**：
+  1. 新建零依赖工具 `mobile/src/utils/searchHistoryHelpers.ts`（最近搜索去重队列 `appendRecentSearch` 与关键词高亮分段 `splitHighlightSegments`）。
+  2. 升级 `GlobalSearchSheet.tsx`：新增 7 组分类胶囊筛选、持久化最近搜索历史（`edupi_global_search_history_v1`）、关键词高亮汇总与直达「免登录全网搜公开真题」入口。
+- **未验证条件（如实记录）**：夜间 macOS 钥匙串锁屏未执行 TestFlight 上传与真机/模拟器截屏；Windows 构建继续暂停。

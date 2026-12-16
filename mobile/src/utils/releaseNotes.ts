@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 104;
+  return 105;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 105,
+    version: '1.0.0',
+    date: '2026-12-17',
+    title: '全局极速搜索升级：分类筛选胶囊、最近搜索历史与直达全网公开搜题',
+    summary:
+      '夜间 UI/美观/易用性十连优化第 8 版：重构首页全局极速搜索体验——顶部新增「全部 / 学生 / 任务 / 技能 / 对话 / 课表 / 材料」分类筛选胶囊并实时显示每类命中数；本机记住最近 6 次搜索词支持一键复搜或清空；搜索结果底部新增一键「免登录全网搜公开真题」直达入口。',
+    highlights: [
+      {
+        icon: 'line.3.horizontal.decrease.circle',
+        title: '7 组分类筛选胶囊 + 关键词命中高亮统计',
+        desc: '结果多时一点切换到「学生」「任务」或「对话」，精准缩小范围不翻屏。',
+      },
+      {
+        icon: 'clock.arrow.circlepath',
+        title: '本机最近搜索历史 + 一键直达全网公开搜题',
+        desc: '常用关键词自动留存随时复搜，工作区搜不到时一键延伸到全网公开题库。',
+      },
+    ],
+  },
   {
     build_number: 104,
     version: '1.0.0',
