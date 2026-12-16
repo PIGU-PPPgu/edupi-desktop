@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 100;
+  return 101;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 101,
+    version: '1.0.0',
+    date: '2026-12-17',
+    title: 'AI 对话阅读美学升级：2×2 场景启动卡、底栏一键「排版 PDF」与清晰回底胶囊',
+    summary:
+      '夜间 UI/美观/易用性十连优化第 4 版：空白新对话页升级为 2×2 编辑风场景启动卡片（全网免登录组卷 / 40 分钟教案 / 薄弱点变式练 / 高情商家长沟通）；长篇助手回复底栏常驻轻巧「排版 PDF」快捷胶囊；上滑阅读历史消息时显示更清晰的「回到最新 ↓」悬浮条。',
+    highlights: [
+      {
+        icon: 'square.grid.2x2.fill',
+        title: '空白新对话升级 2×2 高频场景启动卡',
+        desc: '点卡片直达免登录组卷台，或一键填充教案、变式练与家长沟通专业指令。',
+      },
+      {
+        icon: 'doc.richtext',
+        title: '长篇回复底栏常驻「排版 PDF」胶囊 + 清晰「回到最新」条',
+        desc: '读完长答案顺手一点即排 A4 打印版 PDF；翻看上文时悬浮胶囊更醒目易按。',
+      },
+    ],
+  },
   {
     build_number: 100,
     version: '1.0.0',

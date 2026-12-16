@@ -622,10 +622,44 @@ export const ChatMessageBubble = React.memo(function ChatMessageBubble({
                 }
               });
             }}
-            style={styles.msgFooterBtn}>
+            style={({ pressed }) => [
+              styles.msgFooterBtn,
+              {
+                backgroundColor: pressed ? colors.surfaceSoft : 'transparent',
+                borderRadius: radii.pill,
+              },
+            ]}>
             <SymbolIcon name="doc.on.doc" size={13} color={colors.textMuted} />
             <Text style={[typography.caption2, { color: colors.textMuted }]}>复制</Text>
           </Pressable>
+
+          {generatedFiles.length === 0 &&
+          !hasPendingTurn &&
+          (cleanAnswerMarkdown || msg.content).length >= 240 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="将此回复直接排版成印刷版 PDF"
+              hitSlop={6}
+              onPress={() => {
+                triggerLightHaptic();
+                onQuickConvert(
+                  '请直接把上一条内容整理并排版为一份干净的 A4 黑白印刷版 PDF (.pdf) 成品卡片，不要重复粘贴全文。',
+                );
+              }}
+              style={({ pressed }) => [
+                styles.msgFooterPillBtn,
+                {
+                  backgroundColor: pressed ? colors.accentSoft : colors.surfaceSoft,
+                  borderColor: colors.border,
+                  borderRadius: radii.pill,
+                },
+              ]}>
+              <SymbolIcon name="doc.richtext" size={12} color={colors.accent} />
+              <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
+                排版 PDF
+              </Text>
+            </Pressable>
+          ) : null}
 
           <Pressable
             accessibilityRole="button"
@@ -943,6 +977,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+  },
+  msgFooterPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3.5,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   convertChipScroll: {
     flexDirection: 'row',
