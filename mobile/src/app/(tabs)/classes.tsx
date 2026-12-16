@@ -1,4 +1,5 @@
 import { type Href, useRouter } from 'expo-router';
+import * as SecureStore from 'expo-secure-store';
 import { type SFSymbol } from 'expo-symbols';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -39,6 +40,11 @@ import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
 import { subscribeTabScrollToTop } from '@/utils/tabScrollToTop';
 import {
+  buildRosterQuickBuckets,
+  filterRosterByBucket,
+  type RosterDensityMode,
+} from '@/utils/rosterQuickJump';
+import {
   Avatar,
   Button,
   Card,
@@ -64,6 +70,8 @@ import {
 type StudentFilterMode = 'all' | 'focus' | 'unified' | 'tagged';
 type StudentSortMode = 'no' | 'name' | 'points';
 
+const ROSTER_DENSITY_STORE_KEY = 'edupi_roster_density_v1';
+
 export default function ClassesScreen() {
   const { colors, radii, spacing, typography } = useTheme();
   const insets = useSafeAreaInsets();
@@ -87,6 +95,31 @@ export default function ClassesScreen() {
   const [selectedClass, setSelectedClass] = useState<string>('ALL');
   const [filterMode, setFilterMode] = useState<StudentFilterMode>('all');
   const [sortMode, setSortMode] = useState<StudentSortMode>('no');
+  const [rosterDensity, setRosterDensity] = useState<RosterDensityMode>('comfort');
+  const [quickBucket, setQuickBucket] = useState<string>('ALL');
+
+  useEffect(() => {
+    let active = true;
+    void SecureStore.getItemAsync(ROSTER_DENSITY_STORE_KEY)
+      .then((raw) => {
+        if (active && (raw === 'compact' || raw === 'comfort')) {
+          setRosterDensity(raw);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const toggleRosterDensity = () => {
+    triggerSelectionHaptic();
+    setRosterDensity((prev) => {
+      const next: RosterDensityMode = prev === 'comfort' ? 'compact' : 'comfort';
+      void SecureStore.setItemAsync(ROSTER_DENSITY_STORE_KEY, next).catch(() => {});
+      return next;
+    });
+  };
 
   const [accountOpen, setAccountOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
@@ -217,10 +250,21 @@ export default function ClassesScreen() {
     wslh.linked,
   ]);
 
-  const paginatedStudents = usePaginatedList(filteredStudents, {
-    initialSize: 15,
-    pageSize: 15,
-    resetKey: `${effectiveSelectedClass}|${filterMode}|${sortMode}|${search.trim()}`,
+  const quickBuckets = useMemo(
+    () => buildRosterQuickBuckets(filteredStudents),
+    [filteredStudents],
+  );
+  const effectiveBucket =
+    quickBucket !== 'ALL' && !quickBuckets.some((b) => b.key === quickBucket) ? 'ALL' : quickBucket;
+  const displayedStudents = useMemo(
+    () => filterRosterByBucket(filteredStudents, effectiveBucket),
+    [effectiveBucket, filteredStudents],
+  );
+
+  const paginatedStudents = usePaginatedList(displayedStudents, {
+    initialSize: rosterDensity === 'compact' ? 24 : 15,
+    pageSize: 20,
+    resetKey: `${effectiveSelectedClass}|${filterMode}|${sortMode}|${effectiveBucket}|${search.trim()}`,
   });
 
   const cycleSort = () => {
@@ -513,6 +557,37 @@ export default function ClassesScreen() {
 
         <Pressable
           accessibilityRole="button"
+          accessibilityLabel="切换名单紧凑或舒适视图"
+          onPress={toggleRosterDensity}
+          style={({ pressed }) => [
+            styles.sortBtn,
+            {
+              backgroundColor:
+                rosterDensity === 'compact' ? colors.accentSoft : colors.surfaceSoft,
+              borderColor: rosterDensity === 'compact' ? colors.accentBorder : colors.separator,
+              borderRadius: radii.sm,
+              opacity: pressed ? 0.72 : 1,
+            },
+          ]}>
+          <SymbolIcon
+            name={rosterDensity === 'compact' ? 'list.bullet' : 'rectangle.grid.1x2'}
+            size={11}
+            color={rosterDensity === 'compact' ? colors.accent : colors.textMuted}
+          />
+          <Text
+            style={[
+              typography.caption1,
+              {
+                color: rosterDensity === 'compact' ? colors.accent : colors.textMuted,
+                fontWeight: '600',
+              },
+            ]}>
+            {rosterDensity === 'compact' ? '紧凑' : '舒适'}
+          </Text>
+        </Pressable>
+
+        <Pressable
+          accessibilityRole="button"
           accessibilityLabel="切换学生排序方式"
           onPress={cycleSort}
           style={({ pressed }) => [
@@ -530,6 +605,51 @@ export default function ClassesScreen() {
           </Text>
         </Pressable>
       </View>
+
+      {/* M115: Quick-Jump Buckets for Large Rosters */}
+      {!search.trim() && quickBuckets.length > 1 ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filterRow}>
+          {[
+            { key: 'ALL', label: `全部 ${filteredStudents.length}` },
+            ...quickBuckets.map((b) => ({ key: b.key, label: b.label })),
+          ].map((bk) => {
+            const active = effectiveBucket === bk.key;
+            return (
+              <Pressable
+                key={bk.key}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  setQuickBucket(bk.key);
+                }}
+                style={[
+                  styles.quickBucketChip,
+                  {
+                    borderRadius: radii.pill,
+                    backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
+                    borderColor: active ? colors.accentBorder : colors.separator,
+                  },
+                ]}>
+                <Text
+                  style={[
+                    typography.caption2,
+                    {
+                      color: active ? colors.accent : colors.textMuted,
+                      fontWeight: active ? '700' : '500',
+                      fontVariant: ['tabular-nums'],
+                    },
+                  ]}>
+                  {bk.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      ) : null}
 
       {!isWslhPrimary && classes.length > 1 ? (
         <ScrollView
@@ -699,16 +819,25 @@ export default function ClassesScreen() {
               style={({ pressed }) => [
                 styles.studentItem,
                 {
+                  paddingVertical: rosterDensity === 'compact' ? 7 : 12,
                   borderBottomColor: colors.separator,
                   backgroundColor: pressed ? colors.surfaceSoft : colors.canvasPlain,
                 },
               ]}>
-              <Avatar name={item.name} seed={item.routeId} size={38} />
+              <Avatar
+                name={item.name}
+                seed={item.routeId}
+                size={rosterDensity === 'compact' ? 28 : 38}
+                ringColor={hasRisk ? colors.accent : undefined}
+              />
               <View style={styles.studentMain}>
                 <View style={styles.studentTop}>
                   <Text
                     numberOfLines={1}
-                    style={[typography.body, { color: colors.text, fontWeight: '600' }]}>
+                    style={[
+                      rosterDensity === 'compact' ? typography.subheadline : typography.body,
+                      { color: colors.text, fontWeight: '600' },
+                    ]}>
                     {item.name}
                   </Text>
                   <Text
@@ -718,9 +847,9 @@ export default function ClassesScreen() {
                     ]}>
                     {seatOrNo}
                   </Text>
-                  {hasRisk ? <Pill label="关注" tone="accent" /> : null}
+                  {hasRisk ? <Pill label="关注" tone="accent" size="sm" /> : null}
                 </View>
-                {item.snippet || item.tags.length > 0 ? (
+                {rosterDensity !== 'compact' && (item.snippet || item.tags.length > 0) ? (
                   <Text
                     numberOfLines={1}
                     style={[typography.footnote, { color: colors.textMuted }]}>
@@ -1036,5 +1165,10 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 6,
     marginTop: 2,
+  },
+  quickBucketChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 4.5,
+    borderWidth: StyleSheet.hairlineWidth,
   },
 });
