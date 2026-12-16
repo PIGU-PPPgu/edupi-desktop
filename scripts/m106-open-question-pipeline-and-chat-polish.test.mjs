@@ -35,10 +35,35 @@ test('M106-1: edupi-doc-studio.py URL cleaner, gated-domain skipper & gated-cont
       '-B',
       '-c',
       `
-import importlib.util, json
-spec = importlib.util.spec_from_file_location("doc_studio", ${JSON.stringify(path.join(ROOT, 'scripts/edupi-doc-studio.py'))})
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
+import ast, importlib.util, json, re, types, urllib.parse
+studio_path = ${JSON.stringify(path.join(ROOT, 'scripts/edupi-doc-studio.py'))}
+try:
+    spec = importlib.util.spec_from_file_location("doc_studio", studio_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+except ModuleNotFoundError:
+    # Bare CI runners without server venv deps (lxml/matplotlib/docx) still test the real stdlib URL/gate helpers via AST extraction.
+    with open(studio_path, "r", encoding="utf-8") as fh:
+        tree = ast.parse(fh.read(), filename=studio_path)
+    wanted = {
+        "_GATED_QUESTION_HOST_HINTS",
+        "_GATED_PATH_HINTS",
+        "_GATED_CONTENT_RE",
+        "_clean_public_url",
+        "_is_gated_question_url",
+        "_looks_like_gated_content",
+    }
+    picked = []
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in wanted:
+            picked.append(node)
+        elif isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id in wanted for t in node.targets
+        ):
+            picked.append(node)
+    ns = {"re": re, "urllib": urllib}
+    exec(compile(ast.Module(body=picked, type_ignores=[]), studio_path, "exec"), ns)
+    mod = types.SimpleNamespace(**ns)
 print(json.dumps({
   "clean": mod._clean_public_url("https://example.edu.cn/math/1.html?utm_source=openai&page=2"),
   "gated_jyeoo": mod._is_gated_question_url("https://www.jyeoo.com/math/ques/detail/abc"),
