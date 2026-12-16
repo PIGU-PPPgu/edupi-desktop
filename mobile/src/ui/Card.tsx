@@ -55,7 +55,12 @@ export function Card({
           ? colors.accentSoft
           : colors.surface;
 
-  const borderColor = variant === 'tinted' ? colors.accentBorder : colors.border;
+  const borderColor =
+    variant === 'tinted'
+      ? colors.accentBorder
+      : variant === 'elevated' && isDark
+        ? colors.borderStrong
+        : colors.border;
 
   const padValue =
     padding === 'none'
@@ -70,11 +75,18 @@ export function Card({
     !isDark && variant === 'elevated'
       ? {
           shadowColor: colors.shadowColor,
-          shadowOffset: { width: 0, height: 2 },
-          shadowOpacity: 0.05,
-          shadowRadius: 8,
+          shadowOffset: { width: 0, height: 3 },
+          shadowOpacity: 0.065,
+          shadowRadius: 10,
         }
-      : {};
+      : isDark && variant === 'elevated'
+        ? {
+            shadowColor: '#000000',
+            shadowOffset: { width: 0, height: 4 },
+            shadowOpacity: 0.28,
+            shadowRadius: 10,
+          }
+        : {};
 
   const containerStyle: StyleProp<ViewStyle> = [
     styles.base,

@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 98;
+  return 99;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 99,
+    version: '1.0.0',
+    date: '2026-12-17',
+    title: '核心控件触感与视觉精修：滑动柔底 TabBar、磨砂浮层顶栏、可点关闭 Toast 与搜索聚焦态',
+    summary:
+      '夜间 UI/美观/易用性十连优化第 2 版：全面打磨每日触碰最多的基础控件——底部 5-Tab 新增柔和强调色滑动底衬胶囊；浮层 Sheet 升级磨砂顶栏与副标题支持；顶部提示 Toast 支持轻点即关与带快捷操作按钮；搜索框聚焦时清晰高亮边框与图标，深浅色悬浮卡片层次更通透。',
+    highlights: [
+      {
+        icon: 'dock.rectangle',
+        title: '底部 5-Tab 柔和滑动胶囊底衬与强调色选中态',
+        desc: '切页时柔底胶囊弹簧顺滑跟随，选中页签辨识度更高且不刺眼。',
+      },
+      {
+        icon: 'bell.badge',
+        title: '顶部提示 Toast 支持轻点即关与内联操作按钮',
+        desc: '不再遮挡顶部操作，轻点即可提前收起提示并支持撤销/直达动作扩展。',
+      },
+      {
+        icon: 'square.stack.3d.up',
+        title: 'Sheet 磨砂顶栏、SearchField 聚焦态与 Card 双层深浅层次',
+        desc: '浮层面板顶栏更具通透质感，深色模式悬浮卡片边缘更利落，搜索框聚焦一眼定位。',
+      },
+    ],
+  },
   {
     build_number: 98,
     version: '1.0.0',

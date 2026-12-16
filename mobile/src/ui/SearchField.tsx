@@ -27,17 +27,17 @@ export function SearchField({
       style={[
         styles.root,
         {
-          backgroundColor: colors.surfaceSoft,
-          borderRadius: radii.sm + 2,
-          borderColor: focused ? colors.borderStrong : 'transparent',
+          backgroundColor: focused ? colors.surface : colors.surfaceSoft,
+          borderRadius: radii.md,
+          borderColor: focused ? colors.accentBorder : colors.separator,
         },
         style,
       ]}>
       <SymbolIcon
         name="magnifyingglass"
         size={15}
-        color={colors.textDim}
-        weight="medium"
+        color={focused ? colors.accent : colors.textDim}
+        weight={focused ? 'semibold' : 'medium'}
       />
       <TextInput
         value={value}
@@ -78,9 +78,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    minHeight: 40,
+    minHeight: 42,
     paddingHorizontal: 12,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: 1,
   },
   input: {
     flex: 1,

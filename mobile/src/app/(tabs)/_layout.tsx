@@ -115,7 +115,7 @@ function TabBarItem({
         <SymbolIcon
           name={isFocused ? spec.activeIcon : spec.icon}
           size={20}
-          color={isFocused ? colors.text : colors.textDim}
+          color={isFocused ? colors.accent : colors.textDim}
           weight={isFocused ? 'semibold' : 'regular'}
         />
         {badgeCount > 0 ? (
@@ -138,7 +138,7 @@ function TabBarItem({
           styles.tabLabel,
           {
             color: isFocused ? colors.text : colors.textDim,
-            fontWeight: isFocused ? '600' : '400',
+            fontWeight: isFocused ? '700' : '500',
           },
         ]}>
         {spec.label}
@@ -218,8 +218,11 @@ function NotionTabBar({ state, emitter, navigateToTab }: ExpoTabBarProps) {
           ]}>
           <View
             style={[
-              styles.indicatorBar,
-              { backgroundColor: colors.accent },
+              styles.indicatorPillow,
+              {
+                backgroundColor: colors.accentSoft,
+                borderColor: colors.accentBorder,
+              },
             ]}
           />
         </RNAnimated.View>
@@ -290,20 +293,22 @@ const styles = StyleSheet.create({
   },
   indicatorTrack: {
     position: 'absolute',
-    top: 0,
+    top: 6,
     left: 0,
     alignItems: 'center',
-    zIndex: 2,
+    zIndex: 0,
   },
-  indicatorBar: {
-    width: 24,
-    height: 2,
-    borderRadius: 1,
+  indicatorPillow: {
+    width: 58,
+    height: 44,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingTop: 8,
+    paddingTop: 6,
+    zIndex: 1,
   },
   tabItem: {
     flex: 1,

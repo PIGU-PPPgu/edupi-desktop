@@ -1,3 +1,4 @@
+import { BlurView } from 'expo-blur';
 import React, { useRef } from 'react';
 import {
   Modal,
@@ -19,6 +20,7 @@ import { useKeyboardOverlap } from './useKeyboardOverlap';
 interface SheetProps {
   visible: boolean;
   title: string;
+  subtitle?: string;
   onClose: () => void;
   children: React.ReactNode;
   trailingLabel?: string;
@@ -30,6 +32,7 @@ interface SheetProps {
 export function Sheet({
   visible,
   title,
+  subtitle,
   onClose,
   children,
   trailingLabel,
@@ -37,7 +40,7 @@ export function Sheet({
   trailingDisabled = false,
   scrollable = true,
 }: SheetProps) {
-  const { colors, spacing, typography } = useTheme();
+  const { colors, isDark, spacing, typography } = useTheme();
   const insets = useSafeAreaInsets();
   const rootRef = useRef<React.ComponentRef<typeof View>>(null);
   const keyboardOverlap = useKeyboardOverlap(rootRef);
@@ -59,7 +62,19 @@ export function Sheet({
           },
         ]}>
         <SheetToastOverlay />
-        <View style={[styles.header, { borderBottomColor: colors.separator }]}>
+        <View
+          style={[
+            styles.header,
+            {
+              borderBottomColor: colors.separator,
+              backgroundColor: colors.glassTint,
+            },
+          ]}>
+          <BlurView
+            intensity={60}
+            tint={isDark ? 'dark' : 'light'}
+            style={StyleSheet.absoluteFill}
+          />
           <View style={styles.grabberRow}>
             <View style={[styles.grabber, { backgroundColor: colors.borderStrong }]} />
           </View>
@@ -72,15 +87,30 @@ export function Sheet({
                 triggerLightHaptic();
                 onClose();
               }}
-              style={[styles.closePill, { backgroundColor: colors.surfaceSoft }]}>
+              style={({ pressed }) => [
+                styles.closePill,
+                {
+                  backgroundColor: colors.surfaceSoft,
+                  opacity: pressed ? 0.72 : 1,
+                },
+              ]}>
               <SymbolIcon name="xmark" size={13} color={colors.textMuted} weight="semibold" />
             </Pressable>
 
-            <Text
-              numberOfLines={1}
-              style={[typography.headline, styles.title, { color: colors.text }]}>
-              {title}
-            </Text>
+            <View style={styles.titleBlock}>
+              <Text
+                numberOfLines={1}
+                style={[typography.headline, styles.title, { color: colors.text }]}>
+                {title}
+              </Text>
+              {subtitle ? (
+                <Text
+                  numberOfLines={1}
+                  style={[typography.caption2, { color: colors.textMuted, textAlign: 'center' }]}>
+                  {subtitle}
+                </Text>
+              ) : null}
+            </View>
 
             <View style={styles.trailingSlot}>
               {trailingLabel && onTrailingPress ? (
@@ -141,6 +171,7 @@ const styles = StyleSheet.create({
   },
   header: {
     borderBottomWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
   },
   grabberRow: {
     alignItems: 'center',
@@ -166,8 +197,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  title: {
+  titleBlock: {
     flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 1,
+  },
+  title: {
     textAlign: 'center',
   },
   trailingSlot: {

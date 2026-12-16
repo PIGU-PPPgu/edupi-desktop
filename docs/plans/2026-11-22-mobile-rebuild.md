@@ -2750,3 +2750,13 @@
   1. 新建零依赖字号缩放引擎 `mobile/src/utils/typographyScale.ts`（`compact` 0.93× / `standard` 1.00× / `comfort` 1.09×），接入 `useTheme.tsx` 并持久化至 `SecureStore`（`edupi_font_scale_preset_v1`），实时作用于全 App 字体与行高。
   2. 升级 `AccountSheet.tsx` 外观面板，新增三档「全局阅读字号」切换与「实时外观预览」仿真教学卡片；在 `settings.tsx` 外观摘要中同步展示当前字号档位。
 - **未验证条件（如实记录）**：面向 `generic/platform=iOS` 真机归档上传 TestFlight，未启动本地模拟器 UI 截屏；Windows 构建继续暂停。
+
+---
+
+### M112：核心控件触感与视觉精修（EduPi 1.0.0 Build 99，2026-12-17）
+
+- **状态**：**纯移动端核心基础控件精修（零数据库迁移）；M-系列全量 57/57 回归测试、`tsc --noEmit` 与 `eslint --max-warnings 0` 全绿；`EduPi 1.0.0 (99)` 已完成 Release 归档、三目标 plist、严格代码签名与 Hermes 符号验真；因夜间 macOS 自动锁屏导致钥匙串锁定（`errSecInteractionNotAllowed -25308`），App Store Connect 上传暂挂、未登记 `edupi.app_releases`，代码已清理构建产物并合入 `main`，待解锁后统一随最终版上传 TestFlight**。
+- **核心改动**：
+  1. 底部 TabBar（`(tabs)/_layout.tsx`）升级柔和滑动胶囊底衬（`indicatorPillow`）与强调色图标高亮。
+  2. `Toast.tsx` 升级支持轻点即关（`dismissToast`）及可选内联操作按钮（`ToastActionOptions`）；`Sheet.tsx` 新增 `BlurView` 磨砂顶栏、按压反馈关闭按钮与可选副标题；`SearchField.tsx` 增加聚焦强调边框与高亮放大镜；`Card.tsx` 优化深浅模式双层阴影与轮廓层次。
+- **未验证条件（如实记录）**：面向 `generic/platform=iOS` 真机归档上传 TestFlight，未启动本地模拟器 UI 截屏；Windows 构建继续暂停。
