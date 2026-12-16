@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { type MobileCalendarItem, type MobileTimetableItem } from '@/api';
 import { fetchTempScheduleOverrides } from '@/api/l4AndSpace';
@@ -28,6 +28,10 @@ import {
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import { formatDeliverableBadge } from '@/utils/calendarMerge';
+import {
+  computeTodaySlotHighlights,
+  formatPeriodStartTime,
+} from '@/utils/timetableVisualHelpers';
 import { useTheme } from '@/theme';
 import {
   Button,
@@ -217,6 +221,15 @@ export default function ScheduleScreen() {
     const jsDay = new Date().getDay();
     return jsDay === 0 ? 7 : jsDay;
   })();
+
+  const todaySlotHighlights = useMemo(() => {
+    const now = new Date();
+    return computeTodaySlotHighlights(
+      displayTimetable,
+      todayWeekday,
+      now.getHours() * 60 + now.getMinutes(),
+    );
+  }, [displayTimetable, todayWeekday]);
 
   const groupedTimetable = useMemo(() => {
     const groups = new Map<number, MobileTimetableItem[]>();
@@ -599,6 +612,78 @@ export default function ScheduleScreen() {
           <View style={{ gap: spacing.lg }}>
             {timetable.length > 0 ? (
               <View style={{ gap: spacing.sm }}>
+                {/* M117: Today's Quick Lesson Sequence Strip */}
+                {todaySlotHighlights.todaySlots.length > 0 ? (
+                  <View style={{ gap: 6 }}>
+                    <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
+                      {`今日课序（共 ${todaySlotHighlights.todaySlots.length} 节 · 点开直达备课卡）`}
+                    </Text>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={{ gap: 7 }}>
+                      {todaySlotHighlights.todaySlots.map((slot) => {
+                        const isLive = slot.id === todaySlotHighlights.liveSlotId;
+                        const isNext = !isLive && slot.id === todaySlotHighlights.nextSlotId;
+                        const startClock = formatPeriodStartTime(Number(slot.period ?? 0));
+                        return (
+                          <Pressable
+                            key={`today-strip-${slot.id}`}
+                            accessibilityRole="button"
+                            onPress={() => {
+                              triggerSelectionHaptic();
+                              setSelectedSlot(slot);
+                            }}
+                            style={{
+                              paddingHorizontal: 11,
+                              paddingVertical: 7,
+                              borderRadius: radii.md,
+                              borderWidth: isLive || isNext ? 1 : StyleSheet.hairlineWidth,
+                              borderColor: isLive
+                                ? colors.accent
+                                : isNext
+                                  ? colors.accentBorder
+                                  : colors.border,
+                              backgroundColor: isLive
+                                ? colors.accentSoft
+                                : colors.surface,
+                              gap: 2,
+                              minWidth: 108,
+                            }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                              <Text
+                                style={[
+                                  typography.caption2,
+                                  {
+                                    color: isLive || isNext ? colors.accent : colors.textDim,
+                                    fontWeight: '700',
+                                    fontVariant: ['tabular-nums'],
+                                  },
+                                ]}>
+                                {`第${slot.period ?? ''}节${startClock ? ` · ${startClock}` : ''}`}
+                              </Text>
+                              {isLive ? (
+                                <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+                                  正在上
+                                </Text>
+                              ) : isNext ? (
+                                <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
+                                  下节
+                                </Text>
+                              ) : null}
+                            </View>
+                            <Text
+                              numberOfLines={1}
+                              style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                              {[slot.subject || '课程', slot.class_name].filter(Boolean).join(' · ')}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </ScrollView>
+                  </View>
+                ) : null}
+
                 <View style={styles.viewToggleRow}>
                   <Text
                     style={[
