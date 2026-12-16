@@ -9,7 +9,17 @@ import { createRequire } from "node:module";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const require = createRequire(import.meta.url);
-const ts = require(path.join(ROOT, "mobile/node_modules/typescript"));
+function loadTs() {
+  for (const candidate of ["typescript", path.join(ROOT, "mobile/node_modules/typescript")]) {
+    try {
+      return require(candidate);
+    } catch {
+      // next
+    }
+  }
+  throw new Error("typescript module not found");
+}
+const ts = loadTs();
 
 function loadTsModule(relPath, customMocks = {}) {
   const fullPath = path.join(ROOT, relPath);

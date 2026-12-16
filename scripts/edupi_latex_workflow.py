@@ -31,7 +31,10 @@ import uuid
 from functools import lru_cache
 from typing import Any, Callable, Generator
 
-from lxml import etree
+try:
+    from lxml import etree
+except ImportError:
+    etree = None
 
 try:
     import latex2mathml.converter as _l2m_converter
@@ -58,7 +61,7 @@ _STRUCTURAL_MATH_RE = re.compile(
 # ============================================================================
 
 def has_omml_support() -> bool:
-    return _l2m_converter is not None and _mathml2omml is not None
+    return etree is not None and _l2m_converter is not None and _mathml2omml is not None
 
 
 def has_xelatex_support() -> bool:
@@ -1305,12 +1308,22 @@ def _build_school_latex_preamble(spec: dict[str, Any], title: str) -> str:
     if header_text or show_footer:
         esc_hdr = _escape_latex_plain_chars(header_text)
         esc_title = _escape_latex_plain_chars(title[:36])
+        fancy_head = (
+            f"\\fancyhead[L]{{\\small {esc_hdr}}}\\fancyhead[R]{{\\small\\itshape {esc_title}}}"
+            if header_text
+            else ""
+        )
+        fancy_foot = (
+            r"\fancyfoot[C]{\small 第~\thepage~页\quad 共~\pageref{LastPage}~页}"
+            if show_footer
+            else ""
+        )
         hdr_block = f"""\\pagestyle{{fancy}}
 \\fancyhf{{}}
 \\renewcommand{{\\headrulewidth}}{{{'0.4pt' if header_text else '0pt'}}}
 \\renewcommand{{\\footrulewidth}}{{0pt}}
-{f'\\fancyhead[L]{{\\small {esc_hdr}}}\\fancyhead[R]{{\\small\\itshape {esc_title}}}' if header_text else ''}
-{r'\fancyfoot[C]{\small 第~\thepage~页\quad 共~\pageref{LastPage}~页}' if show_footer else ''}"""
+{fancy_head}
+{fancy_foot}"""
     else:
         hdr_block = r"\pagestyle{empty}"
 
@@ -2173,7 +2186,8 @@ def structured_plan_to_markdown(plan: dict[str, Any], spec: dict[str, Any] | Non
             kind = _effective_question_kind(str(it.get("kind") or "essay"), stem, opts, subs)
             md_lines.append(f"{num}. {stem}")
             if opts:
-                md_lines.append("   ".join(f"{chr(65 + k)}. {re.sub(r'^[A-Da-d][\\.．、\\)）]\\s*', '', o)}" for k, o in enumerate(opts[:4])))
+                opt_prefix_pat = r"^[A-Da-d][\\.．、\\)）]\\s*"
+                md_lines.append("   ".join(f"{chr(65 + k)}. {re.sub(opt_prefix_pat, '', o)}" for k, o in enumerate(opts[:4])))
             for k, sb in enumerate(subs, start=1):
                 md_lines.append(f"({k}) {sb}")
             bl = it.get("blank_lines")
@@ -3637,14 +3651,24 @@ def run_teaching_doc_workflow_stream(
                 "4. 若是课时学案（study_guide），包含 `box`（探究/定义归纳框）和 `table`（列表分析表）；若是分层作业/计算专项，把每道计算题标为 `kind: \"calc\"`（排版师会自动将相邻两道计算题左右并排排版！）；选择题题干末尾加 `（　　）`，把 4 个选项放进 `options` 数组（不要带 A./B. 前缀，排版师会自动 4 列/2x2 横排！）。\n"
                 "5. 严禁在 `sections` 中新建名为「参考答案」的板块！系统会自动汇总每道题的 `answer` 与 `solution` 另起独立参考答案页。"
             )
+            ref_mat_block = (
+                "【老师提供的参考材料/真题/薄弱点】\n" + reference_material[:16000]
+                if reference_material
+                else ""
+            )
+            pre_md_block = (
+                "【已整理的完整正文/题目草稿（请全部忠实转为下方 JSON sections，严禁返回空 sections）】\n" + pre_md[:16000]
+                if pre_md
+                else ""
+            )
             planner_user = f"""请按以下老师要求规划完整教学文档结构与题目（输出严格 JSON）：
 【老师要求】{req_prompt}
 【标题提示】{title_hint or "请根据课题拟定简洁学校标题"}
 【模板分类】{template_category}（模板名：{template_name or "学校黑白印刷默认"}）
 【参考模板骨架与习惯】
 {template_content[:1400] if template_content else "纯黑白印刷、纯空行留白、零横线、不加解：、独立答案页。"}
-{f"【老师提供的参考材料/真题/薄弱点】\n{reference_material[:16000]}" if reference_material else ""}
-{f"【已整理的完整正文/题目草稿（请全部忠实转为下方 JSON sections，严禁返回空 sections）】\n{pre_md[:16000]}" if pre_md else ""}
+{ref_mat_block}
+{pre_md_block}
 
 输出 JSON 结构：
 {{
