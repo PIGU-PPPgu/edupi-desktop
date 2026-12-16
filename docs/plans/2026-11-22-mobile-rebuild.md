@@ -2760,3 +2760,13 @@
   1. 底部 TabBar（`(tabs)/_layout.tsx`）升级柔和滑动胶囊底衬（`indicatorPillow`）与强调色图标高亮。
   2. `Toast.tsx` 升级支持轻点即关（`dismissToast`）及可选内联操作按钮（`ToastActionOptions`）；`Sheet.tsx` 新增 `BlurView` 磨砂顶栏、按压反馈关闭按钮与可选副标题；`SearchField.tsx` 增加聚焦强调边框与高亮放大镜；`Card.tsx` 优化深浅模式双层阴影与轮廓层次。
 - **未验证条件（如实记录）**：面向 `generic/platform=iOS` 真机归档上传 TestFlight，未启动本地模拟器 UI 截屏；Windows 构建继续暂停。
+
+---
+
+### M113：百版里程碑——首页「今日教学进度环」与课节进度胶囊条（EduPi 1.0.0 Build 100，2026-12-17）
+
+- **状态**：**纯移动端首页视觉与节奏精修（零数据库迁移）；M-系列全量 59/59 回归测试、`tsc --noEmit` 与 `eslint --max-warnings 0` 全绿，已合入 `main`；TestFlight 上传待 macOS 锁屏钥匙串解锁后随最终版统一上传登记**。
+- **核心改动**：
+  1. 新建零依赖计算模块 `mobile/src/utils/todayRhythmMetrics.ts` 汇总今日已上课节、当前/下节课索引与任务完成比。
+  2. 新建纯 SVG 组件 `mobile/src/components/TodayProgressRing.tsx` 并接入 `(tabs)/index.tsx` 首页焦点卡片，轻点进度环直达任务板、轻点课节条直达周课表。
+- **未验证条件（如实记录）**：夜间 macOS 钥匙串锁屏未执行 TestFlight 上传与真机/模拟器截屏；Windows 构建继续暂停。
