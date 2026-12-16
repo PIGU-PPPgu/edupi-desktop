@@ -46,6 +46,7 @@ import {
   useToast,
 } from '@/ui';
 import { formatPeriodLabel, formatWeekdayLabel, getTodayIso } from '@/utils/date';
+import { buildHomeworkVariantPdfPrompt } from '@/utils/studentDossierHelpers';
 
 export type QuickSnapScene = 'board' | 'homework' | 'notice' | 'roster' | 'standard';
 
@@ -160,6 +161,9 @@ export function QuickSnapSheet({
   const [assetName, setAssetName] = useState<string>('upload.jpg');
   const [assetMime, setAssetMime] = useState<string>('image/jpeg');
   const [assetSize, setAssetSize] = useState<number | null>(null);
+  const [extraImages, setExtraImages] = useState<
+    { uri: string; name: string; mime: string; size: number | null }[]
+  >([]);
   const [note, setNote] = useState('');
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(
     todayTimetable[0]?.id ?? null,
@@ -192,12 +196,13 @@ export function QuickSnapSheet({
     setAssetName('upload.jpg');
     setAssetMime('image/jpeg');
     setAssetSize(null);
+    setExtraImages([]);
     setNote('');
     setGraphSnapResult(null);
     onClose();
   };
 
-  const handleCapture = async (useCamera: boolean) => {
+  const handleCapture = async (useCamera: boolean, appendMode = false) => {
     triggerLightHaptic();
     try {
       if (useCamera) {
@@ -213,10 +218,20 @@ export function QuickSnapSheet({
         if (!res.canceled && res.assets[0]?.uri) {
           const asset = res.assets[0];
           const fname = asset.fileName || `edupi-snap-${Date.now()}.jpg`;
-          setAssetUri(asset.uri);
-          setAssetName(fname);
-          setAssetMime(inferUploadMime(fname, asset.mimeType || 'image/jpeg'));
-          setAssetSize(asset.fileSize ?? null);
+          const fmime = inferUploadMime(fname, asset.mimeType || 'image/jpeg');
+          if (appendMode && assetUri && assetIsImage) {
+            setExtraImages((prev) =>
+              prev.length >= 3
+                ? prev
+                : [...prev, { uri: asset.uri, name: fname, mime: fmime, size: asset.fileSize ?? null }],
+            );
+          } else {
+            setAssetUri(asset.uri);
+            setAssetName(fname);
+            setAssetMime(fmime);
+            setAssetSize(asset.fileSize ?? null);
+            setExtraImages([]);
+          }
         }
       } else {
         const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -227,15 +242,29 @@ export function QuickSnapSheet({
         const res = await ImagePicker.launchImageLibraryAsync({
           mediaTypes: ['images'],
           quality: 0.82,
-          allowsMultipleSelection: false,
+          allowsMultipleSelection: true,
+          selectionLimit: 4,
         });
-        if (!res.canceled && res.assets[0]?.uri) {
-          const asset = res.assets[0];
-          const fname = asset.fileName || `edupi-photo-${Date.now()}.jpg`;
-          setAssetUri(asset.uri);
-          setAssetName(fname);
-          setAssetMime(inferUploadMime(fname, asset.mimeType || 'image/jpeg'));
-          setAssetSize(asset.fileSize ?? null);
+        if (!res.canceled && res.assets.length > 0 && res.assets[0]?.uri) {
+          const normalized = res.assets.slice(0, 4).map((asset, idx) => {
+            const fname = asset.fileName || `edupi-photo-${Date.now()}-${idx + 1}.jpg`;
+            return {
+              uri: asset.uri,
+              name: fname,
+              mime: inferUploadMime(fname, asset.mimeType || 'image/jpeg'),
+              size: asset.fileSize ?? null,
+            };
+          });
+          if (appendMode && assetUri && assetIsImage) {
+            setExtraImages((prev) => [...prev, ...normalized].slice(0, 3));
+          } else {
+            const [first, ...rest] = normalized;
+            setAssetUri(first.uri);
+            setAssetName(first.name);
+            setAssetMime(first.mime);
+            setAssetSize(first.size);
+            setExtraImages(rest);
+          }
         }
       }
     } catch (err) {
@@ -378,27 +407,56 @@ export function QuickSnapSheet({
     setGradingToGraph(true);
     setGraphSnapResult(null);
     try {
-      const f = new ExpoFile(assetUri);
-      const b64 = await f.base64();
+      const allImages = [
+        { uri: assetUri, name: assetName, mime: assetMime },
+        ...extraImages,
+      ];
       const selectedStudent = students.find((s) => s.student_id === selectedStudentId) ?? null;
-      const res = await gradePhotoMutation.mutateAsync({
-        imageBase64: b64,
-        mimeType: assetMime.startsWith('image/') ? assetMime : 'image/jpeg',
-        studentId: selectedStudent?.student_id ?? null,
-        studentName: selectedStudent?.name ?? null,
-        className: selectedStudent?.class_name ?? null,
-        note: note.trim() || null,
-      });
-      setGraphSnapResult(res);
+      let latestRes: GradePhotoToGraphResponse | null = null;
+      const mergedPatterns = new Set<string>();
+      let totalInserted = 0;
+      let totalPatterns = 0;
+      for (const img of allImages) {
+        if (/\.(heic|heif)$/iu.test(img.name) || img.mime.toLowerCase().includes('heic')) continue;
+        const f = new ExpoFile(img.uri);
+        const b64 = await f.base64();
+        const res = await gradePhotoMutation.mutateAsync({
+          imageBase64: b64,
+          mimeType: img.mime.startsWith('image/') ? img.mime : 'image/jpeg',
+          studentId: selectedStudent?.student_id ?? null,
+          studentName: selectedStudent?.name ?? null,
+          className: selectedStudent?.class_name ?? null,
+          note: note.trim() || null,
+        });
+        latestRes = res;
+        totalInserted += res.inserted_events || 0;
+        totalPatterns += res.updated_error_patterns || 0;
+        for (const p of res.diagnosis.error_patterns || []) mergedPatterns.add(p);
+      }
+      if (!latestRes) {
+        showToast('未找到可识别的 JPEG/PNG 图片', 'warning');
+        return;
+      }
+      const mergedRes: GradePhotoToGraphResponse = {
+        ...latestRes,
+        inserted_events: totalInserted,
+        updated_error_patterns: totalPatterns,
+        diagnosis: {
+          ...latestRes.diagnosis,
+          error_patterns: Array.from(mergedPatterns).slice(0, 6),
+        },
+      };
+      setGraphSnapResult(mergedRes);
       triggerSuccessHaptic();
-      if (res.matched_student) {
+      const pageHint = allImages.length > 1 ? `（共 ${allImages.length} 张）` : '';
+      if (mergedRes.matched_student) {
         showToast(
-          `已识别「${res.diagnosis.topic}」并写入 ${res.matched_student.name} 的知识图谱`,
+          `已识别「${mergedRes.diagnosis.topic}」${pageHint}并写入 ${mergedRes.matched_student.name} 的知识图谱`,
           'success',
         );
       } else {
         showToast(
-          `已识别「${res.diagnosis.topic}」，选定关联学生后可自动写入个人图谱`,
+          `已识别「${mergedRes.diagnosis.topic}」${pageHint}，选定关联学生后可自动写入个人图谱`,
           'info',
         );
       }
@@ -515,16 +573,35 @@ export function QuickSnapSheet({
                   style={[styles.reSnapBtn, { borderColor: colors.border, borderRadius: radii.pill }]}>
                   <SymbolIcon name="camera" size={12} color={colors.text} />
                   <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                    拍照
+                    重拍
                   </Text>
                 </Pressable>
+                {assetIsImage && extraImages.length < 3 ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="再拍一张连续入库"
+                    onPress={() => void handleCapture(true, true)}
+                    style={[
+                      styles.reSnapBtn,
+                      {
+                        borderColor: colors.accent,
+                        backgroundColor: colors.accentSoft,
+                        borderRadius: radii.pill,
+                      },
+                    ]}>
+                    <SymbolIcon name="plus" size={11} color={colors.accent} />
+                    <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                      再拍一张 ({1 + extraImages.length}/4)
+                    </Text>
+                  </Pressable>
+                ) : null}
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => void handleCapture(false)}
                   style={[styles.reSnapBtn, { borderColor: colors.border, borderRadius: radii.pill }]}>
                   <SymbolIcon name="photo" size={12} color={colors.text} />
                   <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                    相册
+                    多选图
                   </Text>
                 </Pressable>
                 <Pressable
@@ -537,6 +614,32 @@ export function QuickSnapSheet({
                   </Text>
                 </Pressable>
               </View>
+              {extraImages.length > 0 ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ gap: 8, paddingTop: 4 }}>
+                  {extraImages.map((img, idx) => (
+                    <View key={`${img.uri}-${idx}`} style={styles.extraThumbWrap}>
+                      <Image
+                        source={{ uri: img.uri }}
+                        style={[styles.extraThumb, { borderRadius: radii.sm }]}
+                        contentFit="cover"
+                      />
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="移除此附加照片"
+                        hitSlop={6}
+                        onPress={() =>
+                          setExtraImages((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        style={[styles.extraThumbRemove, { backgroundColor: colors.text }]}>
+                        <SymbolIcon name="xmark" size={9} color={colors.canvas} />
+                      </Pressable>
+                    </View>
+                  ))}
+                </ScrollView>
+              ) : null}
             </View>
           </Card>
         ) : (
@@ -732,6 +835,30 @@ export function QuickSnapSheet({
                   ? `已同步至 ${graphSnapResult.matched_student.name} 图谱（新增 ${graphSnapResult.inserted_events} 条记录 / ${graphSnapResult.updated_error_patterns} 项错因）`
                   : '未匹配到指定学生：请上方选择学生后再点一次写入图谱'}
               </Text>
+              <Button
+                title="针对这些错题免登录搜 3 道变式题出 PDF"
+                icon="doc.richtext"
+                variant="primary"
+                size="sm"
+                fullWidth
+                onPress={() => {
+                  const selectedStudent = students.find((s) => s.student_id === selectedStudentId) ?? null;
+                  const variantPrompt = buildHomeworkVariantPdfPrompt({
+                    subject: graphSnapResult.diagnosis.subject,
+                    topic: graphSnapResult.diagnosis.topic,
+                    errorPatterns: graphSnapResult.diagnosis.error_patterns,
+                    studentName: graphSnapResult.matched_student?.name || selectedStudent?.name || null,
+                    className: selectedStudent?.class_name || null,
+                    count: 3,
+                  });
+                  triggerSuccessHaptic();
+                  resetAndClose();
+                  router.push({
+                    pathname: '/chat',
+                    params: { prompt: variantPrompt, autoSend: '1' },
+                  } as unknown as Href);
+                }}
+              />
             </View>
           </Card>
         ) : null}
@@ -838,5 +965,22 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 9,
     borderWidth: StyleSheet.hairlineWidth,
+  },
+  extraThumbWrap: {
+    position: 'relative',
+  },
+  extraThumb: {
+    width: 58,
+    height: 58,
+  },
+  extraThumbRemove: {
+    position: 'absolute',
+    top: -4,
+    right: -4,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });
