@@ -10,17 +10,11 @@ import type { MobileTimetableItem } from '@/api';
 import { useTheme } from '@/theme';
 import { BreathingDot, Card, SymbolIcon, triggerLightHaptic } from '@/ui';
 import { getIsoWeekday } from '@/utils/date';
-
-const PERIOD_START_MINUTES: Record<number, number> = {
-  1: 8 * 60,
-  2: 8 * 60 + 55,
-  3: 10 * 60,
-  4: 10 * 60 + 55,
-  5: 14 * 60,
-  6: 14 * 60 + 55,
-  7: 15 * 60 + 50,
-  8: 16 * 60 + 45,
-};
+import {
+  computeTodaySlotHighlights,
+  formatPeriodStartTime,
+  resolveSubjectEditorialTone,
+} from '@/utils/timetableVisualHelpers';
 
 const DAY_LABELS: Record<number, string> = {
   1: '周一',
@@ -31,29 +25,6 @@ const DAY_LABELS: Record<number, string> = {
   6: '周六',
   7: '周日',
 };
-
-// Calm 4-tone warm-editorial paper/charcoal tints (reserving brand accent strictly for live class)
-const LIGHT_SUBJECT_TONES = [
-  { bg: '#F2ECE1', border: '#E2D8C7', fg: '#2C2824' },
-  { bg: '#EAEFE8', border: '#D4DFD1', fg: '#253B2E' },
-  { bg: '#ECEEF3', border: '#D6DBE5', fg: '#2B3548' },
-  { bg: '#F5EFE5', border: '#E4D7C1', fg: '#4A3820' },
-];
-
-const DARK_SUBJECT_TONES = [
-  { bg: '#252421', border: '#3A3833', fg: '#E6E1D6' },
-  { bg: '#1F2923', border: '#314439', fg: '#C7DEC9' },
-  { bg: '#20252E', border: '#343D4D', fg: '#CBD5E8' },
-  { bg: '#2A251E', border: '#443B2E', fg: '#E5D4B7' },
-];
-
-function subjectHash(subject: string): number {
-  let h = 0;
-  for (let i = 0; i < subject.length; i += 1) {
-    h = (h * 31 + subject.charCodeAt(i)) >>> 0;
-  }
-  return h;
-}
 
 export interface WeeklyTimetableGridProps {
   timetable: MobileTimetableItem[];
@@ -69,18 +40,10 @@ export function WeeklyTimetableGrid({
   const { colors, isDark, radii, typography } = useTheme();
   const todayWeekday = getIsoWeekday();
 
-  const liveSlotId = useMemo(() => {
+  const { liveSlotId, nextSlotId } = useMemo(() => {
     const now = new Date();
     const nowMins = now.getHours() * 60 + now.getMinutes();
-    for (const s of timetable) {
-      if ((s.day_of_week ?? 0) !== todayWeekday) continue;
-      const p = Number(s.period ?? 0);
-      const start = PERIOD_START_MINUTES[p];
-      if (typeof start === 'number' && nowMins >= start && nowMins < start + 45) {
-        return s.id;
-      }
-    }
-    return null;
+    return computeTodaySlotHighlights(timetable, todayWeekday, nowMins);
   }, [timetable, todayWeekday]);
 
   const { days, periods, cellMap } = useMemo(() => {
@@ -99,13 +62,12 @@ export function WeeklyTimetableGrid({
     return { days: dayList, periods: periodList, cellMap: map };
   }, [timetable]);
 
-  const tones = isDark ? DARK_SUBJECT_TONES : LIGHT_SUBJECT_TONES;
   const colWidth = days.length > 5 ? 70 : 62;
 
   return (
     <Card variant="surface" padding="sm">
       <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-        <View style={{ minWidth: 34 + days.length * colWidth }}>
+        <View style={{ minWidth: 38 + days.length * colWidth }}>
           {/* Day Headers */}
           <View style={[styles.row, { borderBottomColor: colors.separator, paddingBottom: 6 }]}>
             <View style={styles.periodCol}>
@@ -144,9 +106,20 @@ export function WeeklyTimetableGrid({
             {periods.map((p) => (
               <View key={p} style={styles.row}>
                 <View style={styles.periodCol}>
-                  <Text style={[typography.caption2, { color: colors.textDim, fontWeight: '600' }]}>
+                  <Text style={[typography.caption2, { color: colors.textDim, fontWeight: '700' }]}>
                     {p}
                   </Text>
+                  {formatPeriodStartTime(p) ? (
+                    <Text
+                      style={{
+                        fontSize: 8.5,
+                        color: colors.textDim,
+                        opacity: 0.78,
+                        fontVariant: ['tabular-nums'],
+                      }}>
+                      {formatPeriodStartTime(p)}
+                    </Text>
+                  ) : null}
                 </View>
                 {days.map((d) => {
                   const slots = cellMap.get(`${d}-${p}`) ?? [];
@@ -181,8 +154,10 @@ export function WeeklyTimetableGrid({
                     );
                   }
 
-                  const tone = tones[subjectHash(first.subject || first.class_name || '课') % tones.length];
+                  const tone = resolveSubjectEditorialTone(first.subject || first.class_name, isDark);
                   const isLive = first.id === liveSlotId;
+                  const isNext = !isLive && first.id === nextSlotId;
+                  const hasOverride = Boolean(first.notes?.startsWith('['));
 
                   return (
                     <Pressable
@@ -198,8 +173,12 @@ export function WeeklyTimetableGrid({
                           width: colWidth - 4,
                           marginHorizontal: 2,
                           backgroundColor: tone.bg,
-                          borderColor: isLive ? colors.accent : tone.border,
-                          borderWidth: isLive ? 1.5 : StyleSheet.hairlineWidth,
+                          borderColor: isLive
+                            ? colors.accent
+                            : isNext
+                              ? colors.accentBorder
+                              : tone.border,
+                          borderWidth: isLive ? 1.5 : isNext ? 1 : StyleSheet.hairlineWidth,
                           borderRadius: radii.sm,
                           opacity: pressed ? 0.78 : 1,
                         },
@@ -210,13 +189,30 @@ export function WeeklyTimetableGrid({
                           style={[typography.caption2, { color: tone.fg, fontWeight: '600', flex: 1 }]}>
                           {first.subject || '课程'}
                         </Text>
-                        {isLive ? <BreathingDot size={6} color={colors.accent} /> : null}
+                        {isLive ? (
+                          <BreathingDot size={6} color={colors.accent} />
+                        ) : hasOverride ? (
+                          <View
+                            style={{
+                              width: 5,
+                              height: 5,
+                              borderRadius: 2.5,
+                              backgroundColor: colors.warning,
+                            }}
+                          />
+                        ) : null}
                       </View>
                       {first.class_name ? (
                         <Text
                           numberOfLines={1}
                           style={[styles.classTag, { color: tone.fg, opacity: 0.85 }]}>
-                          {first.class_name}
+                          {isNext ? `下节·${first.class_name}` : first.class_name}
+                        </Text>
+                      ) : isNext ? (
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.classTag, { color: colors.accent, fontWeight: '700' }]}>
+                          下一节
                         </Text>
                       ) : null}
                       {slots.length > 1 ? (
@@ -243,9 +239,10 @@ const styles = StyleSheet.create({
     borderBottomWidth: 0,
   },
   periodCol: {
-    width: 30,
+    width: 34,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 1,
   },
   dayHeaderCell: {
     alignItems: 'center',

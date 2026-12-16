@@ -2800,3 +2800,13 @@
   1. 新建零依赖计算模块 `mobile/src/utils/homeroomCloseoutMetrics.ts`（班主任 4 项清零 / 科任 2 项自适应）。
   2. 新建纯 SVG 进度环卡片 `mobile/src/components/HomeroomClearanceRingCard.tsx` 并接入 `(tabs)/homeroom.tsx`，支持轻点未完成胶囊一键直达对应处理面板。
 - **未验证条件（如实记录）**：夜间 macOS 钥匙串锁屏未执行 TestFlight 上传与真机/模拟器截屏；Windows 构建继续暂停。
+
+---
+
+### M117：周课表语义学科 6 色柔彩 + 时间标尺、下节高亮与今日课序快捷条（EduPi 1.0.0 Build 104，2026-12-17）
+
+- **状态**：**纯移动端课表视觉与效率精修（零数据库迁移）；M-系列全量回归测试、`tsc --noEmit` 与 `eslint --max-warnings 0` 全绿并合入 `main`；TestFlight 上传待钥匙串解锁后随最终版统一上传**。
+- **核心改动**：
+  1. 新建零依赖工具 `mobile/src/utils/timetableVisualHelpers.ts`：按学科语义分配 6 套克制暖纸/深炭色系，计算每节上课时刻及当日 `liveSlotId` / `nextSlotId`。
+  2. 升级 `WeeklyTimetableGrid.tsx`（左侧时刻标尺、语义色块、正在上/下节高亮与临时调课角标）及 `schedule.tsx` 顶部「今日课序快捷条」。
+- **未验证条件（如实记录）**：夜间 macOS 钥匙串锁屏未执行 TestFlight 上传与真机/模拟器截屏；Windows 构建继续暂停。

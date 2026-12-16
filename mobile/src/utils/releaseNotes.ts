@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 103;
+  return 104;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 104,
+    version: '1.0.0',
+    date: '2026-12-17',
+    title: '周课表语义学科 6 色柔彩 + 上课时间标尺、下节高亮与今日课序快捷条',
+    summary:
+      '夜间 UI/美观/易用性十连优化第 7 版：周课表按数学、语文、英语、理化生、史地政与综合自动匹配 6 套暖纸/深炭克制柔彩，左侧节次列标注上课时刻，网格同时区分「正在上」「下一节」与临时调课角标；上方新增「今日课序快捷条」，免扫整周网格一键打开本节备课卡。',
+    highlights: [
+      {
+        icon: 'paintpalette',
+        title: '按学科自动匹配 6 套编辑风柔彩与上课时间标尺',
+        desc: '深浅模式均柔和耐看，一眼区分不同学科；左侧节次列附带每节上课时间。',
+      },
+      {
+        icon: 'clock.badge.checkmark',
+        title: '今日课序快捷条 + 正在上 / 下一节双重视觉高亮',
+        desc: '顶部横滑列出今天全部课节，轻点直接弹出「本节备课卡」进入备课、找题或录课。',
+      },
+    ],
+  },
   {
     build_number: 103,
     version: '1.0.0',
