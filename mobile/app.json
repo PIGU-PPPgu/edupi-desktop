@@ -10,7 +10,7 @@
     "ios": {
       "bundleIdentifier": "com.abcwyc.edupi",
       "appleTeamId": "BY3XZG2839",
-      "buildNumber": "97",
+      "buildNumber": "98",
       "usesAppleSignIn": true,
       "supportsTablet": true,
       "infoPlist": {

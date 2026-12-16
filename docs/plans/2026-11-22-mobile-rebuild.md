@@ -2740,3 +2740,13 @@
   - **本地单测与静态检查**：M80/M87–M110 全套回归测试全绿（含 `scripts/m110-classroom-markers-and-workspace-schedule.test.mjs`）；移动端 `tsc --noEmit` 0 错误，`eslint --max-warnings 0` 0 警告。
   - **TestFlight 交付与云端核验**：iOS `EduPi 1.0.0 (97)` 三目标 plist、严格代码签名与 Hermes 符号验证通过上传 TestFlight、登记 `edupi.app_releases` 并清理本地构建产物；WorkClaw 最终健康检查确认 `51/51` Edge 零漂移、`RLS=80/80`；Windows 构建继续暂停。
   - **未验证条件（如实记录）**：本次构建面向 `generic/platform=iOS` 真机归档并上传 TestFlight，未在本地模拟器启动 UI 截屏，实机界面验收待 TestFlight 推送后核对。
+
+---
+
+### M111：全局阅读字号三档缩放 + 外观与主题色实时预览台（EduPi 1.0.0 Build 98，2026-12-17）
+
+- **状态**：**纯移动端排版与外观系统升级（零数据库迁移，云端沿用零漂移版本）；本地 M-系列回归测试（含新增 `scripts/m111-typography-scale-and-appearance-preview.test.mjs`）、`tsc --noEmit` 与 `eslint --max-warnings 0` 全绿；iOS TestFlight `EduPi 1.0.0 (98)` 验真上传登记、清理并合入 `main`**。
+- **核心改动**：
+  1. 新建零依赖字号缩放引擎 `mobile/src/utils/typographyScale.ts`（`compact` 0.93× / `standard` 1.00× / `comfort` 1.09×），接入 `useTheme.tsx` 并持久化至 `SecureStore`（`edupi_font_scale_preset_v1`），实时作用于全 App 字体与行高。
+  2. 升级 `AccountSheet.tsx` 外观面板，新增三档「全局阅读字号」切换与「实时外观预览」仿真教学卡片；在 `settings.tsx` 外观摘要中同步展示当前字号档位。
+- **未验证条件（如实记录）**：面向 `generic/platform=iOS` 真机归档上传 TestFlight，未启动本地模拟器 UI 截屏；Windows 构建继续暂停。

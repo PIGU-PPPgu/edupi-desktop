@@ -50,7 +50,7 @@ import {
 } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
-import { ACCENT_PRESET_OPTIONS, useTheme } from '@/theme';
+import { ACCENT_PRESET_OPTIONS, getFontScaleLabel, useTheme } from '@/theme';
 import {
   GroupedList,
   Row,
@@ -63,7 +63,8 @@ import {
 import { CURRENT_APP_BUILD, CURRENT_APP_VERSION } from '@/utils/releaseNotes';
 
 export default function SettingsScreen() {
-  const { colors, spacing, typography, appearancePreference, accentPreset } = useTheme();
+  const { colors, spacing, typography, appearancePreference, accentPreset, fontScalePreset } =
+    useTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
@@ -145,7 +146,7 @@ export default function SettingsScreen() {
         : '跟随系统'
   } · ${
     ACCENT_PRESET_OPTIONS.find((opt) => opt.id === accentPreset)?.label || '默认'
-  }`;
+  } · ${getFontScaleLabel(fontScalePreset)}字号`;
 
   const isOwnerAccount = Boolean(aiConfigQuery.data?.quota?.is_owner);
   const harness = harnessQuery.data;
