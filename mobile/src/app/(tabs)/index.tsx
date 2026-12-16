@@ -34,6 +34,7 @@ import { ChatFileCardGroup } from '@/components/ChatFileCard';
 import { GlobalSearchSheet } from '@/components/GlobalSearchSheet';
 import { L5MorningDeskSection } from '@/components/L5MorningDeskSection';
 import { PreClassOnStageCard } from '@/components/PreClassOnStageCard';
+import { TodayProgressRing } from '@/components/TodayProgressRing';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import {
   GettingStartedCard,
@@ -119,7 +120,8 @@ import {
   useToast,
 } from '@/ui';
 import { exportArtifactPdfAndShare, printArtifactDocument } from '@/utils/artifactExport';
-import { computeDayRhythm } from '@/utils/dayRhythm';
+import { computeDayRhythm, getBeijingMinutesNow } from '@/utils/dayRhythm';
+import { computeTodayRhythmMetrics } from '@/utils/todayRhythmMetrics';
 import { artifactToGeneratedFile, type GeneratedFileCardItem } from '@/utils/chatFileBlocks';
 import { formatPeriodLabel, formatShortDate, formatTodayHeader, getTodayIso } from '@/utils/date';
 import {
@@ -1036,6 +1038,15 @@ export default function HomeScreen() {
   };
 
   const displayStudentCount = wslh.linked && wslhStudentCount > 0 ? wslhStudentCount : students.length;
+  const todayRhythmMetrics = useMemo(
+    () =>
+      computeTodayRhythmMetrics({
+        tasks,
+        todayTimetable,
+        nowMinutes: getBeijingMinutesNow(),
+      }),
+    [tasks, todayTimetable],
+  );
   const eyebrowText = wslh.linked
     ? `${dateLabel} · ${wslh.activeClassName || '已连班务'} · ${displayStudentCount} 名学生`
     : `${dateLabel} · ${students.length} 名学生`;
@@ -1285,6 +1296,12 @@ export default function HomeScreen() {
                     {dayRhythm.subline}
                   </Text>
                 </View>
+
+                <TodayProgressRing
+                  metrics={todayRhythmMetrics}
+                  onPressClasses={() => router.push('/schedule' as Href)}
+                  onPressTasks={() => router.push('/(tabs)/tasks' as Href)}
+                />
 
                 <View style={{ flexDirection: 'row', gap: 8, paddingTop: 2 }}>
                   <View style={{ flex: 1 }}>

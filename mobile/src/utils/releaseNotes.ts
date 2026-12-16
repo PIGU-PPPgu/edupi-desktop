@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 99;
+  return 100;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 100,
+    version: '1.0.0',
+    date: '2026-12-17',
+    title: '百版里程碑：首页「今日教学进度环」与课节进度胶囊条',
+    summary:
+      '夜间 UI/美观/易用性十连优化第 3 版（Build 100 里程碑）：在首页焦点卡内嵌极简纯 SVG「今日教学进度环」与课节进度胶囊点条，一秒看清今日已上课节、当前/下节位置与待办完成百分比，轻点进度环或进度条可直达任务板或周课表。',
+    highlights: [
+      {
+        icon: 'chart.pie.fill',
+        title: '首页焦点卡内嵌纯 SVG 今日完成环',
+        desc: '综合今日已上课节与已完成任务实时绘制极简环形进度，全部完成自动转松林绿。',
+      },
+      {
+        icon: 'calendar.day.timeline.left',
+        title: '可视化课节进度胶囊条，轻点直达课表与任务',
+        desc: '已上、进行中与未上课节以清晰长短胶囊区分，无需翻找即可把握全天教学节奏。',
+      },
+    ],
+  },
   {
     build_number: 99,
     version: '1.0.0',
