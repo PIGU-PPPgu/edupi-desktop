@@ -20,6 +20,7 @@ import {
 } from 'expo-audio';
 import * as ImagePicker from 'expo-image-picker';
 import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
+import * as SecureStore from 'expo-secure-store';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -83,6 +84,7 @@ import {
   useClassroomProfileQuery,
   useClassroomRecordingsQuery,
   useClassroomStandardsQuery,
+  useCreateTaskMutation,
   useDashboardData,
 } from '@/state/queries';
 import { useSession } from '@/state/session';
@@ -114,12 +116,22 @@ import {
   type TranscriptExportMode,
 } from '@/utils/classroomReportPdf';
 import { copyTextToClipboard } from '@/utils/copyTemplates';
+import { getTodayIso } from '@/utils/date';
+import {
+  CLASSROOM_MARKER_META,
+  extractHomeworkDraftFromLesson,
+  formatMarkerClock,
+  type ClassroomLiveMarker,
+  type ClassroomLiveMarkerKind,
+} from '@/utils/classroomLiveHelpers';
 import {
   enqueueOfflineOutbox,
   persistFileForOutbox,
   type ClassroomAcousticSummary,
   type ClassroomBoardSnap,
 } from '@/utils/offlineOutbox';
+
+const LIVE_MARKERS_STORE_KEY = 'edupi_live_markers_v1';
 
 type ScreenPhase = 'list' | 'live' | 'detail';
 type DetailTab = 'summary' | 'mindmap' | 'transcript' | 'analysis';
@@ -251,6 +263,7 @@ export default function ClassroomLiveScreen() {
   const recordingsQuery = useClassroomRecordingsQuery(true);
   const standardsQuery = useClassroomStandardsQuery(true);
   const feedbackMutation = useClassroomProfileFeedbackMutation();
+  const createTaskMutation = useCreateTaskMutation();
   const profile = profileQuery.data;
   const activeStandardsCount = useMemo(
     () => (standardsQuery.data ?? []).filter((s) => s.enabled && s.apply_to_classroom).length,
@@ -285,6 +298,11 @@ export default function ClassroomLiveScreen() {
   const [liveTranscript, setLiveTranscript] = useState('');
   const [onDeviceSpeechActive, setOnDeviceSpeechActive] = useState(false);
   const [boardSnaps, setBoardSnaps] = useState<ClassroomBoardSnap[]>([]);
+  const [liveMarkers, setLiveMarkers] = useState<ClassroomLiveMarker[]>([]);
+  const [markersBySession, setMarkersBySession] = useState<Record<string, ClassroomLiveMarker[]>>(
+    {},
+  );
+  const [creatingHwTask, setCreatingHwTask] = useState(false);
   const [nudgeLoading, setNudgeLoading] = useState(false);
   const [latestNudge, setLatestNudge] = useState<ClassroomLiveNudgeResponse | null>(null);
   const [sliceCount, setSliceCount] = useState(0);
@@ -431,6 +449,53 @@ export default function ClassroomLiveScreen() {
     }
     refreshLocalRecordings();
   }, [refreshLocalRecordings]);
+
+  useEffect(() => {
+    let active = true;
+    void SecureStore.getItemAsync(LIVE_MARKERS_STORE_KEY)
+      .then((raw) => {
+        if (!active || !raw) return;
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          setMarkersBySession(parsed as Record<string, ClassroomLiveMarker[]>);
+        }
+      })
+      .catch(() => {
+        // Ignore corrupted marker cache
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleAddLiveMarker = useCallback(
+    (kind: ClassroomLiveMarkerKind) => {
+      triggerMediumHaptic();
+      const meta = CLASSROOM_MARKER_META[kind];
+      const nextMarker: ClassroomLiveMarker = {
+        id: `mk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        sec: Math.max(0, Math.floor(elapsedSec)),
+        kind,
+        label: meta.label,
+      };
+      setLiveMarkers((prev) => [...prev, nextMarker]);
+      const sid = sessionIdRef.current;
+      if (sid) {
+        setMarkersBySession((prev) => {
+          const next = {
+            ...prev,
+            [sid]: [...(prev[sid] ?? []), nextMarker],
+          };
+          void SecureStore.setItemAsync(LIVE_MARKERS_STORE_KEY, JSON.stringify(next)).catch(
+            () => {},
+          );
+          return next;
+        });
+      }
+      showToast(`已打点 [${formatMarkerClock(nextMarker.sec)}] · ${meta.label}`, 'success');
+    },
+    [elapsedSec, showToast],
+  );
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -1305,6 +1370,7 @@ export default function ClassroomLiveScreen() {
     setWaveHistory([]);
     setLiveTranscript('');
     setBoardSnaps([]);
+    setLiveMarkers([]);
     setLatestNudge(null);
     setSliceCount(1);
     setInterrupted(false);
@@ -1755,6 +1821,55 @@ export default function ClassroomLiveScreen() {
     transcriptMode === 'polished' && detailPolishedTranscript
       ? detailPolishedTranscript
       : detailRawTranscript;
+
+  const detailMarkers = useMemo<ClassroomLiveMarker[]>(() => {
+    if (!selectedMerged) return [];
+    const byLocal = markersBySession[selectedMerged.localSessionId] ?? [];
+    if (byLocal.length > 0) return byLocal;
+    if (selectedMerged.recordingId && markersBySession[selectedMerged.recordingId]?.length) {
+      return markersBySession[selectedMerged.recordingId];
+    }
+    return [];
+  }, [markersBySession, selectedMerged]);
+
+  const lessonHomeworkDraft = useMemo(
+    () =>
+      extractHomeworkDraftFromLesson({
+        title: detailTitle,
+        className: selectedMerged?.className,
+        subject: selectedMerged?.subject,
+        summary: detailNarrative,
+        transcript: activeTranscriptText,
+        markers: detailMarkers,
+      }),
+    [
+      activeTranscriptText,
+      detailMarkers,
+      detailNarrative,
+      detailTitle,
+      selectedMerged?.className,
+      selectedMerged?.subject,
+    ],
+  );
+
+  const handleCreateLessonHomeworkTask = async () => {
+    if (creatingHwTask) return;
+    setCreatingHwTask(true);
+    try {
+      await createTaskMutation.mutateAsync({
+        title: lessonHomeworkDraft.taskTitle,
+        dueDate: getTodayIso(),
+        note: lessonHomeworkDraft.taskNote,
+      });
+      triggerSuccessHaptic();
+      showToast('已根据本课内容创建班级作业任务', 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '创建任务失败', 'error');
+    } finally {
+      setCreatingHwTask(false);
+    }
+  };
 
   const transcriptBlocks = useMemo(() => {
     if (!activeTranscriptText) return [];
@@ -2556,6 +2671,84 @@ export default function ClassroomLiveScreen() {
             </Card>
           ) : null}
 
+          {/* M110: High-Contrast Blind-Tap Live Timestamp Markers Dock */}
+          <Card variant="surface" padding="md">
+            <View style={{ gap: 10 }}>
+              <View style={styles.rowBetween}>
+                <Text style={[typography.footnote, { color: colors.text, fontWeight: '700' }]}>
+                  课中一键打点（盲按留锚点）
+                </Text>
+                <Text style={[typography.caption2, { color: colors.textMuted }]}>
+                  {liveMarkers.length > 0 ? `已记 ${liveMarkers.length} 处` : '复盘可一键跳播'}
+                </Text>
+              </View>
+              <View style={styles.markerDockRow}>
+                {(['keypoint', 'highlight', 'homework'] as ClassroomLiveMarkerKind[]).map((kind) => {
+                  const meta = CLASSROOM_MARKER_META[kind];
+                  const kindCount = liveMarkers.filter((m) => m.kind === kind).length;
+                  return (
+                    <Pressable
+                      key={kind}
+                      accessibilityRole="button"
+                      accessibilityLabel={`课中打点 ${meta.label}`}
+                      onPress={() => handleAddLiveMarker(kind)}
+                      style={({ pressed }) => [
+                        styles.markerDockBtn,
+                        {
+                          backgroundColor: pressed ? colors.accentSoft : colors.surfaceSoft,
+                          borderColor: kindCount > 0 ? colors.accent : colors.border,
+                          borderRadius: radii.md,
+                        },
+                      ]}>
+                      <SymbolIcon
+                        name={meta.icon}
+                        size={17}
+                        color={kind === 'homework' ? colors.accent : colors.text}
+                      />
+                      <Text
+                        numberOfLines={1}
+                        style={[typography.caption1, { color: colors.text, fontWeight: '700' }]}>
+                        {meta.label}
+                        {kindCount > 0 ? ` (${kindCount})` : ''}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              {liveMarkers.length > 0 ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.segStrip}>
+                  {liveMarkers.slice(-8).map((mk) => (
+                    <View
+                      key={mk.id}
+                      style={[
+                        styles.markerChip,
+                        {
+                          backgroundColor: colors.accentSoft,
+                          borderColor: colors.accentBorder,
+                          borderRadius: radii.pill,
+                        },
+                      ]}>
+                      <Text
+                        style={[
+                          typography.caption2,
+                          {
+                            color: colors.accent,
+                            fontWeight: '600',
+                            fontVariant: ['tabular-nums'],
+                          },
+                        ]}>
+                        {`${formatMarkerClock(mk.sec)} · ${mk.label}`}
+                      </Text>
+                    </View>
+                  ))}
+                </ScrollView>
+              ) : null}
+            </View>
+          </Card>
+
           <View style={styles.twoCol}>
             <View style={{ flex: 1 }}>
               <Button
@@ -2844,6 +3037,50 @@ export default function ClassroomLiveScreen() {
                     </Pressable>
                   );
                 })}
+              </ScrollView>
+            ) : null}
+
+            {/* M110: Interactive Saved Live Markers Jump Bar */}
+            {detailMarkers.length > 0 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.segStrip}>
+                {detailMarkers.map((mk) => (
+                  <Pressable
+                    key={mk.id}
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      seekToGlobalSec(mk.sec);
+                      showToast(`已跳转至 ${formatMarkerClock(mk.sec)} · ${mk.label}`, 'info');
+                    }}
+                    style={[
+                      styles.markerChip,
+                      {
+                        backgroundColor: colors.accentSoft,
+                        borderColor: colors.accentBorder,
+                        borderRadius: radii.pill,
+                      },
+                    ]}>
+                    <SymbolIcon
+                      name={CLASSROOM_MARKER_META[mk.kind].icon}
+                      size={11}
+                      color={colors.accent}
+                    />
+                    <Text
+                      style={[
+                        typography.caption2,
+                        {
+                          color: colors.accent,
+                          fontWeight: '600',
+                          fontVariant: ['tabular-nums'],
+                        },
+                      ]}>
+                      {`${formatMarkerClock(mk.sec)} · ${mk.label}`}
+                    </Text>
+                  </Pressable>
+                ))}
               </ScrollView>
             ) : null}
 
@@ -3211,6 +3448,65 @@ export default function ClassroomLiveScreen() {
                     })}
                   </View>
                 ) : null}
+
+                {/* M110: One-Tap Extract Lesson Homework -> Task / Parent Group Notice */}
+                <Card variant="surface" padding="md">
+                  <View style={{ gap: 10 }}>
+                    <View style={styles.rowBetween}>
+                      <View style={styles.rowMetaLine}>
+                        <SymbolIcon name="doc.badge.plus" size={14} color={colors.accent} />
+                        <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+                          一键提取本课作业
+                        </Text>
+                      </View>
+                      <Pill
+                        label={`${lessonHomeworkDraft.items.length} 条要点`}
+                        tone="neutral"
+                        size="sm"
+                      />
+                    </View>
+                    <View style={{ gap: 4 }}>
+                      {lessonHomeworkDraft.items.map((item, idx) => (
+                        <Text
+                          key={`hw-draft-${idx}`}
+                          numberOfLines={2}
+                          style={[typography.caption1, { color: colors.textMuted, lineHeight: 18 }]}>
+                          {`${idx + 1}. ${item}`}
+                        </Text>
+                      ))}
+                    </View>
+                    <View style={styles.twoCol}>
+                      <View style={{ flex: 1 }}>
+                        <Button
+                          title={creatingHwTask ? '创建中…' : '建班级任务'}
+                          icon="checkmark.square"
+                          size="sm"
+                          variant="primary"
+                          loading={creatingHwTask}
+                          onPress={() => void handleCreateLessonHomeworkTask()}
+                          fullWidth
+                        />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Button
+                          title="复制家长群通知"
+                          icon="doc.on.doc"
+                          size="sm"
+                          variant="secondary"
+                          onPress={() => {
+                            void copyTextToClipboard(lessonHomeworkDraft.parentWeChatNotice).then(
+                              () => {
+                                triggerSuccessHaptic();
+                                showToast('已复制家长群作业通知，可直接粘贴发微信', 'success');
+                              },
+                            );
+                          }}
+                          fullWidth
+                        />
+                      </View>
+                    </View>
+                  </View>
+                </Card>
 
                 <RecordingHomeworkSyncCard
                   workspaceId={workspaceId}
@@ -4140,5 +4436,27 @@ const styles = StyleSheet.create({
   compactSyncBtn: {
     paddingHorizontal: 10,
     paddingVertical: 5,
+  },
+  markerDockRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  markerDockBtn: {
+    flex: 1,
+    minHeight: 54,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingHorizontal: 6,
+    paddingVertical: 8,
+    borderWidth: 1,
+  },
+  markerChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderWidth: StyleSheet.hairlineWidth,
   },
 });

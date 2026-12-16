@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 96;
+  return 97;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 97,
+    version: '1.0.0',
+    date: '2026-12-17',
+    title: '课堂实录课中盲按打点与一键提作业 + 工作区搜索批处理与课表本节备课卡',
+    summary:
+      '补齐课堂实录、工作区任务与课表备课三大高频场景：录课页新增大触区「课中一键打点」（重难点 / 学生亮点 / 布置作业），复盘页点打点锚点直接跳播原声并支持一键「提取本课作业 → 建班级任务 / 复制家长群通知」；工作区任务板新增搜索框、今日到期/本周/已逾期聚焦胶囊与多选「批量完结」；点课表任意节次即开「本节备课卡」，一键直达 AI 备课、全网找真题或打开课堂实录。',
+    highlights: [
+      {
+        icon: 'bookmark.fill',
+        title: '课堂实录课中一键打点 + 复盘锚点跳播与一键提作业',
+        desc: '讲课时大按钮盲按记下「重难点 / 学生亮点 / 布置作业」时间戳；下课回看轻点锚点直跳该秒原声，一键提取作业建班级任务或复制家长群通知。',
+      },
+      {
+        icon: 'checklist',
+        title: '工作区任务支持关键词搜索、时间聚焦与多选批量完结',
+        desc: '按今日到期、本周或已逾期一键聚焦待办，进入「批量整理」后可勾选多项任务一次全部完结。',
+      },
+      {
+        icon: 'calendar.badge.clock',
+        title: '课表点击任意节次弹出「本节备课卡」',
+        desc: '自动标识本周临时调课状态，一屏聚合「AI 备本节课」「全网找本节真题」「打开课堂实录」三大快捷动作。',
+      },
+    ],
+  },
   {
     build_number: 96,
     version: '1.0.0',

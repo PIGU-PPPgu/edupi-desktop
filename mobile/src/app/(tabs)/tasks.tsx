@@ -77,6 +77,11 @@ import {
   getTodayIso,
   sortDatedItemsByProximity,
 } from '@/utils/date';
+import {
+  countTaskTimeBuckets,
+  filterWorkspaceTasks,
+  type TaskTimeFocus,
+} from '@/utils/workspaceTaskHelpers';
 
 type FilterStage = 'all' | TaskStage;
 type WorkspaceSection = 'tasks' | 'homeroom' | 'artifacts';
@@ -167,6 +172,11 @@ export default function WorkspaceBoardScreen() {
     setSectionOverride({ routeKey: rawRouteTab ?? '', value: next });
   };
   const [filter, setFilter] = useState<FilterStage>('all');
+  const [taskSearch, setTaskSearch] = useState('');
+  const [timeFocus, setTimeFocus] = useState<TaskTimeFocus>('all');
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchSelectedIds, setBatchSelectedIds] = useState<string[]>([]);
+  const [batchSubmitting, setBatchSubmitting] = useState(false);
   const [artifactSearch, setArtifactSearch] = useState('');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedArtifact, setSelectedArtifact] = useState<ArtifactRecord | null>(null);
@@ -271,10 +281,73 @@ export default function WorkspaceBoardScreen() {
     return map;
   }, [tasks]);
 
-  const visibleTasks = useMemo(() => {
-    if (filter === 'all') return tasks;
-    return tasks.filter((task) => task.stage === filter);
-  }, [filter, tasks]);
+  const timeBuckets = useMemo(
+    () => countTaskTimeBuckets(tasks, todayIso),
+    [tasks, todayIso],
+  );
+
+  const visibleTasks = useMemo(
+    () =>
+      filterWorkspaceTasks(tasks, {
+        stage: filter,
+        timeFocus,
+        search: taskSearch,
+        todayIso,
+      }),
+    [filter, taskSearch, tasks, timeFocus, todayIso],
+  );
+
+  const openVisibleTasks = useMemo(
+    () => visibleTasks.filter((t) => t.stage !== 'done'),
+    [visibleTasks],
+  );
+
+  const toggleBatchSelect = (taskId: string) => {
+    triggerSelectionHaptic();
+    setBatchSelectedIds((prev) =>
+      prev.includes(taskId) ? prev.filter((id) => id !== taskId) : [...prev, taskId],
+    );
+  };
+
+  const handleBatchComplete = async () => {
+    if (batchSubmitting || batchSelectedIds.length === 0) return;
+    const targets = tasks.filter(
+      (t) => batchSelectedIds.includes(t.task_id) && t.stage !== 'done',
+    );
+    if (targets.length === 0) {
+      setBatchMode(false);
+      setBatchSelectedIds([]);
+      return;
+    }
+    setBatchSubmitting(true);
+    let doneCount = 0;
+    try {
+      for (const task of targets) {
+        await moveMutation.mutateAsync({
+          taskId: task.task_id,
+          toStage: 'done',
+          expectedRevision: task.revision,
+        });
+        doneCount += 1;
+      }
+      triggerSuccessHaptic();
+      showToast(`已批量标记完成 ${doneCount} 项任务`, 'success');
+      setBatchSelectedIds([]);
+      setBatchMode(false);
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(
+        doneCount > 0
+          ? `已完成 ${doneCount}/${targets.length} 项，其余失败`
+          : err instanceof Error
+            ? err.message
+            : '批量完结失败',
+        'error',
+      );
+    } finally {
+      setBatchSubmitting(false);
+    }
+  };
 
   const filteredArtifacts = useMemo(() => {
     const q = artifactSearch.trim().toLowerCase();
@@ -290,7 +363,7 @@ export default function WorkspaceBoardScreen() {
   const paginatedTasks = usePaginatedList(visibleTasks, {
     initialSize: 8,
     pageSize: 8,
-    resetKey: filter,
+    resetKey: `${filter}|${timeFocus}|${taskSearch.trim()}`,
   });
   const paginatedFollowups = usePaginatedList(wslhFollowups, {
     initialSize: 6,
@@ -565,6 +638,163 @@ export default function WorkspaceBoardScreen() {
               />
             ) : null}
 
+            {/* M110: Task Search + Time-Focus Pills + Batch Organize Toggle */}
+            <SearchField
+              value={taskSearch}
+              onChangeText={setTaskSearch}
+              placeholder="搜索任务标题或备注…"
+            />
+
+            <View style={styles.timeFocusRow}>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.filterRow}
+                style={{ flex: 1 }}>
+                {(
+                  [
+                    { key: 'all', label: '全部时间' },
+                    {
+                      key: 'today',
+                      label: timeBuckets.today > 0 ? `今日到期 ${timeBuckets.today}` : '今日到期',
+                    },
+                    {
+                      key: 'week',
+                      label: timeBuckets.week > 0 ? `本周 ${timeBuckets.week}` : '本周',
+                    },
+                    {
+                      key: 'overdue',
+                      label:
+                        timeBuckets.overdue > 0 ? `已逾期 ${timeBuckets.overdue}` : '已逾期',
+                    },
+                  ] as const
+                ).map((item) => {
+                  const active = timeFocus === item.key;
+                  const isOverdueAlert = item.key === 'overdue' && timeBuckets.overdue > 0;
+                  return (
+                    <Pressable
+                      key={item.key}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        triggerSelectionHaptic();
+                        setTimeFocus(item.key);
+                      }}
+                      style={[
+                        styles.timeFocusPill,
+                        {
+                          borderRadius: radii.pill,
+                          backgroundColor: active
+                            ? isOverdueAlert
+                              ? colors.danger
+                              : colors.accentSoft
+                            : colors.surfaceSoft,
+                          borderColor: active
+                            ? isOverdueAlert
+                              ? colors.danger
+                              : colors.accent
+                            : colors.border,
+                        },
+                      ]}>
+                      <Text
+                        style={[
+                          typography.caption2,
+                          {
+                            color: active
+                              ? isOverdueAlert
+                                ? '#FFFFFF'
+                                : colors.accent
+                              : isOverdueAlert
+                                ? colors.danger
+                                : colors.textMuted,
+                            fontWeight: active || isOverdueAlert ? '600' : '500',
+                            fontVariant: ['tabular-nums'],
+                          },
+                        ]}>
+                        {item.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={batchMode ? '退出批量整理' : '批量整理任务'}
+                onPress={() => {
+                  triggerLightHaptic();
+                  setBatchMode((prev) => {
+                    if (prev) setBatchSelectedIds([]);
+                    return !prev;
+                  });
+                }}
+                style={[
+                  styles.batchToggleBtn,
+                  {
+                    borderRadius: radii.pill,
+                    backgroundColor: batchMode ? colors.text : colors.surface,
+                    borderColor: batchMode ? colors.text : colors.border,
+                  },
+                ]}>
+                <SymbolIcon
+                  name={batchMode ? 'xmark' : 'checklist'}
+                  size={11}
+                  color={batchMode ? colors.canvas : colors.textMuted}
+                  weight="semibold"
+                />
+                <Text
+                  style={[
+                    typography.caption2,
+                    {
+                      color: batchMode ? colors.canvas : colors.text,
+                      fontWeight: '600',
+                    },
+                  ]}>
+                  {batchMode ? '退出' : '批量整理'}
+                </Text>
+              </Pressable>
+            </View>
+
+            {batchMode ? (
+              <View
+                style={[
+                  styles.batchBar,
+                  {
+                    backgroundColor: colors.surface,
+                    borderColor: colors.border,
+                    borderRadius: radii.md,
+                  },
+                ]}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    triggerSelectionHaptic();
+                    const allIds = openVisibleTasks.map((t) => t.task_id);
+                    setBatchSelectedIds((prev) =>
+                      prev.length === allIds.length && allIds.length > 0 ? [] : allIds,
+                    );
+                  }}
+                  style={{ flex: 1 }}>
+                  <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                    {batchSelectedIds.length > 0
+                      ? `已选 ${batchSelectedIds.length} 项（点此全选/清空）`
+                      : `点选下方未完成任务（共 ${openVisibleTasks.length} 项可全选）`}
+                  </Text>
+                </Pressable>
+                <Button
+                  title={
+                    batchSubmitting
+                      ? '完结中…'
+                      : `批量完结${batchSelectedIds.length > 0 ? ` (${batchSelectedIds.length})` : ''}`
+                  }
+                  size="sm"
+                  variant="primary"
+                  loading={batchSubmitting}
+                  disabled={batchSelectedIds.length === 0 || batchSubmitting}
+                  onPress={() => void handleBatchComplete()}
+                />
+              </View>
+            ) : null}
+
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -628,6 +858,7 @@ export default function WorkspaceBoardScreen() {
                   {paginatedTasks.visibleItems.map((task) => {
                     const meta = stageMeta(task.stage);
                     const isDone = task.stage === 'done';
+                    const isBatchChecked = batchMode && batchSelectedIds.includes(task.task_id);
                     const relDay = !isDone ? formatRelativeDayBadge(task.due_date, todayIso) : null;
                     const subtitle = [
                       task.due_date
@@ -649,30 +880,48 @@ export default function WorkspaceBoardScreen() {
                         leading={
                           <Pressable
                             accessibilityRole="button"
-                            accessibilityLabel={`推进任务 ${task.title}`}
+                            accessibilityLabel={
+                              batchMode ? `勾选任务 ${task.title}` : `推进任务 ${task.title}`
+                            }
                             hitSlop={10}
-                            onPress={() => void handleAdvanceTask(task)}
+                            onPress={() => {
+                              if (batchMode) {
+                                if (!isDone) toggleBatchSelect(task.task_id);
+                                return;
+                              }
+                              void handleAdvanceTask(task);
+                            }}
                             style={[
                               styles.checkbox,
                               {
-                                borderColor: isDone
-                                  ? colors.text
-                                  : task.stage === 'review'
+                                borderColor: batchMode
+                                  ? isBatchChecked
                                     ? colors.accent
-                                    : task.stage === 'progress'
-                                      ? colors.text
-                                      : colors.borderStrong,
-                                backgroundColor: isDone ? colors.text : 'transparent',
+                                    : colors.borderStrong
+                                  : isDone
+                                    ? colors.text
+                                    : task.stage === 'review'
+                                      ? colors.accent
+                                      : task.stage === 'progress'
+                                        ? colors.text
+                                        : colors.borderStrong,
+                                backgroundColor: batchMode
+                                  ? isBatchChecked
+                                    ? colors.accent
+                                    : 'transparent'
+                                  : isDone
+                                    ? colors.text
+                                    : 'transparent',
                               },
                             ]}>
-                            {isDone ? (
+                            {(batchMode ? isBatchChecked : isDone) ? (
                               <SymbolIcon
                                 name="checkmark"
                                 size={10}
-                                color={colors.canvas}
+                                color={batchMode ? '#FFFFFF' : colors.canvas}
                                 weight="bold"
                               />
-                            ) : task.stage === 'review' || task.stage === 'progress' ? (
+                            ) : !batchMode && (task.stage === 'review' || task.stage === 'progress') ? (
                               <View
                                 style={[
                                   styles.checkboxDot,
@@ -686,7 +935,13 @@ export default function WorkspaceBoardScreen() {
                           </Pressable>
                         }
                         trailing={<Pill label={meta.label} tone={meta.tone} />}
-                        onPress={() => setSelectedTaskId(task.task_id)}
+                        onPress={() => {
+                          if (batchMode) {
+                            if (!isDone) toggleBatchSelect(task.task_id);
+                            return;
+                          }
+                          setSelectedTaskId(task.task_id);
+                        }}
                         swipeActionLabel={nextStageActionLabel(task.stage)}
                         swipeActionIcon={task.stage === 'review' ? 'checkmark' : 'arrow.right'}
                         swipeActionTone="success"
@@ -1222,6 +1477,33 @@ const styles = StyleSheet.create({
     minHeight: 88,
     paddingHorizontal: 12,
     paddingVertical: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  timeFocusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  timeFocusPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  batchToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  batchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
 });

@@ -2722,3 +2722,21 @@
   - **本地单测与静态检查**：M80/M87–M109 全套回归测试全绿（含 `scripts/m109-student-dossier-and-homework-remediation.test.mjs`）；移动端 `tsc --noEmit` 0 错误，`eslint --max-warnings 0` 0 警告。
   - **TestFlight 交付**：iOS `EduPi 1.0.0 (96)` 三目标 plist、严格代码签名与 Hermes 符号验证通过上传 TestFlight、登记 `edupi.app_releases` 并清理本地构建产物；Windows 构建继续暂停。
   - **未验证条件（如实记录）**：本次构建面向 `generic/platform=iOS` 真机归档并上传 TestFlight，未在本地模拟器启动 UI 截屏，实机界面验收待 TestFlight 推送后核对。
+
+---
+
+### M110：课堂实录课中盲按打点与一键提作业 + 工作区搜索批处理与课表本节备课卡（EduPi 1.0.0 Build 97，2026-12-17）
+
+- **状态**：**纯移动端课堂实录、工作区与课表备课联动精修（零数据库迁移，云端沿用 M107 零漂移版本）；本地 M80/M87–M110 全套回归测试（含新增 `scripts/m110-classroom-markers-and-workspace-schedule.test.mjs`）、移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 全绿；iOS TestFlight `EduPi 1.0.0 (97)` 验真上传登记、清理本地构建产物并合入 `main`**。
+- **核心改动清单**：
+  1. **课堂实录课中一键打点、复盘锚点跳播与一键提取本课作业（`classroomLiveHelpers.ts`、`classroom-live.tsx`）**：
+     - 新建零依赖纯模块 `classroomLiveHelpers.ts`：`formatMarkerClock` 格式化打点时间，`extractHomeworkDraftFromLesson` 结合课中「布置作业」打点锚点与 AI 总结/逐字稿自动提炼作业要点、班级任务文案与家长群微信通知模板。
+     - `classroom-live.tsx` 录课页新增大触区三键「课中一键打点」（重难点 / 学生亮点 / 布置作业）并即时持久化至 `SecureStore`（`edupi_live_markers_v1`）；复盘页顶部新增交互式打点锚点芯片条（轻点直调 `seekToGlobalSec` 跳播原声），AI 总结页新增「一键提取本课作业」卡片支持一键建班级任务与复制家长群通知。
+  2. **工作区任务搜索/时间聚焦/批量完结与课表「本节备课卡」（`workspaceTaskHelpers.ts`、`(tabs)/tasks.tsx`、`schedule.tsx`）**：
+     - 新建 `workspaceTaskHelpers.ts` 提供 `countTaskTimeBuckets` 与 `filterWorkspaceTasks`（支持关键词搜索与全部/今日到期/本周/已逾期时间桶过滤）。
+     - `(tabs)/tasks.tsx` 接入 `SearchField`、时间聚焦胶囊与「批量整理」多选模式（一键「批量完结」所选未完成任务）。
+     - `schedule.tsx` 将课节详情升级为「本节备课卡」，醒目标示本周临时调课徽章，并在顶部集成一键「AI 备本节课」「全网找本节真题」（均带 `autoSend=1`）与「打开课堂实录」。
+- **验证证据（2026-12-17，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：M80/M87–M110 全套回归测试全绿（含 `scripts/m110-classroom-markers-and-workspace-schedule.test.mjs`）；移动端 `tsc --noEmit` 0 错误，`eslint --max-warnings 0` 0 警告。
+  - **TestFlight 交付与云端核验**：iOS `EduPi 1.0.0 (97)` 三目标 plist、严格代码签名与 Hermes 符号验证通过上传 TestFlight、登记 `edupi.app_releases` 并清理本地构建产物；WorkClaw 最终健康检查确认 `51/51` Edge 零漂移、`RLS=80/80`；Windows 构建继续暂停。
+  - **未验证条件（如实记录）**：本次构建面向 `generic/platform=iOS` 真机归档并上传 TestFlight，未在本地模拟器启动 UI 截屏，实机界面验收待 TestFlight 推送后核对。

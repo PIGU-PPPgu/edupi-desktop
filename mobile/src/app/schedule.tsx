@@ -1162,10 +1162,10 @@ export default function ScheduleScreen() {
         )}
       </Sheet>
 
-      {/* Timetable Slot Detail Sheet */}
+      {/* M110: Unified Timetable Lesson-Prep Card Sheet */}
       <Sheet
         visible={Boolean(selectedSlot)}
-        title="课节详情"
+        title="本节备课卡"
         onClose={() => setSelectedSlot(null)}>
         {selectedSlot ? (
           <View style={{ gap: spacing.lg }}>
@@ -1177,6 +1177,9 @@ export default function ScheduleScreen() {
                   {selectedSlot.class_name ? (
                     <Pill label={selectedSlot.class_name} tone="accent" />
                   ) : null}
+                  {selectedSlot.notes?.startsWith('[') ? (
+                    <Pill label="本周临时调课" tone="accent" />
+                  ) : null}
                 </View>
                 <Text style={[typography.title2, { color: colors.text, marginTop: 4 }]}>
                   {selectedSlot.subject || '课程'}
@@ -1185,13 +1188,17 @@ export default function ScheduleScreen() {
                   <Text style={[typography.body, { color: colors.textMuted }]}>
                     {selectedSlot.notes}
                   </Text>
-                ) : null}
+                ) : (
+                  <Text style={[typography.caption1, { color: colors.textDim }]}>
+                    点下方快捷入口直接 AI 备课、全网找本节公开真题或开启课堂实录。
+                  </Text>
+                )}
               </View>
             </Card>
 
             <View style={{ gap: spacing.sm }}>
               <Button
-                title="AI 生成本节课前准备方案"
+                title="AI 备本节课（教案 + 随堂小测）"
                 icon="sparkles"
                 onPress={() => {
                   const target = selectedSlot;
@@ -1199,13 +1206,53 @@ export default function ScheduleScreen() {
                   router.push({
                     pathname: '/chat',
                     params: {
-                      prompt: `请帮我为 ${formatWeekdayLabel(target.day_of_week)} ${formatPeriodLabel(target.period)} ${target.class_name || ''} ${target.subject || '本节课程'} 生成完整的 40 分钟课前教案与随堂小测（含参考答案）。${target.notes ? `备注：${target.notes}` : ''}`,
+                      prompt: `请帮我为 ${formatWeekdayLabel(target.day_of_week)} ${formatPeriodLabel(target.period)} ${target.class_name || ''} ${target.subject || '本节课程'} 生成完整的 40 分钟课前教案与 3 题随堂小测（含参考答案）。${target.notes ? `备注：${target.notes}` : ''}`,
+                      autoSend: '1',
                     },
                   } as unknown as Href);
                 }}
                 fullWidth
                 size="lg"
               />
+              <View style={styles.twoCol}>
+                <View style={{ flex: 1 }}>
+                  <Button
+                    title="全网找本节真题"
+                    icon="globe.asia.australia.fill"
+                    variant="secondary"
+                    onPress={() => {
+                      const target = selectedSlot;
+                      setSelectedSlot(null);
+                      router.push({
+                        pathname: '/chat',
+                        params: {
+                          prompt: `请免登录全网公开检索 ${target.class_name || ''} ${target.subject || '本节课程'} 的 5 道典型公开真题与变式题（含梯度与解析），并询问是否排版成印刷版 PDF 随堂卷。${target.notes ? `本节重点/备注：${target.notes}` : ''}`,
+                          autoSend: '1',
+                        },
+                      } as unknown as Href);
+                    }}
+                    fullWidth
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Button
+                    title="打开课堂实录"
+                    icon="waveform"
+                    variant="secondary"
+                    onPress={() => {
+                      const target = selectedSlot;
+                      setSelectedSlot(null);
+                      router.push({
+                        pathname: '/classroom-live',
+                        params: {
+                          lessonTitle: `${target.class_name ? `${target.class_name} ` : ''}${target.subject || '本节课堂'}`,
+                        },
+                      } as unknown as Href);
+                    }}
+                    fullWidth
+                  />
+                </View>
+              </View>
               <Button
                 title="仅调整本周（对调 / 代课 / 停课）"
                 icon="calendar.badge.clock"
