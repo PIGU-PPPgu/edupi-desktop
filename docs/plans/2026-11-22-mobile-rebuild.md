@@ -2831,3 +2831,17 @@
   2. `mobile/src/app/question-bank.tsx` 新增可折叠筛选摘要栏（`filtersExpanded`），真题结果返回后自动折叠 4 行筛选胶囊与热门专题条，随时点击「调整筛选」展开，释放 40%+ 真题阅读空间。
   3. 升级全局 `EmptyState.tsx` 柔彩双环编辑风徽章与 `ListFoldFooter.tsx` 顶部 2.5px 水平阅读进度条。
 - **未验证条件（如实记录）**：夜间 macOS 钥匙串锁屏未执行 TestFlight 上传与真机/模拟器截屏；Windows 构建继续暂停。
+
+---
+
+### M120：设置页顶部「外观三件套快控台」与版本更新日志垂直时间线（EduPi 1.0.0 Build 107，2026-12-17）
+
+- **状态**：**夜间 10 版连发收官版（M111 B98 → M120 B107，零数据库迁移）；72/72 M-系列全量回归测试、`tsc --noEmit`、`eslint --max-warnings 0`、iOS Release 归档、三目标版本检查（主 App / Share / Widget 均为 `1.0.0 (107)`）、严格签名校验（`codesign --verify --deep --strict`）与 Hermes `main.jsbundle`（8.95 MB，12/12 运行时标记命中）全部通过并合入 `main`；云端 `edupi.app_releases` 诚实保持在已上传的 `Build 98`，`Build 107` 待次日钥匙串解锁后一次推送 TestFlight**。
+- **核心改动**：
+  1. `mobile/src/app/settings.tsx` 顶部新增「外观与阅读体验 / 随手调外观」快捷控制卡，把「跟随系统 / 浅色纸面 / 深炭护眼」切换、7 色主题圆点条（带激活外环与勾选态）及「紧凑 / 标准 / 舒适」全局字号分段直接前置到设置页首屏，无需进入二级弹窗。
+  2. `mobile/src/components/WhatsNewModal.tsx` 中的 `ReleaseChangelogSheet` 升级为编辑风垂直时间线（左侧节点光环与连接细线、高亮标出「当前安装」与「最新」版本、日期等宽数字对齐）。
+  3. 同步执行 WorkClaw 生产巡检：Edge 内存 `437.5 MiB / 768 MiB`、`RLS=80/80`、`client_errors_24h=0`、`edupi-doc-studio` / `edupi-voice-relay` / `edupi-bucket-indexer.timer` 全部 `active`（仅检出同期其他线程合入的桌面端 PR `#612` 在 `core-catalog.ts` / `temp-schedule-override.ts` 存在 2 处版本元信息与注释差异，未触动线上服务）。
+- **未验证条件（如实记录）**：
+  - TestFlight 上传：`xcodebuild -exportArchive` 因夜间 macOS 钥匙串自动锁屏触发 `DVTSecErrorDomain Code=-25308 "User interaction is not allowed."` 暂停；未做任何钥匙串绕过，也未提前写入 `edupi.app_releases`。
+  - 界面真机/模拟器运行截屏：本次以通用 iOS Release 归档与 Hermes 产物校验为主，夜间未在模拟器截屏。
+  - Windows 构建与安装验收：继续按规则暂停。

@@ -50,21 +50,57 @@ import {
 } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
-import { ACCENT_PRESET_OPTIONS, getFontScaleLabel, useTheme } from '@/theme';
 import {
+  ACCENT_PRESET_OPTIONS,
+  type EduPiAppearancePreference,
+  type EduPiFontScalePreset,
+  FONT_SCALE_OPTIONS,
+  getFontScaleLabel,
+  useTheme,
+} from '@/theme';
+import {
+  Card,
   GroupedList,
+  Pill,
   Row,
   SectionHeader,
+  SegmentedControl,
+  type SegmentOption,
   SymbolIcon,
   triggerLightHaptic,
+  triggerSelectionHaptic,
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
 import { CURRENT_APP_BUILD, CURRENT_APP_VERSION } from '@/utils/releaseNotes';
 
+// M120: Module-level pure option definitions for root-level Settings Appearance Quick-Control Card
+const APPEARANCE_MODE_OPTIONS: readonly SegmentOption<EduPiAppearancePreference>[] = [
+  { value: 'system', label: '跟随系统' },
+  { value: 'light', label: '浅色纸面' },
+  { value: 'dark', label: '深炭护眼' },
+];
+
+const FONT_SCALE_SEGMENT_OPTIONS: readonly SegmentOption<EduPiFontScalePreset>[] =
+  FONT_SCALE_OPTIONS.map((opt) => ({
+    value: opt.id,
+    label: opt.label,
+  }));
+
 export default function SettingsScreen() {
-  const { colors, spacing, typography, appearancePreference, accentPreset, fontScalePreset } =
-    useTheme();
+  const {
+    colors,
+    isDark,
+    radii,
+    spacing,
+    typography,
+    appearancePreference,
+    setAppearancePreference,
+    accentPreset,
+    setAccentPreset,
+    fontScalePreset,
+    setFontScalePreset,
+  } = useTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
@@ -238,6 +274,109 @@ export default function SettingsScreen() {
           gap: spacing.lg,
           paddingBottom: Math.max(insets.bottom, 20) + 28,
         }}>
+        {/* M120: Root-level Editorial Appearance Quick-Control Card (Mode + 7 Swatches + 3-Tier Font Scale) */}
+        <View style={{ gap: spacing.xs }}>
+          <SectionHeader title="外观与阅读体验" />
+          <Card variant="elevated" padding="md">
+            <View style={{ gap: spacing.md }}>
+              <View style={styles.appearanceHeaderRow}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                  <View
+                    style={[
+                      styles.appearanceIconBox,
+                      { backgroundColor: colors.accentSoft, borderRadius: radii.sm },
+                    ]}>
+                    <SymbolIcon name="paintbrush.pointed.fill" size={14} color={colors.accent} />
+                  </View>
+                  <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+                    随手调外观
+                  </Text>
+                </View>
+                <Pill label={appearanceSummary} tone="accent" size="sm" />
+              </View>
+
+              {/* 1. Appearance Mode */}
+              <SegmentedControl
+                options={APPEARANCE_MODE_OPTIONS}
+                value={appearancePreference}
+                onChange={(next) => {
+                  triggerSelectionHaptic();
+                  setAppearancePreference(next);
+                }}
+              />
+
+              {/* 2. 7 Accent Swatches Inline Strip */}
+              <View style={{ gap: 8 }}>
+                <View style={styles.appearanceSubRow}>
+                  <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+                    主题强调色
+                  </Text>
+                  <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
+                    {ACCENT_PRESET_OPTIONS.find((opt) => opt.id === accentPreset)?.label || '默认'}
+                  </Text>
+                </View>
+                <View style={styles.swatchStrip}>
+                  {ACCENT_PRESET_OPTIONS.map((opt) => {
+                    const swatchColor = isDark ? opt.swatchDark : opt.swatchLight;
+                    const active = accentPreset === opt.id;
+                    return (
+                      <Pressable
+                        key={opt.id}
+                        accessibilityRole="button"
+                        accessibilityLabel={`切换主题色为${opt.label}`}
+                        onPress={() => {
+                          triggerSelectionHaptic();
+                          setAccentPreset(opt.id);
+                        }}
+                        style={({ pressed }) => [
+                          styles.swatchRing,
+                          {
+                            borderColor: active ? swatchColor : 'transparent',
+                            backgroundColor: active ? colors.surfaceSoft : 'transparent',
+                            opacity: pressed ? 0.72 : 1,
+                          },
+                        ]}>
+                        <View
+                          style={[
+                            styles.swatchDot,
+                            {
+                              backgroundColor: swatchColor,
+                              borderColor: colors.surface,
+                            },
+                          ]}>
+                          {active ? (
+                            <SymbolIcon name="checkmark" size={10} color="#FFFFFF" weight="bold" />
+                          ) : null}
+                        </View>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* 3. Reading Font Scale */}
+              <View style={{ gap: 6 }}>
+                <View style={styles.appearanceSubRow}>
+                  <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+                    全局阅读字号
+                  </Text>
+                  <Text style={[typography.caption2, { color: colors.textDim }]}>
+                    {FONT_SCALE_OPTIONS.find((opt) => opt.id === fontScalePreset)?.desc || ''}
+                  </Text>
+                </View>
+                <SegmentedControl
+                  options={FONT_SCALE_SEGMENT_OPTIONS}
+                  value={fontScalePreset}
+                  onChange={(next) => {
+                    triggerSelectionHaptic();
+                    setFontScalePreset(next);
+                  }}
+                />
+              </View>
+            </View>
+          </Card>
+        </View>
+
         {/* Group 1: AI & Teaching Automation */}
         <View style={{ gap: spacing.xs }}>
           <SectionHeader title="小派助手与自动帮忙" />
@@ -518,5 +657,45 @@ const styles = StyleSheet.create({
   },
   topRight: {
     minWidth: 64,
+  },
+  appearanceHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  appearanceIconBox: {
+    width: 26,
+    height: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  appearanceSubRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  swatchStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  swatchRing: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  swatchDot: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

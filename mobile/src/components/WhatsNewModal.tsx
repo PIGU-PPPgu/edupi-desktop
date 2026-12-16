@@ -268,44 +268,96 @@ export function ReleaseChangelogSheet({
           <Pill label="持续进化中" tone="accent" size="sm" />
         </View>
 
-        {mergedNotes.map((entry) => (
-          <Card key={entry.build_number} variant="soft" padding="md">
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-              <Pill
-                label={`${entry.version} (Build ${entry.build_number})`}
-                tone={entry.build_number === CURRENT_APP_BUILD ? 'accent' : 'neutral'}
-                size="sm"
-              />
-              <Text style={[typography.caption1, { color: colors.textDim }]}>{entry.date}</Text>
-            </View>
-            <Text style={[typography.headline, { color: colors.text, marginTop: spacing.xs }]}>
-              {entry.title}
-            </Text>
-            <Text style={[typography.caption1, { color: colors.textMuted, marginTop: 2, lineHeight: 18 }]}>
-              {entry.summary}
-            </Text>
-            <View style={{ gap: 8, marginTop: spacing.sm }}>
-              {entry.highlights.map((h, idx) => (
-                <View
-                  key={`${entry.build_number}-${idx}`}
-                  style={[
-                    styles.historyHighlight,
-                    { backgroundColor: colors.surface, borderRadius: radii.sm },
-                  ]}>
-                  <SymbolIcon name={(h.icon || 'sparkles') as SFSymbol} size={14} color={colors.accent} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
-                      {h.title}
-                    </Text>
-                    <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 17 }]}>
-                      {h.desc}
-                    </Text>
+        {/* M120: Editorial Vertical Timeline Changelog */}
+        <View style={styles.timelineList}>
+          {mergedNotes.map((entry, entryIdx) => {
+            const isLatest = entryIdx === 0;
+            const isCurrent = entry.build_number === CURRENT_APP_BUILD;
+            const isLast = entryIdx === mergedNotes.length - 1;
+            return (
+              <View key={entry.build_number} style={styles.timelineRow}>
+                <View style={styles.timelineRailCol}>
+                  <View
+                    style={[
+                      styles.timelineDotHalo,
+                      {
+                        backgroundColor: isLatest || isCurrent ? colors.accentSoft : 'transparent',
+                      },
+                    ]}>
+                    <View
+                      style={[
+                        styles.timelineDot,
+                        {
+                          backgroundColor: isLatest || isCurrent ? colors.accent : colors.textDim,
+                          borderColor: colors.surface,
+                        },
+                      ]}
+                    />
                   </View>
+                  {!isLast ? (
+                    <View style={[styles.timelineConnector, { backgroundColor: colors.separator }]} />
+                  ) : null}
                 </View>
-              ))}
-            </View>
-          </Card>
-        ))}
+
+                <View style={{ flex: 1, paddingBottom: isLast ? 0 : spacing.md }}>
+                  <Card variant="soft" padding="md">
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <Pill
+                          label={`${entry.version} (Build ${entry.build_number})`}
+                          tone={isCurrent || isLatest ? 'accent' : 'neutral'}
+                          size="sm"
+                        />
+                        {isCurrent ? (
+                          <Pill label="当前安装" tone="accent" size="sm" />
+                        ) : isLatest ? (
+                          <Pill label="最新" tone="accent" size="sm" />
+                        ) : null}
+                      </View>
+                      <Text
+                        style={[
+                          typography.caption1,
+                          { color: colors.textDim, fontVariant: ['tabular-nums'] },
+                        ]}>
+                        {entry.date}
+                      </Text>
+                    </View>
+                    <Text style={[typography.headline, { color: colors.text, marginTop: spacing.xs }]}>
+                      {entry.title}
+                    </Text>
+                    <Text style={[typography.caption1, { color: colors.textMuted, marginTop: 2, lineHeight: 18 }]}>
+                      {entry.summary}
+                    </Text>
+                    <View style={{ gap: 8, marginTop: spacing.sm }}>
+                      {entry.highlights.map((h, idx) => (
+                        <View
+                          key={`${entry.build_number}-${idx}`}
+                          style={[
+                            styles.historyHighlight,
+                            {
+                              backgroundColor: colors.surface,
+                              borderColor: colors.separator,
+                              borderRadius: radii.sm,
+                            },
+                          ]}>
+                          <SymbolIcon name={(h.icon || 'sparkles') as SFSymbol} size={14} color={colors.accent} />
+                          <View style={{ flex: 1 }}>
+                            <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
+                              {h.title}
+                            </Text>
+                            <Text style={[typography.caption1, { color: colors.textMuted, lineHeight: 17 }]}>
+                              {h.desc}
+                            </Text>
+                          </View>
+                        </View>
+                      ))}
+                    </View>
+                  </Card>
+                </View>
+              </View>
+            );
+          })}
+        </View>
       </View>
     </Sheet>
   );
@@ -343,5 +395,38 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     gap: 8,
     padding: 9,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  timelineList: {
+    gap: 0,
+  },
+  timelineRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 10,
+  },
+  timelineRailCol: {
+    width: 18,
+    alignItems: 'center',
+  },
+  timelineDotHalo: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 14,
+  },
+  timelineDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    borderWidth: 1.5,
+  },
+  timelineConnector: {
+    width: StyleSheet.hairlineWidth * 2,
+    flex: 1,
+    marginTop: 4,
+    marginBottom: -14,
   },
 });
