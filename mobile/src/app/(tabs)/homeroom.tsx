@@ -12,6 +12,7 @@ import {
 } from '@/api/wslh/queries';
 import { AccountSheet } from '@/components/AccountSheet';
 import { ClassRoleSheet } from '@/components/ClassRoleSheet';
+import { HomeroomClearanceRingCard } from '@/components/HomeroomClearanceRingCard';
 import { HomeroomCustomizeSheet } from '@/components/HomeroomCustomizeSheet';
 import { HomeroomQuickCloseCard } from '@/components/HomeroomQuickCloseCard';
 import {
@@ -44,6 +45,7 @@ import { useWslhSession } from '@/state/wslhSession';
 import type { HomeroomQuickTileId } from '@/api/workspaceUiConfig';
 import { useTheme } from '@/theme';
 import { setTabBadgeCount } from '@/utils/tabScrollToTop';
+import { computeHomeroomDailyClearance } from '@/utils/homeroomCloseoutMetrics';
 import {
   Button,
   Card,
@@ -197,6 +199,25 @@ export default function HomeroomScreen() {
     if (dutyQuery.data.todayLog?.result === 'rework') return '待返工';
     return '待验收';
   }, [dutyQuery.data]);
+
+  const dailyClearance = useMemo(
+    () =>
+      computeHomeroomDailyClearance({
+        canManageHomeroom,
+        attendanceSubmitted,
+        dutyStatusLabel,
+        pendingRisksAndFollowups: (dashQuery.data?.openFollowups ?? 0) + activeRisksCount,
+        pendingShopOrders: shopQuery.data?.pendingOrders ?? 0,
+      }),
+    [
+      activeRisksCount,
+      attendanceSubmitted,
+      canManageHomeroom,
+      dashQuery.data?.openFollowups,
+      dutyStatusLabel,
+      shopQuery.data?.pendingOrders,
+    ],
+  );
 
   const handleRefresh = async () => {
     if (!wslh.linked) return;
@@ -406,6 +427,29 @@ export default function HomeroomScreen() {
                   />
                 </View>
               </Card>
+
+              {/* M116: Daily 4-Item Clearance Ring Card */}
+              <HomeroomClearanceRingCard
+                clearance={dailyClearance}
+                onPressItem={(id) => {
+                  if (id === 'attendance') {
+                    setAttendanceOpen(true);
+                  } else if (id === 'duty') {
+                    router.push({
+                      pathname: '/classroom-studio',
+                      params: {
+                        tab: 'duty',
+                        ...(wslh.activeClassName ? { className: wslh.activeClassName } : {}),
+                      },
+                    } as unknown as Href);
+                  } else if (id === 'risks') {
+                    router.push('/(tabs)/tasks?tab=notices' as Href);
+                  } else if (id === 'shop') {
+                    setShopInitialTab('orders');
+                    setShopOpen(true);
+                  }
+                }}
+              />
 
               {proactivePrefs.showQuickCloseCard !== false ? (
                 <HomeroomQuickCloseCard

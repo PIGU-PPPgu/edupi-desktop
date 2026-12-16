@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 102;
+  return 103;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 103,
+    version: '1.0.0',
+    date: '2026-12-17',
+    title: '班务驾驶舱「今日四项清零进度环」与一键直达缺口',
+    summary:
+      '夜间 UI/美观/易用性十连优化第 6 版：在班务页顶部新增「今日班务清零进度环」，将考勤、值日、风险跟进与奖品核销四项日常班务浓缩为一枚直观环形进度与 2×2 交互胶囊，哪项未清零轻点直达对应界面，全部清零自动转松林绿。',
+    highlights: [
+      {
+        icon: 'checkmark.circle.fill',
+        title: '今日班务四项清零环（考勤 / 值日 / 跟进 / 奖品）',
+        desc: '班主任一眼看清放学前还差几项没收尾，科任老师自动精简为 2 项清爽呈现。',
+      },
+      {
+        icon: 'hand.tap',
+        title: '缺哪项点哪项，一步直达处理弹窗',
+        desc: '无需在宫格里翻找入口，点按任意未完成胶囊即打开对应考勤、值日、跟进或核销面板。',
+      },
+    ],
+  },
   {
     build_number: 102,
     version: '1.0.0',
