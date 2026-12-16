@@ -298,6 +298,23 @@ const inviteRateMap = new Map<string, number[]>();
 const INVITE_RATE_WINDOW_MS = 10 * 60 * 1000;
 const INVITE_RATE_MAX_ATTEMPTS = 12;
 const INVITE_RATE_MAX_KEYS = 2048;
+let lastInviteRatePruneMs = 0;
+
+export function pruneExpiredInviteRateEntries(nowMs = Date.now(), windowMs = INVITE_RATE_WINDOW_MS): number {
+  const cutoff = nowMs - windowMs;
+  let removed = 0;
+  for (const [k, list] of inviteRateMap.entries()) {
+    const alive = list.filter((ts) => ts > cutoff);
+    if (alive.length === 0) {
+      inviteRateMap.delete(k);
+      removed += 1;
+    } else if (alive.length !== list.length) {
+      inviteRateMap.set(k, alive);
+    }
+  }
+  lastInviteRatePruneMs = nowMs;
+  return removed;
+}
 
 export function extractClientIp(request: Request): string {
   const cf = request.headers.get("cf-connecting-ip")?.trim();
@@ -315,6 +332,9 @@ export function checkInviteRedeemRateLimit(
   maxAttempts = INVITE_RATE_MAX_ATTEMPTS,
   windowMs = INVITE_RATE_WINDOW_MS,
 ): { allowed: boolean; retryAfterSec: number } {
+  if (inviteRateMap.size >= 128 && nowMs - lastInviteRatePruneMs >= 5 * 60 * 1000) {
+    pruneExpiredInviteRateEntries(nowMs, windowMs);
+  }
   const key = (clientKey || "unknown").trim().toLowerCase() || "unknown";
   const cutoff = nowMs - windowMs;
   const prev = (inviteRateMap.get(key) || []).filter((ts) => ts > cutoff);
@@ -325,8 +345,11 @@ export function checkInviteRedeemRateLimit(
   }
   prev.push(nowMs);
   if (!inviteRateMap.has(key) && inviteRateMap.size >= INVITE_RATE_MAX_KEYS) {
-    const firstKey = inviteRateMap.keys().next().value;
-    if (firstKey !== undefined) inviteRateMap.delete(firstKey);
+    pruneExpiredInviteRateEntries(nowMs, windowMs);
+    if (inviteRateMap.size >= INVITE_RATE_MAX_KEYS) {
+      const firstKey = inviteRateMap.keys().next().value;
+      if (firstKey !== undefined) inviteRateMap.delete(firstKey);
+    }
   }
   inviteRateMap.set(key, prev);
   return { allowed: true, retryAfterSec: 0 };
@@ -334,4 +357,5 @@ export function checkInviteRedeemRateLimit(
 
 export function _resetInviteRateLimitForTest(): void {
   inviteRateMap.clear();
+  lastInviteRatePruneMs = 0;
 }

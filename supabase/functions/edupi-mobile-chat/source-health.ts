@@ -260,12 +260,12 @@ export function buildSourceHealthSummary(input: {
         label,
         status: "unconfigured",
         status_label: "未连接",
-        detail: "可在设置中绑定题库获取真题与解析",
+        detail: "免登录全网公开搜题已就绪，如需自有题库账号可再绑定",
         last_sync_at: null,
         stale_hours: null,
         needs_action: false,
-        action_label: "去设置",
-        action_route: "/settings",
+        action_label: "去搜题台",
+        action_route: "/question-bank",
       };
     }
     const lastAt = row.last_tested_at || row.updated_at || null;
@@ -333,12 +333,16 @@ export function buildSourceHealthSummary(input: {
       action_route: null,
     };
   } else {
+    const localZxNote =
+      feederMeta.zhixue_local_status === "needs_login" && feederMeta.zhixue_ok === true
+        ? " · 云端智学快照可用"
+        : "";
     desktopItem = {
       id: "desktop_feeder",
       label: "电脑文件与本地感知",
       status: "ok",
       status_label: "正常",
-      detail: formatAgoZh(feederStaleHours),
+      detail: `${formatAgoZh(feederStaleHours)}${localZxNote}`,
       last_sync_at: feederHeartbeatIso,
       stale_hours: feederStaleHours,
       needs_action: false,

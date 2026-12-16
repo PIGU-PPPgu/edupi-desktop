@@ -6,7 +6,7 @@
 //     lights up a 1-tap "转发二维码到微信扫码" + "存相册" action dock so teachers never need to screenshot.
 
 import { useQueryClient } from '@tanstack/react-query';
-import { useRouter } from 'expo-router';
+import { type Href, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -31,8 +31,11 @@ import {
   fetchQuestionBankStatuses,
   saveQuestionBankApiKeyMobile,
   saveQuestionBankClientCredentialsMobile,
+  searchOpenQuestionsMobile,
   startQuestionBankOAuth,
   testQuestionBankMobile,
+  type OpenQuestionCitation,
+  type OpenQuestionItem,
   type QuestionBankProviderId,
   type QuestionBankProviderStatus,
 } from '@/api';
@@ -49,13 +52,52 @@ import { useTheme } from '@/theme';
 import {
   Button,
   Card,
+  MarkdownText,
+  Pill,
   SymbolIcon,
   triggerErrorHaptic,
   triggerLightHaptic,
+  triggerSelectionHaptic,
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
 import { saveQrImageToPhotos, shareQrImageToWeChat } from '@/utils/qrShare';
+
+const OPEN_GRADES = ['不限', '七年级', '八年级', '九年级', '高一', '高二', '高三'] as const;
+const OPEN_SUBJECTS = ['数学', '物理', '英语', '语文', '化学', '生物', '历史', '地理'] as const;
+const OPEN_TYPES = ['综合', '选择题', '填空题', '解答题', '压轴题'] as const;
+const OPEN_DIFFICULTIES = ['中档', '基础', '拔高', '压轴'] as const;
+const HOT_SEARCH_TOPICS = [
+  { label: '一次函数与面积', grade: '八年级', subject: '数学', query: '一次函数图像与面积 期末真题' },
+  { label: '全等三角形证明', grade: '八年级', subject: '数学', query: '全等三角形 辅助线 证明真题' },
+  { label: '一元二次方程应用', grade: '九年级', subject: '数学', query: '一元二次方程 实际应用 期末真题' },
+  { label: '牛顿第二定律', grade: '高一', subject: '物理', query: '牛顿第二定律 受力分析 经典真题' },
+  { label: '英语阅读理解', grade: '八年级', subject: '英语', query: '八年级英语 期末阅读理解真题' },
+] as const;
+
+export function buildSelectedQuestionsComposePrompt(
+  selected: readonly OpenQuestionItem[],
+  format: 'pdf' | 'word',
+  meta: { grade?: string; subject?: string; query?: string },
+): string {
+  const titleHint = [meta.grade && meta.grade !== '不限' ? meta.grade : '', meta.subject || '', meta.query || '专题练习卷']
+    .filter(Boolean)
+    .join(' · ')
+    .slice(0, 48);
+  const formatDesc =
+    format === 'word'
+      ? '可编辑 Word (.docx) 试卷（含班级姓名得分栏、原生公式与独立分页参考答案）'
+      : '适合 A4 打印的印刷级 PDF (.pdf) 试卷（含班级姓名栏与独立分页参考答案解析）';
+  const bodyLines = selected.map((q, i) => {
+    const ansBlock = q.answer ? `\n参考解析要点：${q.answer.slice(0, 500)}` : '';
+    return `【第 ${i + 1} 题 · ${q.question_type} · ${q.difficulty}】\n${q.stem.slice(0, 750)}${ansBlock}`;
+  });
+  return [
+    `请基于我在公开搜题台选好的以下 ${selected.length} 道真题（主题：${titleHint}），先用 Python 精确验算所有数值与答案，再直接排版生成一份${formatDesc}，交出成品文件卡片，聊天气泡只保留 2 句简洁摘要。`,
+    '',
+    ...bodyLines,
+  ].join('\n');
+}
 
 const CALLBACK_PREFIX = 'http://127.0.0.1:38421/oauth/callback';
 
@@ -221,6 +263,105 @@ export default function QuestionBankScreen() {
   const [busyProvider, setBusyProvider] = useState<QuestionBankProviderId | null>(null);
   const [apiKeyOpen, setApiKeyOpen] = useState(false);
   const [apiKeyDraft, setApiKeyDraft] = useState('');
+
+  // M107: Visual Open-Web Question Search & Basket Composer Workbench
+  const [viewTab, setViewTab] = useState<'open' | 'private'>('open');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedGrade, setSelectedGrade] = useState<string>('八年级');
+  const [selectedSubject, setSelectedSubject] = useState<string>('数学');
+  const [selectedType, setSelectedType] = useState<string>('综合');
+  const [selectedDifficulty, setSelectedDifficulty] = useState<string>('中档');
+  const [searchingOpen, setSearchingOpen] = useState(false);
+  const [openResults, setOpenResults] = useState<OpenQuestionItem[]>([]);
+  const [openCitations, setOpenCitations] = useState<OpenQuestionCitation[]>([]);
+  const [skippedGatedCount, setSkippedGatedCount] = useState(0);
+  const [lastSearchMs, setLastSearchMs] = useState<number | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [expandedAnswerIds, setExpandedAnswerIds] = useState<Record<string, boolean>>({});
+  const [searchError, setSearchError] = useState<string | null>(null);
+
+  const handleOpenQuestionSearch = useCallback(
+    async (overrides?: { query?: string; grade?: string; subject?: string }) => {
+      if (!workspaceId || searchingOpen) return;
+      const q = (overrides?.query ?? searchQuery).trim();
+      if (!q) {
+        showToast('请先输入知识点或点下方热门专题', 'warning');
+        return;
+      }
+      const grade = overrides?.grade ?? selectedGrade;
+      const subject = overrides?.subject ?? selectedSubject;
+      if (overrides?.query !== undefined) setSearchQuery(q);
+      if (overrides?.grade !== undefined) setSelectedGrade(grade);
+      if (overrides?.subject !== undefined) setSelectedSubject(subject);
+
+      triggerLightHaptic();
+      setSearchingOpen(true);
+      setSearchError(null);
+      try {
+        const res = await searchOpenQuestionsMobile(workspaceId, {
+          query: q,
+          grade: grade === '不限' ? '' : grade,
+          subject,
+          question_type: selectedType === '综合' ? '' : selectedType,
+          difficulty: selectedDifficulty,
+          count: 5,
+        });
+        setOpenResults(res.questions || []);
+        setOpenCitations(res.open_citations?.length ? res.open_citations : res.citations || []);
+        setSkippedGatedCount(res.skipped_gated_domains || 0);
+        setLastSearchMs(res.ms ?? null);
+        setSelectedIds((res.questions || []).map((item) => item.id));
+        setExpandedAnswerIds({});
+        triggerSuccessHaptic();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '全网公开搜题失败，请重试';
+        setSearchError(msg);
+        triggerErrorHaptic();
+      } finally {
+        setSearchingOpen(false);
+      }
+    },
+    [
+      searchQuery,
+      searchingOpen,
+      selectedDifficulty,
+      selectedGrade,
+      selectedSubject,
+      selectedType,
+      showToast,
+      workspaceId,
+    ],
+  );
+
+  const selectedQuestionItems = useMemo(
+    () => openResults.filter((q) => selectedIds.includes(q.id)),
+    [openResults, selectedIds],
+  );
+
+  const toggleSelectQuestion = useCallback((id: string) => {
+    triggerSelectionHaptic();
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }, []);
+
+  const handleComposeSelected = useCallback(
+    (format: 'pdf' | 'word') => {
+      if (selectedQuestionItems.length === 0) return;
+      triggerSuccessHaptic();
+      const prompt = buildSelectedQuestionsComposePrompt(selectedQuestionItems, format, {
+        grade: selectedGrade,
+        subject: selectedSubject,
+        query: searchQuery,
+      });
+      router.push({
+        pathname: '/chat',
+        params: {
+          prompt,
+          autoSend: '1',
+        },
+      } as Href);
+    },
+    [router, searchQuery, selectedGrade, selectedQuestionItems, selectedSubject],
+  );
 
   // In-app OAuth WebView state
   const [oauthFlow, setOauthFlow] = useState<{
@@ -738,17 +879,34 @@ export default function QuestionBankScreen() {
           <SymbolIcon name="chevron.left" size={17} color={colors.text} weight="semibold" />
           <Text style={[typography.subheadline, { color: colors.text }]}>返回</Text>
         </Pressable>
-        <Text style={[typography.headline, { color: colors.text }]}>题库与教学资源</Text>
+        <Text style={[typography.headline, { color: colors.text }]}>公开搜题与组卷</Text>
         <Pressable
           accessibilityRole="button"
-          disabled={loading}
           onPress={() => {
-            triggerLightHaptic();
-            void loadStatuses(false);
+            triggerSelectionHaptic();
+            setViewTab((prev) => (prev === 'open' ? 'private' : 'open'));
           }}
-          style={styles.headerBtn}>
-          <Text style={[typography.subheadline, { color: colors.accent, fontWeight: '600' }]}>
-            {loading ? '刷新中' : '刷新'}
+          style={[
+            styles.privateSwitchPill,
+            {
+              backgroundColor: viewTab === 'private' ? colors.accentSoft : colors.surfaceSoft,
+              borderColor: viewTab === 'private' ? colors.accent : colors.border,
+              borderRadius: radii.pill,
+            },
+          ]}>
+          <Text
+            style={[
+              typography.caption1,
+              {
+                color: viewTab === 'private' ? colors.accent : colors.textMuted,
+                fontWeight: '600',
+              },
+            ]}>
+            {viewTab === 'private'
+              ? '返回搜题'
+              : connectedCount > 0
+                ? `私有库(${connectedCount})`
+                : '私有账号'}
           </Text>
         </Pressable>
       </View>
@@ -756,8 +914,10 @@ export default function QuestionBankScreen() {
       <ScrollView
         contentContainerStyle={{
           padding: spacing.lg,
-          gap: spacing.lg,
-          paddingBottom: Math.max(insets.bottom, 20) + 28,
+          gap: spacing.md,
+          paddingBottom:
+            Math.max(insets.bottom, 20) +
+            (viewTab === 'open' && selectedQuestionItems.length > 0 ? 112 : 28),
         }}
         keyboardShouldPersistTaps="handled"
         refreshControl={
@@ -769,18 +929,343 @@ export default function QuestionBankScreen() {
             }}
           />
         }>
-        <Card>
-          <View style={{ gap: 6 }}>
-            <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
-              {connectedCount > 0 ? `已接入 ${connectedCount} / ${providers.length} 个题库` : '接入官方题库与课件资源'}
-            </Text>
-            <Text style={[typography.footnote, { color: colors.textMuted, lineHeight: 20 }]}>
-              授权后在首页直接说「搜 4 套初二数学期末真题」「按双向细目表组一份圆专题卷」或「找二次函数课件」，小派会自动调用题库并整理结果。
-            </Text>
-          </View>
-        </Card>
+        {viewTab === 'open' ? (
+          <>
+            <Card>
+              <View style={{ gap: 12 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <SymbolIcon name="globe.asia.australia.fill" size={15} color={colors.accent} />
+                    <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+                      免登录全网公开搜题
+                    </Text>
+                  </View>
+                  <Pill label="无需外部账号" tone="accent" />
+                </View>
 
-        {providers.map((item) => {
+                <View
+                  style={[
+                    styles.searchInputBox,
+                    {
+                      backgroundColor: colors.canvasPlain,
+                      borderColor: colors.border,
+                      borderRadius: radii.md,
+                    },
+                  ]}>
+                  <SymbolIcon name="magnifyingglass" size={15} color={colors.textDim} />
+                  <TextInput
+                    value={searchQuery}
+                    onChangeText={setSearchQuery}
+                    placeholder="输入知识点或真题关键词，如：一次函数与面积 期末"
+                    placeholderTextColor={colors.textDim}
+                    returnKeyType="search"
+                    onSubmitEditing={() => void handleOpenQuestionSearch()}
+                    style={[typography.body, styles.searchInputField, { color: colors.text }]}
+                  />
+                  {searchQuery.length > 0 ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="清空搜索词"
+                      hitSlop={8}
+                      onPress={() => setSearchQuery('')}>
+                      <SymbolIcon name="xmark.circle.fill" size={15} color={colors.textDim} />
+                    </Pressable>
+                  ) : null}
+                </View>
+
+                {/* 4 Compact Filter Chip Rows */}
+                <View style={{ gap: 8 }}>
+                  {(
+                    [
+                      { label: '年级', items: OPEN_GRADES, value: selectedGrade, setter: setSelectedGrade },
+                      { label: '学科', items: OPEN_SUBJECTS, value: selectedSubject, setter: setSelectedSubject },
+                      { label: '题型', items: OPEN_TYPES, value: selectedType, setter: setSelectedType },
+                      { label: '难度', items: OPEN_DIFFICULTIES, value: selectedDifficulty, setter: setSelectedDifficulty },
+                    ] as const
+                  ).map((group) => (
+                    <View key={group.label} style={styles.filterGroupRow}>
+                      <Text style={[typography.caption2, { color: colors.textDim, width: 30, fontWeight: '600' }]}>
+                        {group.label}
+                      </Text>
+                      <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        contentContainerStyle={styles.filterChipRow}>
+                        {group.items.map((opt) => {
+                          const active = group.value === opt;
+                          return (
+                            <Pressable
+                              key={opt}
+                              accessibilityRole="button"
+                              onPress={() => {
+                                triggerSelectionHaptic();
+                                group.setter(opt);
+                              }}
+                              style={[
+                                styles.filterPill,
+                                {
+                                  backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
+                                  borderColor: active ? colors.accent : colors.separator,
+                                  borderRadius: radii.pill,
+                                },
+                              ]}>
+                              <Text
+                                style={[
+                                  typography.caption1,
+                                  {
+                                    color: active ? colors.accent : colors.textMuted,
+                                    fontWeight: active ? '700' : '500',
+                                  },
+                                ]}>
+                                {opt}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </ScrollView>
+                    </View>
+                  ))}
+                </View>
+
+                <Button
+                  title={searchingOpen ? '正在全网提取公开真题…' : '免登录全网找真题'}
+                  icon="magnifyingglass"
+                  variant="primary"
+                  size="md"
+                  fullWidth
+                  loading={searchingOpen}
+                  disabled={searchingOpen || !searchQuery.trim()}
+                  onPress={() => void handleOpenQuestionSearch()}
+                />
+
+                {/* Hot Starter Topic Chips */}
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.filterChipRow}>
+                  {HOT_SEARCH_TOPICS.map((topic) => (
+                    <Pressable
+                      key={topic.label}
+                      accessibilityRole="button"
+                      disabled={searchingOpen}
+                      onPress={() =>
+                        void handleOpenQuestionSearch({
+                          query: topic.query,
+                          grade: topic.grade,
+                          subject: topic.subject,
+                        })
+                      }
+                      style={[
+                        styles.topicPill,
+                        {
+                          backgroundColor: colors.canvasPlain,
+                          borderColor: colors.border,
+                          borderRadius: radii.pill,
+                        },
+                      ]}>
+                      <SymbolIcon name="sparkles" size={11} color={colors.accent} />
+                      <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                        {topic.label}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              </View>
+            </Card>
+
+            {searchError ? (
+              <Card>
+                <View style={{ gap: 6 }}>
+                  <Text style={[typography.footnote, { color: colors.danger }]}>{searchError}</Text>
+                </View>
+              </Card>
+            ) : null}
+
+            {openResults.length > 0 ? (
+              <View style={{ gap: 10 }}>
+                <View style={styles.resultsHeaderRow}>
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+                      找到 {openResults.length} 道公开真题
+                      {lastSearchMs ? ` · ${(lastSearchMs / 1000).toFixed(1)}s` : ''}
+                    </Text>
+                    {skippedGatedCount > 0 ? (
+                      <Text style={[typography.caption2, { color: colors.textMuted }]}>
+                        已自动跳过 {skippedGatedCount} 个需登录或付费下载的外部站点
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      if (selectedIds.length === openResults.length) {
+                        setSelectedIds([]);
+                      } else {
+                        setSelectedIds(openResults.map((q) => q.id));
+                      }
+                    }}>
+                    <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                      {selectedIds.length === openResults.length ? '全部取消' : '全选入篮'}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                {openResults.map((q) => {
+                  const checked = selectedIds.includes(q.id);
+                  const ansOpen = Boolean(expandedAnswerIds[q.id]);
+                  return (
+                    <Card key={q.id}>
+                      <View style={{ gap: 10 }}>
+                        <View style={styles.questionCardHead}>
+                          <Pressable
+                            accessibilityRole="checkbox"
+                            accessibilityState={{ checked }}
+                            accessibilityLabel={checked ? '移出选题篮' : '加入选题篮'}
+                            onPress={() => toggleSelectQuestion(q.id)}
+                            style={styles.questionCheckRow}>
+                            <SymbolIcon
+                              name={checked ? 'checkmark.circle.fill' : 'circle'}
+                              size={20}
+                              color={checked ? colors.accent : colors.textDim}
+                            />
+                            <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+                              第 {q.index} 题
+                            </Text>
+                          </Pressable>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            <Pill label={q.question_type} tone="neutral" />
+                            <Pill label={q.difficulty} tone={checked ? 'accent' : 'neutral'} />
+                          </View>
+                        </View>
+
+                        <MarkdownText content={q.stem} />
+
+                        <View style={styles.questionCardFooter}>
+                          {q.answer ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              onPress={() => {
+                                triggerLightHaptic();
+                                setExpandedAnswerIds((prev) => ({ ...prev, [q.id]: !prev[q.id] }));
+                              }}
+                              style={styles.answerToggleBtn}>
+                              <SymbolIcon
+                                name={ansOpen ? 'chevron.up' : 'chevron.down'}
+                                size={11}
+                                color={colors.accent}
+                                weight="semibold"
+                              />
+                              <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                                {ansOpen ? '收起答案解析' : '查看参考答案与解析'}
+                              </Text>
+                            </Pressable>
+                          ) : (
+                            <Text style={[typography.caption2, { color: colors.textDim }]}>
+                              出卷时自动由 Python 验算补全解析
+                            </Text>
+                          )}
+                          {q.source_url ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              onPress={() => {
+                                triggerLightHaptic();
+                                openInAppBrowserGlobal(q.source_url, q.source_title || '公开来源');
+                              }}
+                              style={styles.sourceRefBtn}>
+                              <Text
+                                numberOfLines={1}
+                                style={[typography.caption2, { color: colors.textMuted, maxWidth: 140 }]}>
+                                {q.source_title}
+                              </Text>
+                              <SymbolIcon name="arrow.up.right" size={10} color={colors.textDim} />
+                            </Pressable>
+                          ) : null}
+                        </View>
+
+                        {ansOpen && q.answer ? (
+                          <View
+                            style={[
+                              styles.answerBox,
+                              {
+                                backgroundColor: colors.surfaceSoft,
+                                borderColor: colors.separator,
+                                borderRadius: radii.sm,
+                              },
+                            ]}>
+                            <MarkdownText content={q.answer} />
+                          </View>
+                        ) : null}
+                      </View>
+                    </Card>
+                  );
+                })}
+
+                {openCitations.length > 0 ? (
+                  <View style={{ gap: 4, paddingHorizontal: 2 }}>
+                    <Text style={[typography.caption2, { color: colors.textDim, fontWeight: '600' }]}>
+                      公开来源参考（均无需登录）
+                    </Text>
+                    {openCitations.slice(0, 4).map((cite) => (
+                      <Pressable
+                        key={cite.url}
+                        accessibilityRole="button"
+                        onPress={() => {
+                          triggerLightHaptic();
+                          openInAppBrowserGlobal(cite.url, cite.title);
+                        }}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 2 }}>
+                        <SymbolIcon name="link" size={11} color={colors.textMuted} />
+                        <Text
+                          numberOfLines={1}
+                          style={[typography.caption2, { color: colors.textMuted, flex: 1 }]}>
+                          {cite.title}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+            ) : !searchingOpen ? (
+              <Card>
+                <View style={{ gap: 6 }}>
+                  <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
+                    选好题目，一键直出印刷 PDF 或可编辑 Word
+                  </Text>
+                  <Text style={[typography.footnote, { color: colors.textMuted, lineHeight: 20 }]}>
+                    点上方任意热门专题，或输入章节知识点开始搜索。搜出的公开真题可直接勾选加入底部「选题篮」，交给小派自动验算答案并排好整套试卷。
+                  </Text>
+                </View>
+              </Card>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <Card>
+              <View style={{ gap: 6 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
+                    {connectedCount > 0 ? `已接入 ${connectedCount} / ${providers.length} 个私有题库账号` : '可选：绑定学校/个人私有题库账号'}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={loading}
+                    onPress={() => {
+                      triggerLightHaptic();
+                      void loadStatuses(false);
+                    }}>
+                    <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                      {loading ? '刷新中' : '刷新状态'}
+                    </Text>
+                  </Pressable>
+                </View>
+                <Text style={[typography.footnote, { color: colors.textMuted, lineHeight: 20 }]}>
+                  平时找真题和组卷默认使用免登录全网公开搜题即可；仅当您希望调用自有菁优网或 21 世纪教育账号资源时，再在此按需连接。
+                </Text>
+              </View>
+            </Card>
+
+            {providers.map((item) => {
           const busy = busyProvider === item.id;
           return (
             <Card key={item.id}>
@@ -934,7 +1419,58 @@ export default function QuestionBankScreen() {
             </Card>
           );
         })}
+          </>
+        )}
       </ScrollView>
+
+      {/* M107 Floating Question Basket Dock */}
+      {viewTab === 'open' && selectedQuestionItems.length > 0 ? (
+        <View
+          style={[
+            styles.basketDock,
+            {
+              backgroundColor: colors.canvasPlain,
+              borderTopColor: colors.separator,
+              paddingBottom: Math.max(insets.bottom, 12),
+            },
+          ]}>
+          <View style={styles.basketHeadRow}>
+            <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+              选题篮 · 已选 {selectedQuestionItems.length} 题
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                triggerLightHaptic();
+                setSelectedIds([]);
+              }}>
+              <Text style={[typography.caption1, { color: colors.textMuted }]}>清空</Text>
+            </Pressable>
+          </View>
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            <View style={{ flex: 1 }}>
+              <Button
+                title="排印刷 PDF 卷"
+                icon="doc.richtext"
+                variant="primary"
+                size="md"
+                fullWidth
+                onPress={() => handleComposeSelected('pdf')}
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Button
+                title="排可编辑 Word"
+                icon="doc.text"
+                variant="secondary"
+                size="md"
+                fullWidth
+                onPress={() => handleComposeSelected('word')}
+              />
+            </View>
+          </View>
+        </View>
+      ) : null}
     </KeyboardAvoidingView>
   );
 }
@@ -987,5 +1523,102 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderWidth: 1,
+  },
+  privateSwitchPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  searchInputBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 11,
+    minHeight: 42,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  searchInputField: {
+    flex: 1,
+    paddingVertical: 8,
+  },
+  filterGroupRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  filterChipRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingRight: 4,
+  },
+  filterPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  topicPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  resultsHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 2,
+  },
+  questionCardHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  questionCheckRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  questionCardFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingTop: 2,
+  },
+  answerToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 2,
+  },
+  sourceRefBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingVertical: 2,
+  },
+  answerBox: {
+    padding: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  basketDock: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    gap: 8,
+  },
+  basketHeadRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
 });

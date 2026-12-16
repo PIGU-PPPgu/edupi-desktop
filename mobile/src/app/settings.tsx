@@ -310,14 +310,14 @@ export default function SettingsScreen() {
               onPress={() => router.push('/zhixue' as Href)}
             />
             <Row
-              title="题库与教学资源"
+              title="公开搜题与题库组卷"
               subtitle={
                 connectedQuestionBanks.length > 0
-                  ? `已连接 · ${connectedQuestionBanks.map((p) => p.short_name).join('、')}`
-                  : '菁优网真题组卷 · 21世纪教育课件教案'
+                  ? `免登录公开搜题已就绪 · 另接 ${connectedQuestionBanks.map((p) => p.short_name).join('、')}`
+                  : '免登录全网找真题并勾选排 PDF/Word（可选接私有库）'
               }
               icon="books.vertical"
-              value={connectedQuestionBanks.length > 0 ? `已接 ${connectedQuestionBanks.length}` : '去绑定'}
+              value={connectedQuestionBanks.length > 0 ? `免登+${connectedQuestionBanks.length}` : '免登录'}
               chevron
               onPress={() => router.push('/question-bank' as Href)}
             />

@@ -4254,6 +4254,65 @@ export async function disconnectQuestionBankMobile(
   });
 }
 
+export interface OpenQuestionItem {
+  id: string;
+  index: number;
+  title: string;
+  stem: string;
+  answer: string;
+  question_type: string;
+  difficulty: string;
+  source_title: string;
+  source_url: string;
+}
+
+export interface OpenQuestionCitation {
+  title: string;
+  url: string;
+}
+
+export interface OpenQuestionSearchResult {
+  ok: boolean;
+  query: string;
+  grade?: string;
+  subject?: string;
+  question_type?: string;
+  difficulty?: string;
+  questions: OpenQuestionItem[];
+  summary: string;
+  open_citations: OpenQuestionCitation[];
+  citations: OpenQuestionCitation[];
+  skipped_gated_domains: number;
+  login_required: false;
+  ms?: number;
+}
+
+export async function searchOpenQuestionsMobile(
+  workspaceId: string,
+  params: {
+    query: string;
+    grade?: string;
+    subject?: string;
+    question_type?: string;
+    difficulty?: string;
+    count?: number;
+  },
+): Promise<OpenQuestionSearchResult> {
+  return chatFetch(workspaceId, {
+    method: 'POST',
+    timeoutMs: 45_000,
+    body: {
+      action: 'open_question_search',
+      query: params.query,
+      grade: params.grade || '',
+      subject: params.subject || '',
+      question_type: params.question_type || '',
+      difficulty: params.difficulty || '',
+      count: params.count ?? 5,
+    },
+  });
+}
+
 export interface DeviceMcpClaimPayload {
   request_id: string;
   provider: QuestionBankProviderId;

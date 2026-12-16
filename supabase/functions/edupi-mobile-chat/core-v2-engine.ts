@@ -1752,6 +1752,97 @@ export function detectPrematureTypesetHesitation(params: {
   };
 }
 
+export interface ParsedOpenQuestionItem {
+  id: string;
+  index: number;
+  title: string;
+  stem: string;
+  answer: string;
+  question_type: string;
+  difficulty: string;
+  source_title: string;
+  source_url: string;
+}
+
+/**
+ * M107: Deterministic parser splitting open-web K12 search markdown into selectable single-question cards
+ * (stem + collapsible answer + inferred type/difficulty + source citation) for `/question-bank`.
+ */
+export function parseOpenQuestionsFromSummary(
+  summary: string,
+  citations: Array<{ title?: string; url?: string }> = [],
+  defaults?: { question_type?: string; difficulty?: string },
+): ParsedOpenQuestionItem[] {
+  const raw = String(summary || "").replace(/\r\n/g, "\n").trim();
+  if (!raw || raw.length < 30) return [];
+
+  const cleanCites = (Array.isArray(citations) ? citations : [])
+    .filter((c) => c && typeof c.url === "string" && c.url.trim())
+    .map((c) => ({
+      title: String(c.title || c.url || "").trim().slice(0, 120),
+      url: String(c.url || "").trim().slice(0, 400),
+    }));
+
+  // Split by common Chinese exam question headings: **题目1**, ### 题目 1, 1. **题目**, 1、, **1.**
+  const splitRe =
+    /(?:^|\n)(?=(?:#{1,4}\s*)?(?:\*\*\s*)?(?:题目\s*[1-9]\d*|第\s*[1-9]\d*\s*题|[1-9]\d*[\.、]\s*(?:\*\*|已知|如图|若|在|下列|计算|解方程|分解|关于|设|某|阅读|完形|Choose|Read)))/gu;
+  const rawChunks = raw
+    .split(splitRe)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 24);
+
+  // Drop pure intro chatter before Question 1 (e.g. "根据您的要求，以下是...")
+  const questionChunks = rawChunks.filter((chunk, idx) => {
+    if (idx === 0 && rawChunks.length > 1 && /^(?:根据|以下|为您|这里|本次)/u.test(chunk) && chunk.length < 180) {
+      return false;
+    }
+    return true;
+  });
+
+  const usable = questionChunks.length > 0 ? questionChunks : [raw];
+  const fallbackType = String(defaults?.question_type || "").trim() || "综合题";
+  const fallbackDiff = String(defaults?.difficulty || "").trim() || "中档";
+
+  return usable.slice(0, 10).map((chunk, idx) => {
+    const answerSplit = chunk.split(
+      /(?:^|\n)\s*(?:\*\*\s*)?(?:参考答案|标准答案|答案与解析|答案要点|答案|解析|解题思路|解答)(?:\s*[：:])(?:\s*\*\*)?/u,
+    );
+    const stemPart = (answerSplit[0] || chunk)
+      .replace(/^(?:#{1,4}\s*)?(?:\*\*\s*)?(?:题目\s*\d+|第\s*\d+\s*题)(?:\s*[：:.\-—])?(?:\s*\*\*)?\s*/u, "")
+      .trim();
+    const answerPart = answerSplit.length > 1 ? answerSplit.slice(1).join("\n\n").trim() : "";
+
+    const typeMatch = chunk.match(/(选择题|单选题|多选题|填空题|解答题|计算题|证明题|压轴题|应用题|阅读理解|实验题)/u);
+    const diffMatch = chunk.match(/(基础|简单|容易|中档|中等|较难|拔高|困难|压轴)/u);
+    const urlMatch = chunk.match(/https?:\/\/[^\s)）\]>]+/u);
+    const matchedCite =
+      (urlMatch
+        ? cleanCites.find((c) => c.url.includes(urlMatch[0].replace(/[.,;。，；]+$/u, "")))
+        : null) ||
+      cleanCites[idx % Math.max(1, cleanCites.length)] ||
+      null;
+
+    const firstLine = stemPart.split("\n").find((l) => l.trim().length > 4) || `第 ${idx + 1} 题`;
+    const cleanTitle = firstLine
+      .replace(/[*#`]/g, "")
+      .replace(/^\d+[\.、\s]+/u, "")
+      .trim()
+      .slice(0, 44);
+
+    return {
+      id: `oq-${idx + 1}`,
+      index: idx + 1,
+      title: cleanTitle || `公开真题 #${idx + 1}`,
+      stem: stemPart.slice(0, 1600),
+      answer: answerPart.slice(0, 1600),
+      question_type: typeMatch ? typeMatch[1] : fallbackType,
+      difficulty: diffMatch ? diffMatch[1] : fallbackDiff,
+      source_title: matchedCite?.title || "全网公开教育来源",
+      source_url: matchedCite?.url || (urlMatch ? urlMatch[0].replace(/[.,;。，；]+$/u, "") : ""),
+    };
+  });
+}
+
 export function buildCloudGvrRepairPrompt(evalResult: CloudGvrEvalResult): string {
   const bullets = evalResult.issues.map((it, idx) => `${idx + 1}. [${it.code}] ${it.message}`).join("\n");
   return [
