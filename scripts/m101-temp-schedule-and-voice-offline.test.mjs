@@ -170,9 +170,13 @@ let passed = 0;
   const afterDel = offlineDrafts.removeOfflineVoiceDraft(items, "d1");
   assert.equal(offlineDrafts.filterOfflineVoiceDraftsByWorkspace(afterDel, "ws-a").length, 1);
 
-  // Compile-check Python voice relay script (zero syntax errors)
+  // Compile-check Python voice relay script in memory (zero syntax errors, no __pycache__ writes)
   const relayPath = path.join(ROOT, "scripts/edupi-voice-relay.py");
-  execFileSync("python3", ["-B", "-m", "py_compile", relayPath], { stdio: "pipe" });
+  execFileSync(
+    "python3",
+    ["-B", "-c", "import sys\nfor p in sys.argv[1:]:\n  with open(p, encoding='utf-8') as f: compile(f.read(), p, 'exec')\n", relayPath],
+    { stdio: "pipe" },
+  );
   const relaySrc = fs.readFileSync(relayPath, "utf8");
   for (const sym of [
     "get_preclass_brief_and_trends",

@@ -94,7 +94,11 @@ test('RealtimeCallModal is pure living Bot UI with live mic stream, 5-bar meter,
 
 test('edupi-voice-relay.py passes Python syntax check and exposes both OpenAI GA and Qwen Realtime', () => {
   const pyPath = path.join(ROOT, 'scripts/edupi-voice-relay.py');
-  execFileSync('python3', ['-m', 'py_compile', pyPath], { stdio: 'pipe' });
+  execFileSync(
+    'python3',
+    ['-B', '-c', "import sys\nfor p in sys.argv[1:]:\n  with open(p, encoding='utf-8') as f: compile(f.read(), p, 'exec')\n", pyPath],
+    { stdio: 'pipe' },
+  );
   const pySrc = fs.readFileSync(pyPath, 'utf8');
   assert.ok(pySrc.includes('gpt-realtime-mini'));
   assert.ok(pySrc.includes('gpt-realtime-2.1'));
