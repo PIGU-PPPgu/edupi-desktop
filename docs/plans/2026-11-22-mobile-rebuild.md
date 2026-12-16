@@ -2770,3 +2770,13 @@
   1. 新建零依赖计算模块 `mobile/src/utils/todayRhythmMetrics.ts` 汇总今日已上课节、当前/下节课索引与任务完成比。
   2. 新建纯 SVG 组件 `mobile/src/components/TodayProgressRing.tsx` 并接入 `(tabs)/index.tsx` 首页焦点卡片，轻点进度环直达任务板、轻点课节条直达周课表。
 - **未验证条件（如实记录）**：夜间 macOS 钥匙串锁屏未执行 TestFlight 上传与真机/模拟器截屏；Windows 构建继续暂停。
+
+---
+
+### M114：AI 对话阅读美学升级——2×2 场景启动卡、底栏一键「排版 PDF」与清晰回底胶囊（EduPi 1.0.0 Build 101，2026-12-17）
+
+- **状态**：**纯移动端对话界面美学与效率精修（零数据库迁移）；M-系列回归测试、`tsc --noEmit` 与 `eslint --max-warnings 0` 全绿并合入 `main`；TestFlight 上传待钥匙串解锁后随最终版统一上传**。
+- **核心改动**：
+  1. `chat.tsx` 空态新增 2×2 编辑风场景启动卡片（全网免登录组卷、40 分钟教案、薄弱点变式小练、高情商家长沟通），并把回底按钮升级为带文字的「回到最新 ↓」清晰胶囊。
+  2. `ChatMessageBubble.tsx` 为长篇完成回复底栏补齐按压反馈与一键「排版 PDF」轻胶囊。
+- **未验证条件（如实记录）**：夜间 macOS 钥匙串锁屏未执行 TestFlight 上传与真机/模拟器截屏；Windows 构建继续暂停。

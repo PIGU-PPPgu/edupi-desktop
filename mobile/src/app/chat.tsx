@@ -118,6 +118,41 @@ import { getDraftSync, loadDraft, saveDraft } from '@/utils/chatDrafts';
 import { extractFilesFromMarkdown } from '@/utils/chatFileBlocks';
 import { mergeMonotonicMessages, mergeRealtimeMessage } from '@/utils/chatStreamMerge';
 
+const EDITORIAL_STARTER_DECK = [
+  {
+    id: 'open_qb',
+    icon: 'globe.asia.australia.fill' as const,
+    title: '全网免登录组卷',
+    sub: '搜公开真题 · 勾选直出 PDF',
+    route: '/question-bank',
+    prompt: null,
+  },
+  {
+    id: 'lesson_plan',
+    icon: 'doc.richtext' as const,
+    title: '40 分钟备课教案',
+    sub: '含重难点、提问链与随堂小测',
+    route: null,
+    prompt: '请帮我写一份 40 分钟教案（课题：），包含导入、例题精讲、课堂提问和 3 道随堂小测。',
+  },
+  {
+    id: 'variant_quiz',
+    icon: 'wand.and.stars' as const,
+    title: '薄弱点变式小练',
+    sub: '梯度出题 + Python 精确验算',
+    route: null,
+    prompt: '请针对薄弱知识点（ ）免登录检索 4 道梯度变式题，Python 验算后排成 A4 印刷版 PDF。',
+  },
+  {
+    id: 'parent_msg',
+    icon: 'bubble.left.and.bubble.right' as const,
+    title: '高情商家长沟通',
+    sub: '温和有据 · 可直接发微信',
+    route: null,
+    prompt: '请帮我拟一段发给家长的温和沟通消息：先肯定孩子进步，再具体说明近期需要配合的点。',
+  },
+] as const;
+
 const STARTER_PROMPTS = [
   '总结本周班级学情亮点与需要重点关注的学生',
   '结合我的周课表，准备下一节课的教案与随堂小测（含答案）',
@@ -2310,7 +2345,56 @@ export default function ChatModalScreen() {
                 <Text style={[typography.title2, { color: colors.text, textAlign: 'center' }]}>
                   有什么教学或班务需要帮忙？
                 </Text>
+                <Text style={[typography.caption1, { color: colors.textMuted, textAlign: 'center' }]}>
+                  点下方卡片直接起手，或直接语音/打字告诉我
+                </Text>
               </View>
+            </View>
+
+            {/* M114: 2x2 Editorial Visual Starter Deck */}
+            <View style={styles.starterDeckGrid}>
+              {EDITORIAL_STARTER_DECK.map((card) => (
+                <Pressable
+                  key={card.id}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    triggerLightHaptic();
+                    if (card.route) {
+                      router.push(card.route as Href);
+                    } else if (card.prompt) {
+                      setDraft(card.prompt);
+                    }
+                  }}
+                  style={({ pressed }) => [
+                    styles.starterDeckCard,
+                    {
+                      backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                      borderColor: colors.border,
+                      borderRadius: radii.lg,
+                    },
+                  ]}>
+                  <View
+                    style={[
+                      styles.starterDeckIcon,
+                      {
+                        backgroundColor: colors.accentSoft,
+                        borderRadius: radii.sm,
+                      },
+                    ]}>
+                    <SymbolIcon name={card.icon} size={16} color={colors.accent} weight="semibold" />
+                  </View>
+                  <Text
+                    numberOfLines={1}
+                    style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+                    {card.title}
+                  </Text>
+                  <Text
+                    numberOfLines={2}
+                    style={[typography.caption2, { color: colors.textMuted, lineHeight: 15 }]}>
+                    {card.sub}
+                  </Text>
+                </Pressable>
+              ))}
             </View>
 
             {/* 1-Tap Quick Production Skill Chips */}
@@ -2417,22 +2501,27 @@ export default function ChatModalScreen() {
               scrollRef.current?.scrollToEnd({ animated: true });
             }}
             style={[
-              hasPendingTurn ? styles.scrollBottomPill : styles.scrollBottomBtn,
+              styles.scrollBottomPill,
               {
                 backgroundColor: hasPendingTurn ? colors.accent : colors.surface,
                 borderColor: hasPendingTurn ? colors.accent : colors.borderStrong,
                 shadowColor: colors.shadowColor,
               },
             ]}>
-            {hasPendingTurn ? (
-              <Text style={[typography.caption2, { color: '#FFFFFF', fontWeight: '700' }]}>
-                新内容
-              </Text>
-            ) : null}
+            <Text
+              style={[
+                typography.caption2,
+                {
+                  color: hasPendingTurn ? '#FFFFFF' : colors.text,
+                  fontWeight: '700',
+                },
+              ]}>
+              {hasPendingTurn ? '新内容' : '回到最新'}
+            </Text>
             <SymbolIcon
               name="arrow.down"
-              size={hasPendingTurn ? 12 : 14}
-              color={hasPendingTurn ? '#FFFFFF' : colors.text}
+              size={12}
+              color={hasPendingTurn ? '#FFFFFF' : colors.accent}
               weight="semibold"
             />
           </Pressable>
@@ -3715,5 +3804,23 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
+  },
+  starterDeckGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  starterDeckCard: {
+    width: '48%',
+    flexGrow: 1,
+    padding: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 6,
+  },
+  starterDeckIcon: {
+    width: 30,
+    height: 30,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });
