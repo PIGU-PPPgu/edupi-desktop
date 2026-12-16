@@ -62,9 +62,13 @@ import {
   useToast,
 } from '@/ui';
 import { StudentGrowthArchivePanel } from '@/components/StudentGrowthArchivePanel';
+import { StudentScoreSparkline } from '@/components/StudentScoreSparkline';
 import { exportArtifactPdfAndShare } from '@/utils/artifactExport';
 import { buildParentDraftPrompt } from '@/utils/copyTemplates';
 import { formatShortDate, getTodayIso } from '@/utils/date';
+import { buildStudentQuickBrief, extractNumericScorePoints } from '@/utils/studentDossierHelpers';
+
+const QUICK_TRAIT_PRESETS = ['计算易粗心', '积极举手', '作业工整', '需盯背诵', '理科潜力'] as const;
 
 type DossierTab = 'homeroom' | 'archive' | 'events' | 'graph' | 'trajectory' | 'parent';
 
@@ -168,6 +172,8 @@ export default function StudentDossierScreen() {
   const [moreActionsOpen, setMoreActionsOpen] = useState(false);
   const [snapHomeworkOpen, setSnapHomeworkOpen] = useState(false);
   const [eventFilter, setEventFilter] = useState<'all' | 'learning' | 'interaction' | 'wslh'>('all');
+  const [quickTagsOpen, setQuickTagsOpen] = useState(false);
+  const [togglingTrait, setTogglingTrait] = useState<string | null>(null);
 
   const hasWslh = Boolean(wslhStudent);
   const defaultTab: DossierTab = hasWslh ? 'homeroom' : 'events';
@@ -265,6 +271,61 @@ export default function StudentDossierScreen() {
     () => computeStudentZhixueSignal(zhixueQuery.data, displayName),
     [displayName, zhixueQuery.data],
   );
+
+  const scorePoints = useMemo(() => extractNumericScorePoints(trajectory), [trajectory]);
+
+  const quickBrief = useMemo(
+    () =>
+      buildStudentQuickBrief({
+        name: displayName,
+        className: displayClass,
+        traits,
+        events: edupiEvents,
+        scorePoints,
+        zhixueWeakHint:
+          zhixueSignal.state === 'weak'
+            ? `智学网近期薄弱项 ${zhixueSignal.weakCount} 处`
+            : zhixueSignal.state === 'focus'
+              ? `智学网重点关注（得分率 ${zhixueSignal.pct}%）`
+              : null,
+      }),
+    [displayClass, displayName, edupiEvents, scorePoints, traits, zhixueSignal],
+  );
+
+  const handleToggleQuickTrait = async (tag: string) => {
+    if (!edupiStudent || togglingTrait) return;
+    triggerLightHaptic();
+    const existingTraits = Array.isArray(edupiStudent.profile?.traits)
+      ? edupiStudent.profile.traits.filter(
+          (item): item is string => typeof item === 'string' && item.trim().length > 0,
+        )
+      : [];
+    const hasTag = existingTraits.includes(tag);
+    const nextTraits = hasTag
+      ? existingTraits.filter((item) => item !== tag)
+      : [...existingTraits, tag];
+    const existingNotes = Array.isArray(edupiStudent.profile?.parent_notes)
+      ? edupiStudent.profile.parent_notes
+      : [];
+    setTogglingTrait(tag);
+    try {
+      await updateProfileMutation.mutateAsync({
+        studentId: edupiStudent.student_id,
+        expectedRevision: edupiStudent.revision,
+        name: edupiStudent.name,
+        className: edupiStudent.class_name || '',
+        traits: nextTraits,
+        parentNotes: existingNotes,
+      });
+      triggerSuccessHaptic();
+      showToast(hasTag ? `已移除标签「${tag}」` : `已添加标签「${tag}」`, 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '更新标签失败', 'error');
+    } finally {
+      setTogglingTrait(null);
+    }
+  };
 
   const filteredEdupiEvents = useMemo(() => {
     if (eventFilter === 'wslh') return [];
@@ -522,12 +583,115 @@ export default function StudentDossierScreen() {
                 </View>
               </View>
 
-              {traits.length > 0 ? (
-                <Text
-                  numberOfLines={2}
-                  style={[typography.caption1, { color: colors.textMuted, marginTop: 10 }]}>
-                  {traits.join(' · ')}
-                </Text>
+              {(traits.length > 0 || edupiStudent) ? (
+                <View style={styles.traitsSection}>
+                  <View style={styles.traitsRowWrap}>
+                    {traits.map((trait) => (
+                      <View
+                        key={trait}
+                        style={[
+                          styles.traitBadge,
+                          {
+                            backgroundColor: colors.surfaceSoft,
+                            borderColor: colors.separator,
+                            borderRadius: radii.pill,
+                          },
+                        ]}>
+                        <Text style={[typography.caption2, { color: colors.textMuted }]}>
+                          {trait}
+                        </Text>
+                      </View>
+                    ))}
+                    {edupiStudent ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="快捷编辑学生特点标签"
+                        onPress={() => {
+                          triggerLightHaptic();
+                          setQuickTagsOpen((prev) => !prev);
+                        }}
+                        style={({ pressed }) => [
+                          styles.quickTagBtn,
+                          {
+                            backgroundColor: quickTagsOpen
+                              ? colors.accentSoft
+                              : pressed
+                                ? colors.surfaceSoft
+                                : colors.surface,
+                            borderColor: quickTagsOpen ? colors.accent : colors.border,
+                            borderRadius: radii.pill,
+                          },
+                        ]}>
+                        <SymbolIcon
+                          name={quickTagsOpen ? 'chevron.up' : 'plus'}
+                          size={11}
+                          color={quickTagsOpen ? colors.accent : colors.textMuted}
+                          weight="semibold"
+                        />
+                        <Text
+                          style={[
+                            typography.caption2,
+                            {
+                              color: quickTagsOpen ? colors.accent : colors.textMuted,
+                              fontWeight: '600',
+                            },
+                          ]}>
+                          {quickTagsOpen ? '收起标签' : '快捷标签'}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+
+                  {quickTagsOpen && edupiStudent ? (
+                    <View
+                      style={[
+                        styles.quickTagsTray,
+                        {
+                          backgroundColor: colors.surfaceSoft,
+                          borderColor: colors.separator,
+                          borderRadius: radii.md,
+                        },
+                      ]}>
+                      {QUICK_TRAIT_PRESETS.map((tag) => {
+                        const active = traits.includes(tag);
+                        const busy = togglingTrait === tag;
+                        return (
+                          <Pressable
+                            key={tag}
+                            accessibilityRole="button"
+                            disabled={Boolean(togglingTrait)}
+                            onPress={() => void handleToggleQuickTrait(tag)}
+                            style={[
+                              styles.quickTagChip,
+                              {
+                                backgroundColor: active ? colors.accentSoft : colors.surface,
+                                borderColor: active ? colors.accent : colors.border,
+                                borderRadius: radii.pill,
+                                opacity: busy ? 0.6 : 1,
+                              },
+                            ]}>
+                            <SymbolIcon
+                              name={active ? 'checkmark' : 'plus'}
+                              size={10}
+                              color={active ? colors.accent : colors.textMuted}
+                              weight="semibold"
+                            />
+                            <Text
+                              style={[
+                                typography.caption2,
+                                {
+                                  color: active ? colors.accent : colors.text,
+                                  fontWeight: active ? '600' : '500',
+                                },
+                              ]}>
+                              {tag}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  ) : null}
+                </View>
               ) : null}
 
               {/* Apple Contacts-style 4-Tile Action Strip (3 Primary + More Drawer) */}
@@ -773,6 +937,79 @@ export default function StudentDossierScreen() {
                   </Text>
                 </Pressable>
               </View>
+
+              {/* M109: 30-Second Teacher Quick Brief + Single-Student AI Action */}
+              <View
+                style={[
+                  styles.quickBriefBox,
+                  {
+                    backgroundColor: colors.surface,
+                    borderColor: colors.border,
+                    borderRadius: radii.md,
+                  },
+                ]}>
+                <View style={styles.quickBriefHeader}>
+                  <View style={styles.quickBriefTitleRow}>
+                    <SymbolIcon name="bolt.fill" size={12} color={colors.accent} weight="semibold" />
+                    <Text
+                      style={[
+                        typography.caption1,
+                        { color: colors.text, fontWeight: '600' },
+                      ]}>
+                      30 秒速览
+                    </Text>
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="带该生档案问小派"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      router.push({
+                        pathname: '/chat',
+                        params: {
+                          prompt: quickBrief.askAiPrompt,
+                          autoSend: '1',
+                        },
+                      } as unknown as Href);
+                    }}
+                    style={({ pressed }) => [
+                      styles.quickBriefBtn,
+                      {
+                        backgroundColor: pressed ? colors.accentSoft : colors.surfaceSoft,
+                        borderColor: colors.border,
+                        borderRadius: radii.pill,
+                      },
+                    ]}>
+                    <SymbolIcon name="sparkles" size={11} color={colors.accent} weight="semibold" />
+                    <Text
+                      style={[
+                        typography.caption2,
+                        { color: colors.accent, fontWeight: '600' },
+                      ]}>
+                      带该生档案问小派
+                    </Text>
+                  </Pressable>
+                </View>
+                <View style={{ gap: 4 }}>
+                  <Text
+                    numberOfLines={2}
+                    style={[typography.caption1, { color: colors.text, lineHeight: 17 }]}>
+                    {`亮点：${quickBrief.strengthLine}`}
+                  </Text>
+                  <Text
+                    numberOfLines={2}
+                    style={[typography.caption1, { color: colors.textMuted, lineHeight: 17 }]}>
+                    {`关注：${quickBrief.focusLine}`}
+                  </Text>
+                </View>
+              </View>
+
+              {/* M109: Pure SVG Score Trajectory Sparkline (shown when >= 2 numeric points) */}
+              {scorePoints.length >= 2 ? (
+                <View style={{ marginTop: 10 }}>
+                  <StudentScoreSparkline points={scorePoints} />
+                </View>
+              ) : null}
             </View>
 
             {hasWslh ? (
@@ -2118,5 +2355,68 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     marginTop: 2,
+  },
+  traitsSection: {
+    marginTop: 10,
+    gap: 8,
+  },
+  traitsRowWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+  },
+  traitBadge: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  quickTagBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  quickTagsTray: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    padding: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  quickTagChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  quickBriefBox: {
+    marginTop: 10,
+    padding: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 6,
+  },
+  quickBriefHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  quickBriefTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  quickBriefBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderWidth: StyleSheet.hairlineWidth,
   },
 });

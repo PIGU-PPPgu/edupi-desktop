@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 95;
+  return 96;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 96,
+    version: '1.0.0',
+    date: '2026-12-17',
+    title: '学生 30 秒速览与成绩折线 + 拍作业多图批改、薄弱点销项与全网搜变式卷',
+    summary:
+      '打通「学生画像 → 错题巩固」高频教学链路：学生档案页顶部新增「30 秒速览卡」（自动归纳亮点与关注点，一键「带该生档案问小派」）、历次分数 SVG 趋势折线图与 5 枚快捷特点标签；拍作业支持一次连拍/多选最多 4 张合并批改，批改结果与作业行动页均可一键「全网免登录搜 3 道变式题出 PDF」，薄弱知识点支持点按勾选巩固销项。',
+    highlights: [
+      {
+        icon: 'chart.xyaxis.line',
+        title: '学生档案 30 秒速览卡、成绩趋势折线与快捷标签',
+        desc: '打开学生页即看核心亮点、当前关注与分数走向折线，点「带该生档案问小派」只聚焦该生分析；常用特点标签一点即贴即撤。',
+      },
+      {
+        icon: 'camera.viewfinder',
+        title: '拍作业支持最多 4 张多图连拍合并批改',
+        desc: '多页练习册一次连拍或相册多选导入，按顺序批改并归并错因，直接在结果卡点击「针对这些错题免登录搜 3 道变式题出 PDF」。',
+      },
+      {
+        icon: 'checkmark.circle.fill',
+        title: '作业行动薄弱知识点可点按巩固销项',
+        desc: '已讲透或已巩固的薄弱点轻点即可划线销项，一键「全网搜变式题出 PDF」时自动优先聚焦尚未巩固的薄弱知识点。',
+      },
+    ],
+  },
   {
     build_number: 95,
     version: '1.0.0',

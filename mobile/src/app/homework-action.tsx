@@ -2,8 +2,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Clipboard from 'expo-clipboard';
 import { File as ExpoFile, Paths } from 'expo-file-system';
 import { type Href, useRouter } from 'expo-router';
+import * as SecureStore from 'expo-secure-store';
 import * as Sharing from 'expo-sharing';
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -52,6 +53,9 @@ import {
   useToast,
 } from '@/ui';
 import { extractFilesFromMarkdown } from '@/utils/chatFileBlocks';
+import { buildHomeworkVariantPdfPrompt } from '@/utils/studentDossierHelpers';
+
+const RESOLVED_WEAK_TOPICS_KEY = 'edupi_hw_resolved_weak_topics_v1';
 
 type StatusFilter = 'active' | 'resolved' | 'all';
 type StudentTierKey = 'missing' | 'retry' | 'focus' | 'excellent';
@@ -251,6 +255,50 @@ export default function HomeworkActionScreen() {
     Record<string, HomeworkParentDraftItem[]>
   >({});
   const [localPdfByChain, setLocalPdfByChain] = useState<Record<string, VariantPdfInfo>>({});
+  const [resolvedWeakKeys, setResolvedWeakKeys] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    let active = true;
+    void SecureStore.getItemAsync(RESOLVED_WEAK_TOPICS_KEY)
+      .then((raw) => {
+        if (!active || !raw) return;
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          setResolvedWeakKeys(parsed as Record<string, boolean>);
+        }
+      })
+      .catch(() => {
+        // Ignore corrupted cache
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const toggleWeakTopicResolved = useCallback(
+    (chainId: string, topicName: string) => {
+      const key = `${chainId}::${topicName.trim()}`;
+      triggerLightHaptic();
+      setResolvedWeakKeys((prev) => {
+        const nextVal = !prev[key];
+        const next = { ...prev };
+        if (nextVal) {
+          next[key] = true;
+        } else {
+          delete next[key];
+        }
+        void SecureStore.setItemAsync(RESOLVED_WEAK_TOPICS_KEY, JSON.stringify(next)).catch(
+          () => {},
+        );
+        showToast(
+          nextVal ? `「${topicName}」已标记巩固销项` : `「${topicName}」已恢复待巩固`,
+          'info',
+        );
+        return next;
+      });
+    },
+    [showToast],
+  );
 
   const queryKey = useMemo(
     () => ['l4-chains', workspaceId, statusFilter] as const,
@@ -1041,12 +1089,21 @@ export default function HomeworkActionScreen() {
                   </View>
                 </View>
 
-                {/* Weak knowledge points */}
+                {/* Weak knowledge points (M109: tappable resolved checklist) */}
                 {weakTopics.length > 0 ? (
                   <View style={{ gap: 6 }}>
-                    <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
-                      薄弱知识点
-                    </Text>
+                    <View style={styles.weakTopicsHeader}>
+                      <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
+                        薄弱知识点
+                      </Text>
+                      <Text style={[typography.caption2, { color: colors.textMuted }]}>
+                        {`点按销项 · 已巩固 ${
+                          weakTopics.filter(
+                            (wt) => resolvedWeakKeys[`${activeChain.chain_id}::${wt.topic.trim()}`],
+                          ).length
+                        }/${weakTopics.length}`}
+                      </Text>
+                    </View>
                     <View style={styles.pillWrap}>
                       {weakTopics.map((wt, idx) => {
                         const rateText =
@@ -1055,12 +1112,44 @@ export default function HomeworkActionScreen() {
                             : typeof wt.errorRate === 'number'
                               ? ` · 错率 ${formatScoreRate(wt.errorRate)}`
                               : '';
+                        const resolved = Boolean(
+                          resolvedWeakKeys[`${activeChain.chain_id}::${wt.topic.trim()}`],
+                        );
                         return (
-                          <Pill
+                          <Pressable
                             key={`${wt.topic}-${idx}`}
-                            label={`${wt.topic}${rateText}`}
-                            tone="neutral"
-                          />
+                            accessibilityRole="checkbox"
+                            accessibilityState={{ checked: resolved }}
+                            onPress={() =>
+                              toggleWeakTopicResolved(activeChain.chain_id, wt.topic)
+                            }
+                            style={[
+                              styles.weakTopicChip,
+                              {
+                                backgroundColor: resolved
+                                  ? colors.surfaceSoft
+                                  : colors.canvas,
+                                borderColor: resolved ? colors.success : colors.border,
+                                borderRadius: radii.pill,
+                              },
+                            ]}>
+                            <SymbolIcon
+                              name={resolved ? 'checkmark.circle.fill' : 'circle'}
+                              size={12}
+                              color={resolved ? colors.success : colors.textMuted}
+                              weight="semibold"
+                            />
+                            <Text
+                              style={[
+                                typography.caption1,
+                                {
+                                  color: resolved ? colors.textMuted : colors.text,
+                                  textDecorationLine: resolved ? 'line-through' : 'none',
+                                },
+                              ]}>
+                              {`${wt.topic}${rateText}`}
+                            </Text>
+                          </Pressable>
                         );
                       })}
                     </View>
@@ -1406,44 +1495,94 @@ export default function HomeworkActionScreen() {
                                   />
                                 ) : null}
                                 <Button
-                                  title="去对话重做"
+                                  title="全网搜变式题出 PDF"
+                                  icon="globe.asia.australia.fill"
                                   variant="secondary"
                                   size="sm"
                                   disabled={Boolean(busyProposalKey)}
                                   onPress={() => {
-                                    const topics = weakTopics
-                                      .slice(0, 3)
-                                      .map((t) => t.topic)
-                                      .join('、');
+                                    const unresolved = weakTopics
+                                      .filter(
+                                        (t) =>
+                                          !resolvedWeakKeys[
+                                            `${activeChain.chain_id}::${t.topic.trim()}`
+                                          ],
+                                      )
+                                      .map((t) => t.topic);
+                                    const targetTopics =
+                                      unresolved.length > 0
+                                        ? unresolved
+                                        : weakTopics.map((t) => t.topic);
                                     const hwTitle = facts?.homework_title || activeChain.title;
-                                    const prompt = topics
-                                      ? `请围绕「${hwTitle}」的薄弱点（${topics}）重新生成一份黑白留白印刷版变式巩固小练 PDF。`
-                                      : `请围绕「${hwTitle}」重新生成一份黑白留白印刷版变式巩固小练 PDF。`;
+                                    const prompt = buildHomeworkVariantPdfPrompt({
+                                      topic:
+                                        targetTopics.length > 0
+                                          ? `${hwTitle}（${targetTopics.slice(0, 3).join('、')}）`
+                                          : hwTitle,
+                                      errorPatterns: targetTopics.slice(0, 4),
+                                      count: 3,
+                                    });
                                     router.push({
                                       pathname: '/chat',
-                                      params: { prompt },
+                                      params: { prompt, autoSend: '1' },
                                     } as unknown as Href);
                                   }}
                                 />
                               </>
                             ) : (
-                              <Button
-                                title={
-                                  isBusy
-                                    ? '排版中…'
-                                    : prop.status === 'skipped'
-                                      ? '重新生成 PDF'
-                                      : '生成变式卷 PDF'
-                                }
-                                icon="doc.richtext"
-                                variant="primary"
-                                size="sm"
-                                loading={isBusy}
-                                disabled={Boolean(busyProposalKey) && !isBusy}
-                                onPress={() =>
-                                  void handleExecuteProposal(activeChain, 'generate_variant_pdf')
-                                }
-                              />
+                              <>
+                                <Button
+                                  title={
+                                    isBusy
+                                      ? '排版中…'
+                                      : prop.status === 'skipped'
+                                        ? '重新生成 PDF'
+                                        : '生成变式卷 PDF'
+                                  }
+                                  icon="doc.richtext"
+                                  variant="primary"
+                                  size="sm"
+                                  loading={isBusy}
+                                  disabled={Boolean(busyProposalKey) && !isBusy}
+                                  onPress={() =>
+                                    void handleExecuteProposal(activeChain, 'generate_variant_pdf')
+                                  }
+                                />
+                                <Button
+                                  title="全网搜变式题出 PDF"
+                                  icon="globe.asia.australia.fill"
+                                  variant="secondary"
+                                  size="sm"
+                                  disabled={Boolean(busyProposalKey)}
+                                  onPress={() => {
+                                    const unresolved = weakTopics
+                                      .filter(
+                                        (t) =>
+                                          !resolvedWeakKeys[
+                                            `${activeChain.chain_id}::${t.topic.trim()}`
+                                          ],
+                                      )
+                                      .map((t) => t.topic);
+                                    const targetTopics =
+                                      unresolved.length > 0
+                                        ? unresolved
+                                        : weakTopics.map((t) => t.topic);
+                                    const hwTitle = facts?.homework_title || activeChain.title;
+                                    const prompt = buildHomeworkVariantPdfPrompt({
+                                      topic:
+                                        targetTopics.length > 0
+                                          ? `${hwTitle}（${targetTopics.slice(0, 3).join('、')}）`
+                                          : hwTitle,
+                                      errorPatterns: targetTopics.slice(0, 4),
+                                      count: 3,
+                                    });
+                                    router.push({
+                                      pathname: '/chat',
+                                      params: { prompt, autoSend: '1' },
+                                    } as unknown as Href);
+                                  }}
+                                />
+                              </>
                             )
                           ) : prop.id === 'parent_drafts' ? (
                             <Button
@@ -1981,6 +2120,20 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 6,
+  },
+  weakTopicsHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  weakTopicChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   alertBox: {
     padding: 10,

@@ -2704,3 +2704,21 @@
 - **验证证据（2026-12-16，worktree `codex/mobile-rebuild-20261122`）**：
   - **本地单测与静态检查**：M80/M87–M108 全套回归测试全绿（含 `scripts/m108-math-airprint-search-and-tab-ux.test.mjs`）；移动端 `tsc --noEmit` 0 错误，`eslint --max-warnings 0` 0 警告。
   - **TestFlight 交付**：iOS `EduPi 1.0.0 (95)` 三目标 plist、严格代码签名与 Hermes 符号验证通过上传 TestFlight、登记 `edupi.app_releases` 并清理本地构建产物；Windows 构建继续暂停。
+
+---
+
+### M109：学生 30 秒速览与成绩折线 + 拍作业多图批改、薄弱点销项与全网搜变式卷（EduPi 1.0.0 Build 96，2026-12-17）
+
+- **状态**：**纯移动端学生档案与作业巩固链路精修（零数据库迁移，云端沿用 M107 零漂移版本）；本地 M80/M87–M109 全套回归测试（含新增 `scripts/m109-student-dossier-and-homework-remediation.test.mjs`）、移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 全绿；iOS TestFlight `EduPi 1.0.0 (96)` 验真上传登记、清理本地构建产物并合入 `main`**。
+- **核心改动清单**：
+  1. **学生档案 30 秒速览卡、SVG 成绩趋势折线与快捷特点标签（`studentDossierHelpers.ts`、`StudentScoreSparkline.tsx`、`student/[id].tsx`）**：
+     - 新增零依赖纯模块 `studentDossierHelpers.ts`：`extractNumericScorePoints` 按时间正序提取历次有效数值分数（最多保留最近 8 次）；`buildStudentQuickBrief` 归纳单生亮点、关注点并构造严格单生隔离的「带该生档案问小派」提示词。
+     - 新建纯 `react-native-svg` 组件 `StudentScoreSparkline.tsx` 绘制轻量历次成绩趋势折线、数据圆点及最新分涨跌胶囊。
+     - `student/[id].tsx` 顶部集成「30 秒速览」卡片与一键「带该生档案问小派」（`autoSend=1`），并在特征行下提供 5 枚常用教学标签的一点增删抽屉。
+  2. **拍作业多图连拍批改 + 作业行动薄弱点销项与全网搜变式题出 PDF（`QuickSnapSheet.tsx`、`homework-action.tsx`）**：
+     - `QuickSnapSheet.tsx` 支持相机连拍或相册多选最多 4 张作业图、可移除缩略图条与按序批改归并错因，结果卡片内置一键「针对这些错题免登录搜 3 道变式题出 PDF」。
+     - `homework-action.tsx` 支持按作业链在 `SecureStore` 持久化记录薄弱知识点「巩固销项」状态（勾选划线与进度计数），并在变式卷区域提供一键「全网搜变式题出 PDF」（优先针对未销项薄弱点）。
+- **验证证据（2026-12-17，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：M80/M87–M109 全套回归测试全绿（含 `scripts/m109-student-dossier-and-homework-remediation.test.mjs`）；移动端 `tsc --noEmit` 0 错误，`eslint --max-warnings 0` 0 警告。
+  - **TestFlight 交付**：iOS `EduPi 1.0.0 (96)` 三目标 plist、严格代码签名与 Hermes 符号验证通过上传 TestFlight、登记 `edupi.app_releases` 并清理本地构建产物；Windows 构建继续暂停。
+  - **未验证条件（如实记录）**：本次构建面向 `generic/platform=iOS` 真机归档并上传 TestFlight，未在本地模拟器启动 UI 截屏，实机界面验收待 TestFlight 推送后核对。
