@@ -1090,6 +1090,7 @@ export default function HomeScreen() {
     <View style={styles.root}>
       <Screen
         hideTitle
+        scrollToTopKey="index"
         eyebrow={eyebrowText}
         background="plain"
         refreshing={homeRefreshing}

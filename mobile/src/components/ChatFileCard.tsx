@@ -2,6 +2,7 @@
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
 import { File as ExpoFile, Paths } from 'expo-file-system';
 import { Image } from 'expo-image';
+import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -87,7 +88,7 @@ function ChatFileCardItemView({
   const { colors, isDark, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const insets = useSafeAreaInsets();
-  const [busyMode, setBusyMode] = useState<'preview' | 'share' | 'audio' | 'photos' | null>(null);
+  const [busyMode, setBusyMode] = useState<'preview' | 'share' | 'audio' | 'photos' | 'print' | null>(null);
   const [previewUrl, setPreviewUrl] = useState(file.signed_url);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [playingAudio, setPlayingAudio] = useState(false);
@@ -123,6 +124,27 @@ function ChatFileCardItemView({
       audioPlayerRef.current = null;
     };
   }, []);
+
+  const isPdf = file.mime_type === 'application/pdf' || /\.pdf$/iu.test(file.file_name);
+
+  const handlePrintFile = async () => {
+    if (busyMode) return;
+    triggerLightHaptic();
+    setBusyMode('print');
+    try {
+      const { localUri, refreshedUrl } = await downloadFileToCacheWithRefresh(file, workspaceId);
+      if (refreshedUrl) setPreviewUrl(refreshedUrl);
+      await Print.printAsync({ uri: localUri });
+      triggerSuccessHaptic();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!/cancel|dismiss|取消/i.test(msg)) {
+        showToast(msg || '调起打印失败，请先用预览或分享打印', 'warning');
+      }
+    } finally {
+      setBusyMode(null);
+    }
+  };
 
   const handleShareFile = async () => {
     if (busyMode) return;
@@ -496,6 +518,27 @@ function ChatFileCardItemView({
           </Text>
         </Pressable>
 
+        {isPdf ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="原生 AirPrint 直接打印"
+            disabled={Boolean(busyMode)}
+            onPress={() => void handlePrintFile()}
+            style={[
+              styles.docPrintBtn,
+              { backgroundColor: colors.surface, borderColor: colors.separator, borderRadius: radii.sm },
+            ]}>
+            {busyMode === 'print' ? (
+              <ActivityIndicator size="small" color={colors.accent} />
+            ) : (
+              <SymbolIcon name="printer" size={13} color={colors.text} />
+            )}
+            <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+              打印
+            </Text>
+          </Pressable>
+        ) : null}
+
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="发微信或存文件"
@@ -603,6 +646,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
+    paddingVertical: 7,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  docPrintBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingHorizontal: 11,
     paddingVertical: 7,
     borderWidth: StyleSheet.hairlineWidth,
   },

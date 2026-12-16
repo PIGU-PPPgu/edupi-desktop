@@ -1,5 +1,5 @@
 import { BlurView } from 'expo-blur';
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Animated as RNAnimated,
   Platform,
@@ -14,6 +14,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useTheme } from '@/theme';
+import { subscribeTabScrollToTop } from '@/utils/tabScrollToTop';
 
 export const COMPACT_NAV_HEIGHT = 44;
 
@@ -190,6 +191,8 @@ interface ScreenProps {
   footerSpace?: number;
   background?: 'grouped' | 'plain';
   contentStyle?: ViewStyle;
+  /** M108: Active bottom-tab route name; enables iOS-native tap-again scroll-to-top. */
+  scrollToTopKey?: string;
   onScrollEvent?: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
 }
 
@@ -206,10 +209,19 @@ export function Screen({
   footerSpace,
   background = 'grouped',
   contentStyle,
+  scrollToTopKey,
 }: ScreenProps) {
   const { colors, spacing, typography } = useTheme();
   const insets = useSafeAreaInsets();
   const { scrollY, onScroll } = useLargeTitleScroll();
+  const scrollViewRef = useRef<React.ComponentRef<typeof RNAnimated.ScrollView> | null>(null);
+
+  useEffect(() => {
+    if (!scrollToTopKey) return;
+    return subscribeTabScrollToTop(scrollToTopKey, () => {
+      scrollViewRef.current?.scrollTo({ y: 0, animated: true });
+    });
+  }, [scrollToTopKey]);
 
   const bottomPadding =
     footerSpace ?? insets.bottom + (Platform.OS === 'ios' ? 92 : 76);
@@ -223,6 +235,7 @@ export function Screen({
         },
       ]}>
       <RNAnimated.ScrollView
+        ref={scrollViewRef}
         onScroll={onScroll}
         scrollEventThrottle={16}
         keyboardDismissMode="interactive"

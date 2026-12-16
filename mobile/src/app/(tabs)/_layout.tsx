@@ -14,7 +14,18 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { GlobalWalkieTalkieHost } from '@/components/GlobalWalkieTalkieHost';
 import { useTheme } from '@/theme';
-import { SPRING_CONFIGS, SymbolIcon, triggerSelectionHaptic, useReducedMotion } from '@/ui';
+import {
+  SPRING_CONFIGS,
+  SymbolIcon,
+  triggerLightHaptic,
+  triggerSelectionHaptic,
+  useReducedMotion,
+} from '@/ui';
+import {
+  emitTabScrollToTop,
+  getTabBadgeSnapshot,
+  subscribeTabBadgeCounts,
+} from '@/utils/tabScrollToTop';
 
 type ExpoTabBarProps = Parameters<NonNullable<React.ComponentProps<typeof Tabs>['tabBar']>>[0];
 
@@ -51,10 +62,12 @@ const TAB_SPECS: readonly TabSpec[] = [
 function TabBarItem({
   spec,
   isFocused,
+  badgeCount = 0,
   onPress,
 }: {
   spec: TabSpec;
   isFocused: boolean;
+  badgeCount?: number;
   onPress: () => void;
 }) {
   const { colors } = useTheme();
@@ -98,13 +111,26 @@ function TabBarItem({
         }).start();
       }}
       style={styles.tabItem}>
-      <RNAnimated.View style={{ transform: [{ scale: iconScale }] }}>
+      <RNAnimated.View style={[styles.tabIconWrap, { transform: [{ scale: iconScale }] }]}>
         <SymbolIcon
           name={isFocused ? spec.activeIcon : spec.icon}
           size={20}
           color={isFocused ? colors.text : colors.textDim}
           weight={isFocused ? 'semibold' : 'regular'}
         />
+        {badgeCount > 0 ? (
+          <View
+            pointerEvents="none"
+            style={[
+              styles.tabBadgePill,
+              {
+                backgroundColor: colors.accent,
+                borderColor: colors.canvasPlain,
+              },
+            ]}>
+            <Text style={styles.tabBadgeText}>{badgeCount > 9 ? '9+' : String(badgeCount)}</Text>
+          </View>
+        ) : null}
       </RNAnimated.View>
       <Text
         numberOfLines={1}
@@ -126,7 +152,10 @@ function NotionTabBar({ state, emitter, navigateToTab }: ExpoTabBarProps) {
   const insets = useSafeAreaInsets();
   const reduced = useReducedMotion();
   const [barWidth, setBarWidth] = useState(0);
+  const [badgeCounts, setBadgeCounts] = useState<Record<string, number>>(() => getTabBadgeSnapshot());
   const hasMeasuredRef = useRef(false);
+
+  useEffect(() => subscribeTabBadgeCounts(setBadgeCounts), []);
 
   const visibleRoutes = state.routes.filter((r) => TAB_SPECS.some((spec) => spec.name === r.name));
   const activeRouteName = state.routes[state.index]?.name;
@@ -210,6 +239,9 @@ function NotionTabBar({ state, emitter, navigateToTab }: ExpoTabBarProps) {
             if (!isFocused && !event.defaultPrevented) {
               triggerSelectionHaptic();
               navigateToTab(route.key);
+            } else if (isFocused && !event.defaultPrevented) {
+              triggerLightHaptic();
+              emitTabScrollToTop(route.name);
             }
           };
 
@@ -218,6 +250,7 @@ function NotionTabBar({ state, emitter, navigateToTab }: ExpoTabBarProps) {
               key={route.key}
               spec={spec}
               isFocused={isFocused}
+              badgeCount={badgeCounts[route.name] ?? 0}
               onPress={onPress}
             />
           );
@@ -278,6 +311,29 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 4,
     minHeight: 44,
+  },
+  tabIconWrap: {
+    position: 'relative',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tabBadgePill: {
+    position: 'absolute',
+    top: -4,
+    right: -10,
+    minWidth: 15,
+    height: 15,
+    borderRadius: 7.5,
+    paddingHorizontal: 3,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tabBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 9,
+    fontWeight: '700',
+    lineHeight: 11,
   },
   tabLabel: {
     fontSize: 11,

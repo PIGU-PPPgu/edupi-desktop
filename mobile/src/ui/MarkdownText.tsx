@@ -293,6 +293,79 @@ export const MarkdownText = memo(function MarkdownText({ content }: { content: s
           );
         }
 
+        if (block.type === 'math_block') {
+          const joinedFormula = block.lines.join('\n');
+          return (
+            <View
+              key={idx}
+              style={[
+                styles.mathBlockWrap,
+                {
+                  backgroundColor: colors.surfaceSoft,
+                  borderColor: colors.border,
+                  borderRadius: radii.md,
+                },
+              ]}>
+              <ScrollView
+                horizontal
+                nestedScrollEnabled
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.mathBlockScroll}>
+                {block.isCases ? (
+                  <View style={styles.mathCasesRow}>
+                    <View
+                      style={[
+                        styles.mathCasesBrace,
+                        { borderLeftColor: colors.accent },
+                      ]}
+                    />
+                    <View style={styles.mathCasesLines}>
+                      {block.lines.map((line, lIdx) => (
+                        <Text
+                          key={lIdx}
+                          selectable
+                          style={[
+                            typography.body,
+                            styles.mathLineText,
+                            { color: colors.text },
+                          ]}>
+                          {line}
+                        </Text>
+                      ))}
+                    </View>
+                  </View>
+                ) : (
+                  <View style={styles.mathCenterCol}>
+                    {block.lines.map((line, lIdx) => (
+                      <Text
+                        key={lIdx}
+                        selectable
+                        style={[
+                          typography.body,
+                          styles.mathLineText,
+                          { color: colors.text, textAlign: 'center' },
+                        ]}>
+                        {line}
+                      </Text>
+                    ))}
+                  </View>
+                )}
+              </ScrollView>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="复制公式"
+                hitSlop={8}
+                onPress={() => {
+                  triggerLightHaptic();
+                  void copyTextToClipboard(joinedFormula);
+                }}
+                style={styles.mathCopyBtn}>
+                <SymbolIcon name="doc.on.doc" size={11} color={colors.textDim} />
+              </Pressable>
+            </View>
+          );
+        }
+
         if (block.type === 'code') {
           return (
             <View
@@ -522,6 +595,49 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     lineHeight: 18.5,
     padding: 11,
+  },
+  mathBlockWrap: {
+    borderWidth: StyleSheet.hairlineWidth,
+    marginVertical: 4,
+    paddingVertical: 10,
+    paddingLeft: 14,
+    paddingRight: 30,
+    position: 'relative',
+  },
+  mathBlockScroll: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  mathCenterCol: {
+    alignItems: 'center',
+    gap: 4,
+  },
+  mathCasesRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 10,
+  },
+  mathCasesBrace: {
+    width: 4,
+    borderLeftWidth: 2.5,
+    borderTopLeftRadius: 6,
+    borderBottomLeftRadius: 6,
+  },
+  mathCasesLines: {
+    gap: 4,
+    justifyContent: 'center',
+  },
+  mathLineText: {
+    fontWeight: '600',
+    letterSpacing: 0.3,
+    lineHeight: 23,
+  },
+  mathCopyBtn: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    padding: 4,
   },
   quoteBox: {
     borderLeftWidth: 2.5,

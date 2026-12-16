@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 94;
+  return 95;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 95,
+    version: '1.0.0',
+    date: '2026-12-16',
+    title: '数学嵌套公式与方程组卡片 + 文件卡 AirPrint 直打、对话内搜索与 5-Tab 回顶角标',
+    summary:
+      '大幅提升理科与日常使用质感：聊天与公开搜题页支持多层嵌套分式/根号、方程组大括号居中公式卡片及全套几何上下标；PDF 文件卡片新增原生 AirPrint 一键直接打印；长对话支持「在本段对话中查找」即时筛选命中消息；底部 5 个主 Tab 统一支持再次点按平滑回顶，并为工作区逾期/未收齐通知与班务风险补齐克制角标。',
+    highlights: [
+      {
+        icon: 'function',
+        title: '数学嵌套分式、上下标与方程组居中公式卡',
+        desc: '自动识别多层嵌套分式、n 次根号、上下标（x₁, aⁿ）与方程组（cases），独立公式块以居中卡片呈现并支持一键复制。',
+      },
+      {
+        icon: 'printer.fill',
+        title: 'PDF 文件卡片新增 iOS 原生 AirPrint 直接打印',
+        desc: '生成试卷、小练或教案 PDF 后无需转存电脑，在聊天气泡卡片上点「打印」即可直接连接办公室无线打印机出纸。',
+      },
+      {
+        icon: 'magnifyingglass',
+        title: '长对话内关键词查找 + 5-Tab 再点平滑回顶与克制角标',
+        desc: '点对话页右上角「更多 → 在本段对话中查找」快速定位题目或学生；底部 5-Tab 再点当前页签即回顶，工作区与班务实时显示待办角标。',
+      },
+    ],
+  },
   {
     build_number: 94,
     version: '1.0.0',

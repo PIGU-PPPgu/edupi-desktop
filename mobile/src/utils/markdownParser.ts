@@ -6,6 +6,7 @@ export type TableAlign = 'left' | 'center' | 'right';
 export type MdBlock =
   | { type: 'heading'; level: 1 | 2 | 3 | 4 | 5 | 6; text: string }
   | { type: 'code'; lang: string; text: string }
+  | { type: 'math_block'; lines: string[]; isCases?: boolean }
   | { type: 'quote'; text: string }
   | { type: 'bullet'; text: string; indent: number }
   | { type: 'numbered'; index: string; text: string; indent: number }
@@ -34,11 +35,14 @@ const MATH_SYMBOL_MAP: readonly [RegExp, string][] = [
   [/\\div\b/g, '÷'],
   [/\\pm\b/g, '±'],
   [/\\mp\b/g, '∓'],
-  [/\\leq?\b/g, '≤'],
-  [/\\geq?\b/g, '≥'],
-  [/\\neq?\b/g, '≠'],
+  [/\\leq?\b|\\leqslant\b/g, '≤'],
+  [/\\geq?\b|\\geqslant\b/g, '≥'],
+  [/\\neq?\b|\\ne\b/g, '≠'],
   [/\\approx\b/g, '≈'],
   [/\\equiv\b/g, '≡'],
+  [/\\cong\b/g, '≅'],
+  [/\\sim\b/g, '∼'],
+  [/\\propto\b/g, '∝'],
   [/\\infty\b/g, '∞'],
   [/\\rightarrow\b|\\to\b/g, '→'],
   [/\\leftarrow\b/g, '←'],
@@ -47,21 +51,38 @@ const MATH_SYMBOL_MAP: readonly [RegExp, string][] = [
   [/\\degree\b|\^\\circ/g, '°'],
   [/\\angle\b/g, '∠'],
   [/\\triangle\b/g, '△'],
+  [/\\odot\b/g, '⊙'],
   [/\\perp\b/g, '⊥'],
   [/\\parallel\b/g, '∥'],
   [/\\pi\b/g, 'π'],
   [/\\alpha\b/g, 'α'],
   [/\\beta\b/g, 'β'],
   [/\\gamma\b/g, 'γ'],
+  [/\\delta\b/g, 'δ'],
   [/\\theta\b/g, 'θ'],
+  [/\\lambda\b/g, 'λ'],
+  [/\\mu\b/g, 'μ'],
+  [/\\sigma\b/g, 'σ'],
+  [/\\phi\b|\\varphi\b/g, 'φ'],
+  [/\\omega\b/g, 'ω'],
+  [/\\Omega\b/g, 'Ω'],
   [/\\Delta\b/g, 'Δ'],
   [/\\sum\b/g, '∑'],
+  [/\\prod\b/g, '∏'],
+  [/\\int\b/g, '∫'],
+  [/\\forall\b/g, '∀'],
+  [/\\exists\b/g, '∃'],
+  [/\\notin\b/g, '∉'],
   [/\\in\b/g, '∈'],
+  [/\\subseteq\b/g, '⊆'],
   [/\\subset\b/g, '⊂'],
   [/\\cup\b/g, '∪'],
   [/\\cap\b/g, '∩'],
+  [/\\varnothing\b|\\emptyset\b/g, '∅'],
   [/\\because\b/g, '∵'],
   [/\\therefore\b/g, '∴'],
+  [/\\cdots\b|\\ldots\b|\\dots\b/g, '…'],
+  [/\\(sin|cos|tan|cot|sec|csc|log|ln|lim|max|min)\b/g, '$1'],
 ];
 
 const SUPERSCRIPTS: Record<string, string> = {
@@ -77,40 +98,119 @@ const SUPERSCRIPTS: Record<string, string> = {
   '9': '⁹',
   '+': '⁺',
   '-': '⁻',
+  '=': '⁼',
+  '(': '⁽',
+  ')': '⁾',
   n: 'ⁿ',
+  i: 'ⁱ',
 };
 
-function prettifyLatexExpr(expr: string): string {
+const SUBSCRIPTS: Record<string, string> = {
+  '0': '₀',
+  '1': '₁',
+  '2': '₂',
+  '3': '₃',
+  '4': '₄',
+  '5': '₅',
+  '6': '₆',
+  '7': '₇',
+  '8': '₈',
+  '9': '₉',
+  '+': '₊',
+  '-': '₋',
+  '=': '₌',
+  '(': '₍',
+  ')': '₎',
+  a: 'ₐ',
+  e: 'ₑ',
+  i: 'ᵢ',
+  j: 'ⱼ',
+  k: 'ₖ',
+  m: 'ₘ',
+  n: 'ₙ',
+  o: 'ₒ',
+  p: 'ₚ',
+  r: 'ᵣ',
+  s: 'ₛ',
+  t: 'ₜ',
+  u: 'ᵤ',
+  v: 'ᵥ',
+  x: 'ₓ',
+};
+
+export function prettifyLatexExpr(expr: string): string {
   let out = expr.trim();
-  // \frac{a}{b} -> (a)/(b) or a/b
-  out = out.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, (_m, a: string, b: string) => {
-    const cleanA = a.trim();
-    const cleanB = b.trim();
-    const wrapA = cleanA.length > 2 && /[+\-\s]/.test(cleanA) ? `(${cleanA})` : cleanA;
-    const wrapB = cleanB.length > 2 && /[+\-\s]/.test(cleanB) ? `(${cleanB})` : cleanB;
-    return `${wrapA}/${wrapB}`;
-  });
-  // \sqrt{x} -> √(x) or √x
-  out = out.replace(/\\sqrt\{([^{}]+)\}/g, (_m, inner: string) => {
-    const clean = inner.trim();
-    return clean.length <= 2 ? `√${clean}` : `√(${clean})`;
-  });
-  // \text{...} or \mathrm{...}
-  out = out.replace(/\\(?:text|mathrm|mathbf|operatorname)\{([^{}]+)\}/g, '$1');
-  out = out.replace(/\\left|\\right/g, '');
+  // Strip spacing macros & wrappers
+  out = out.replace(/\\(?:left|right|big|Big|bigg|Bigg)\b/g, '');
+  out = out.replace(/\\[,;:!]/g, ' ');
+  out = out.replace(/\\quad\b|\\qquad\b/g, '  ');
+  // Vectors & overlines
+  out = out.replace(/\\(?:overrightarrow|vec)\{([^{}]+)\}/g, '$1⃗');
+  out = out.replace(/\\overline\{([^{}]+)\}/g, '$1̄');
+  // Multi-pass nested \frac / \dfrac / \tfrac and \sqrt[n]{...} / \sqrt{...}
+  for (let pass = 0; pass < 4; pass += 1) {
+    const prev = out;
+    out = out.replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, (_m, a: string, b: string) => {
+      const cleanA = a.trim();
+      const cleanB = b.trim();
+      const wrapA = cleanA.length > 1 && /[+\-\s]/.test(cleanA) ? `(${cleanA})` : cleanA;
+      const wrapB = cleanB.length > 1 && /[+\-\s]/.test(cleanB) ? `(${cleanB})` : cleanB;
+      return `${wrapA}/${wrapB}`;
+    });
+    out = out.replace(/\\sqrt\[([^{}\]]+)\]\{([^{}]+)\}/g, (_m, deg: string, inner: string) => {
+      const supDeg = deg
+        .trim()
+        .split('')
+        .map((c) => SUPERSCRIPTS[c] ?? c)
+        .join('');
+      const clean = inner.trim();
+      return `${supDeg}√(${clean})`;
+    });
+    out = out.replace(/\\sqrt\{([^{}]+)\}/g, (_m, inner: string) => {
+      const clean = inner.trim();
+      return clean.length <= 2 && !/[+\-\s]/.test(clean) ? `√${clean}` : `√(${clean})`;
+    });
+    out = out.replace(/\\(?:text|mathrm|mathbf|mathit|mathbb|operatorname)\{([^{}]+)\}/g, '$1');
+    if (out === prev) break;
+  }
   for (const [re, sym] of MATH_SYMBOL_MAP) {
     out = out.replace(re, sym);
   }
-  // Simple superscripts like x^2 or x^{2}
-  out = out.replace(/\^\{([0-9+\-n]+)\}/g, (_m, chars: string) =>
+  // Superscripts x^{2}, x^{n+1}, x^2
+  out = out.replace(/\^\{([0-9+\-=()ni]+)\}/g, (_m, chars: string) =>
     chars
       .split('')
       .map((c) => SUPERSCRIPTS[c] ?? c)
       .join(''),
   );
-  out = out.replace(/\^([0-9n])(?![0-9a-zA-Z])/g, (_m, c: string) => SUPERSCRIPTS[c] ?? `^${c}`);
+  out = out.replace(/\^([0-9ni])(?![0-9a-zA-Z])/g, (_m, c: string) => SUPERSCRIPTS[c] ?? `^${c}`);
+  // Subscripts x_{1}, x_{12}, a_n, H_2O
+  out = out.replace(/_\{([0-9+\-=()aeijkmnoprstuvx]+)\}/g, (_m, chars: string) =>
+    chars
+      .split('')
+      .map((c) => SUBSCRIPTS[c] ?? c)
+      .join(''),
+  );
+  out = out.replace(/_([0-9ni])(?![0-9a-zA-Z])/g, (_m, c: string) => SUBSCRIPTS[c] ?? `_${c}`);
   out = out.replace(/\\([%$&#_{}])/g, '$1');
   return out.replace(/\s{2,}/g, ' ').trim();
+}
+
+function parseMathBlockContent(rawExpr: string): { lines: string[]; isCases: boolean } {
+  const isCases = /\\begin\{cases\}/i.test(rawExpr);
+  const stripped = rawExpr
+    .replace(/\\begin\{(?:cases|aligned|align\*?|gather\*?|eqnarray\*?)\}/gi, '')
+    .replace(/\\end\{(?:cases|aligned|align\*?|gather\*?|eqnarray\*?)\}/gi, '')
+    .trim();
+  const rows = stripped
+    .split(/\\\\|\n/u)
+    .map((r) => r.replace(/&/g, ' ').trim())
+    .filter(Boolean)
+    .map((r) => prettifyLatexExpr(r));
+  return {
+    lines: rows.length > 0 ? rows : [prettifyLatexExpr(stripped)],
+    isCases,
+  };
 }
 
 /**
@@ -240,6 +340,43 @@ export function parseMarkdownBlocks(raw: string): MdBlock[] {
       continue;
     }
 
+    // M108: Standalone display math block ($$...$$ or \[...\]) -> centered formula/cases card
+    if (trimmed.startsWith('$$') || trimmed.startsWith('\\[')) {
+      const isDollar = trimmed.startsWith('$$');
+      const closeTok = isDollar ? '$$' : '\\]';
+      const innerSingle = isDollar
+        ? trimmed.length > 4 && trimmed.endsWith('$$')
+          ? trimmed.slice(2, -2).trim()
+          : null
+        : trimmed.length > 4 && trimmed.endsWith('\\]')
+          ? trimmed.slice(2, -2).trim()
+          : null;
+      if (innerSingle !== null) {
+        const parsedMath = parseMathBlockContent(innerSingle);
+        blocks.push({ type: 'math_block', lines: parsedMath.lines, isCases: parsedMath.isCases });
+        i += 1;
+        continue;
+      }
+      const mathLines: string[] = [];
+      const firstRest = trimmed.slice(2).trim();
+      if (firstRest) mathLines.push(firstRest);
+      i += 1;
+      while (i < lines.length) {
+        const curT = lines[i].trim();
+        if (curT === closeTok || curT.endsWith(closeTok)) {
+          const tail = curT.slice(0, curT.length - closeTok.length).trim();
+          if (tail) mathLines.push(tail);
+          i += 1;
+          break;
+        }
+        mathLines.push(lines[i]);
+        i += 1;
+      }
+      const parsedMath = parseMathBlockContent(mathLines.join('\n'));
+      blocks.push({ type: 'math_block', lines: parsedMath.lines, isCases: parsedMath.isCases });
+      continue;
+    }
+
     // Horizontal rule
     if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
       blocks.push({ type: 'hr' });
@@ -336,6 +473,8 @@ export function parseMarkdownBlocks(raw: string): MdBlock[] {
       if (
         !curTrim ||
         curTrim.startsWith('```') ||
+        curTrim.startsWith('$$') ||
+        curTrim.startsWith('\\[') ||
         curTrim.startsWith('>') ||
         /^(#{1,6})\s+/.test(curTrim) ||
         /^(-{3,}|\*{3,}|_{3,})$/.test(curTrim) ||

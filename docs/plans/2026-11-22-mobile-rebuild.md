@@ -2686,3 +2686,21 @@
 - **验证证据（2026-12-16，worktree `codex/mobile-rebuild-20261122`）**：
   - **本地与云端实测**：M80/M87–M107 全套回归测试全绿（含新增 `scripts/m107-open-question-workbench-and-stability.test.mjs`）；51 个 Edge `.ts` 语义 0 错；移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 0 错 0 警；WorkClaw 51/51 SHA-256 零漂移。
   - **TestFlight 交付**：iOS `EduPi 1.0.0 (94)` 三目标 plist、严格代码签名与 Hermes 符号验证通过上传 TestFlight、登记 `edupi.app_releases` 并清理本地构建产物；Windows 构建继续暂停。
+
+---
+
+### M108：数学嵌套公式与方程组卡片 + 文件卡 AirPrint 直打、对话内搜索与 5-Tab 回顶角标（EduPi 1.0.0 Build 95，2026-12-16）
+
+- **状态**：**纯移动端交互与排版精修（零数据库迁移，云端沿用 M107 零漂移版本）；本地 M80/M87–M108 全部回归测试（含新增 `scripts/m108-math-airprint-search-and-tab-ux.test.mjs`）、移动端 `tsc --noEmit` 与 `eslint --max-warnings 0` 全绿；iOS TestFlight `EduPi 1.0.0 (95)` 验真上传登记、清理本地构建产物并合入 `main`**。
+- **核心改动清单**：
+  1. **数学嵌套公式、上下标与方程组居中卡片（`markdownParser.ts`、`MarkdownText.tsx`）**：
+     - 升级 `prettifyLatexExpr` 支持最多 4 轮嵌套 `\frac/\dfrac/\tfrac`、`\sqrt[n]{...}`、向量箭头 `\overrightarrow`、完整几何/集合符号（`≅`、`∼`、`⊙`、`∀`、`∃`、`∅`）与全套上下标（`x₁₂`、`aⁿ⁺¹`）。
+     - 新增 `math_block` 块类型：独立 `$$...$$` / `\[...\]` 及 `\begin{cases}...\end{cases}` 渲染为居中横向可滑公式卡片（方程组带左侧主题色括号竖条与一键复制）。
+  2. **文件卡 AirPrint 直打与对话内搜索（`ChatFileCard.tsx`、`chat.tsx`）**：
+     - `ChatFileCard.tsx` 接入 `expo-print` `Print.printAsync`，PDF 文件卡直接提供「打印」按钮直连办公室无线打印机。
+     - `chat.tsx` 新增「在本段对话中查找」顶部搜索栏，实时显示命中条数并过滤长对话消息。
+  3. **5-Tab 全局再点回顶与克制角标（`tabScrollToTop.ts`、`Screen.tsx`、`(tabs)/_layout.tsx` 及 5 个 Tab）**：
+     - 新建零依赖事件总线 `tabScrollToTop.ts`，5 个 Tab（首页/工作区/班务/班级/积累）均支持再次点按当前 Tab 平滑回顶；工作区与班务实时将逾期任务/未收齐通知与活跃风险数同步为克制角标。
+- **验证证据（2026-12-16，worktree `codex/mobile-rebuild-20261122`）**：
+  - **本地单测与静态检查**：M80/M87–M108 全套回归测试全绿（含 `scripts/m108-math-airprint-search-and-tab-ux.test.mjs`）；移动端 `tsc --noEmit` 0 错误，`eslint --max-warnings 0` 0 警告。
+  - **TestFlight 交付**：iOS `EduPi 1.0.0 (95)` 三目标 plist、严格代码签名与 Hermes 符号验证通过上传 TestFlight、登记 `edupi.app_releases` 并清理本地构建产物；Windows 构建继续暂停。

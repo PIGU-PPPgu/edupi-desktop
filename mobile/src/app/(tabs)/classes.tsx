@@ -1,8 +1,9 @@
 import { type Href, useRouter } from 'expo-router';
 import { type SFSymbol } from 'expo-symbols';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated as RNAnimated,
+  type FlatList,
   Platform,
   Pressable,
   RefreshControl,
@@ -36,6 +37,7 @@ import { usePullToRefresh } from '@/state/queries';
 import { useUnifiedStudents } from '@/state/unifiedStudents';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
+import { subscribeTabScrollToTop } from '@/utils/tabScrollToTop';
 import {
   Avatar,
   Button,
@@ -590,10 +592,20 @@ export default function ClassesScreen() {
   );
 
   const bottomPad = insets.bottom + (Platform.OS === 'ios' ? 92 : 76);
+  const flatListRef = useRef<FlatList<(typeof paginatedStudents.visibleItems)[number]> | null>(null);
+
+  useEffect(
+    () =>
+      subscribeTabScrollToTop('classes', () => {
+        flatListRef.current?.scrollToOffset({ offset: 0, animated: true });
+      }),
+    [],
+  );
 
   return (
     <View style={[styles.root, { backgroundColor: colors.canvasPlain }]}>
       <RNAnimated.FlatList
+        ref={flatListRef}
         data={isLoading ? [] : paginatedStudents.visibleItems}
         keyExtractor={(item) => item.routeId}
         onScroll={onScroll}

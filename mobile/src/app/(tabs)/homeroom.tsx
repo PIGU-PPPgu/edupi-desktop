@@ -43,6 +43,7 @@ import { useWorkspaceUiConfig } from '@/state/workspaceUiConfig';
 import { useWslhSession } from '@/state/wslhSession';
 import type { HomeroomQuickTileId } from '@/api/workspaceUiConfig';
 import { useTheme } from '@/theme';
+import { setTabBadgeCount } from '@/utils/tabScrollToTop';
 import {
   Button,
   Card,
@@ -186,6 +187,10 @@ export default function HomeroomScreen() {
     () => (risksQuery.data ?? []).filter((r) => r.status !== 'closed').length,
     [risksQuery.data],
   );
+
+  useEffect(() => {
+    setTabBadgeCount('homeroom', wslh.linked ? activeRisksCount : 0);
+  }, [activeRisksCount, wslh.linked]);
   const dutyStatusLabel = useMemo(() => {
     if (!dutyQuery.data?.configured) return '未排班';
     if (dutyQuery.data.todayLog?.result === 'qualified') return '已验收';
@@ -272,6 +277,7 @@ export default function HomeroomScreen() {
     <View style={styles.root}>
       <Screen
         hideTitle
+        scrollToTopKey="homeroom"
         eyebrow={wslh.linked ? undefined : `${classRole.badgeLabel} · 课堂速记与教学高频台`}
         background="plain"
         refreshing={manualRefreshing}

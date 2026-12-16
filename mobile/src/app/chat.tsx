@@ -384,6 +384,8 @@ export default function ChatModalScreen() {
   const [wslhConnectOpen, setWslhConnectOpen] = useState(false);
   const [connectorsOpen, setConnectorsOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [inChatSearchOpen, setInChatSearchOpen] = useState(false);
+  const [inChatSearchQuery, setInChatSearchQuery] = useState('');
   const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
   const [elapsedTick, setElapsedTick] = useState(() => Date.now());
   const isNearBottomRef = useRef(true);
@@ -2032,6 +2034,12 @@ export default function ChatModalScreen() {
     }
   }, [exportingSessionPdf, headerTitle, messages, showToast]);
 
+  const normalizedInChatQuery = inChatSearchQuery.trim().toLowerCase();
+  const visibleChatMessages = useMemo(() => {
+    if (!inChatSearchOpen || !normalizedInChatQuery) return messages;
+    return messages.filter((m) => (m.content || '').toLowerCase().includes(normalizedInChatQuery));
+  }, [inChatSearchOpen, messages, normalizedInChatQuery]);
+
   const anyBackgroundSessionRunning = sessions.some((s) => s.is_running || s.status === 'running');
   const pendingToolLabel = formatToolLabel(activePendingMessage?.tool_name ?? null);
   const pendingElapsedSec = activePendingMessage
@@ -2145,6 +2153,44 @@ export default function ChatModalScreen() {
           />
         </View>
       </View>
+
+      {/* M108: In-Conversation Quick Search Bar */}
+      {inChatSearchOpen ? (
+        <View
+          style={[
+            styles.inChatSearchBar,
+            {
+              backgroundColor: colors.canvasPlain,
+              borderBottomColor: colors.separator,
+            },
+          ]}>
+          <View style={{ flex: 1 }}>
+            <SearchField
+              value={inChatSearchQuery}
+              onChangeText={setInChatSearchQuery}
+              placeholder="在本段对话中查找题目、学生或关键词…"
+            />
+          </View>
+          {normalizedInChatQuery ? (
+            <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+              命中 {visibleChatMessages.length} 条
+            </Text>
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="关闭对话内搜索"
+            hitSlop={8}
+            onPress={() => {
+              triggerLightHaptic();
+              setInChatSearchOpen(false);
+              setInChatSearchQuery('');
+            }}>
+            <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+              完成
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
 
       <View style={{ flex: 1 }}>
         <ScrollView
@@ -2318,13 +2364,22 @@ export default function ChatModalScreen() {
           </View>
         ) : (
           <View style={{ gap: spacing.md }}>
-            {messages.map((msg, idx) => (
+            {inChatSearchOpen && normalizedInChatQuery && visibleChatMessages.length === 0 ? (
+              <EmptyState
+                icon="magnifyingglass"
+                title="未在本段对话中找到匹配内容"
+                message="换个关键词试试，或点右上角「完成」恢复全部消息。"
+              />
+            ) : null}
+            {visibleChatMessages.map((msg, idx) => (
               <ChatMessageBubble
                 key={msg.message_id}
                 msg={msg}
                 workspaceId={workspaceId}
                 activeSessionId={activeSessionId}
-                isLatestMessage={idx === messages.length - 1}
+                isLatestMessage={
+                  !normalizedInChatQuery && idx === visibleChatMessages.length - 1
+                }
                 hasPendingTurn={hasPendingTurn}
                 isSpeaking={speakingMsgId === msg.message_id}
                 isForking={forkingMsgId === msg.message_id}
@@ -3200,6 +3255,18 @@ export default function ChatModalScreen() {
               setTimeout(() => setModelConfigOpen(true), 180);
             }}
           />
+          {messages.length >= 2 ? (
+            <Row
+              title="在本段对话中查找"
+              subtitle="按关键词快速筛选当前长对话中的题目、结论或学生名"
+              icon="magnifyingglass"
+              chevron
+              onPress={() => {
+                setMoreMenuOpen(false);
+                setTimeout(() => setInChatSearchOpen(true), 160);
+              }}
+            />
+          ) : null}
           {messages.length >= 2 && !hasPendingTurn ? (
             <Row
               title={exportingSessionPdf ? '正在生成对话 PDF…' : '导出本对话 PDF'}
@@ -3326,6 +3393,14 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 14,
     paddingBottom: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  inChatSearchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerTitle: {
