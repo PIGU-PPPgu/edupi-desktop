@@ -486,7 +486,11 @@ let passed = 0;
 {
   const relayPath = path.join(ROOT, "scripts/edupi-voice-relay.py");
   const wfPath = path.join(ROOT, "scripts/edupi_latex_workflow.py");
-  execFileSync("python3", ["-B", "-m", "py_compile", relayPath, wfPath], { stdio: "pipe" });
+  execFileSync(
+    "python3",
+    ["-B", "-c", "import sys\nfor p in sys.argv[1:]:\n  with open(p, encoding='utf-8') as f: compile(f.read(), p, 'exec')\n", relayPath, wfPath],
+    { stdio: "pipe" },
+  );
 
   // Runtime test of structured_plan_to_school_latex honoring spec["include_answers"] = False
   const pyCheck = execFileSync(
