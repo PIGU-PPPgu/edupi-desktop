@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 97;
+  return 98;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 98,
+    version: '1.0.0',
+    date: '2026-12-17',
+    title: '全局阅读字号三档缩放 + 外观与主题色实时预览台',
+    summary:
+      '夜间 UI/美观/易用性十连优化第 1 版：全端新增「紧凑 / 标准 / 舒适」三档阅读字号缩放，覆盖对话、题库、学生档案与教案阅读且本机持久记忆；外观面板内置「实时外观预览卡」，切换浅色/深色、7 款编辑风强调色和字号时所见即所得。',
+    highlights: [
+      {
+        icon: 'textformat.size',
+        title: '全局三档阅读字号（紧凑 / 标准 / 舒适）',
+        desc: '按使用场景一键切换字号与行高：紧凑档同屏看更多学生与题目，舒适档深夜读长教案更护眼。',
+      },
+      {
+        icon: 'paintpalette.fill',
+        title: '外观面板内置「实时外观预览卡」',
+        desc: '在「空间与账户」切换深浅模式、7 套编辑风强调色和阅读字号时即时预览真实教学卡片效果。',
+      },
+    ],
+  },
   {
     build_number: 97,
     version: '1.0.0',

@@ -16,19 +16,27 @@ import {
   spacing,
   typography,
 } from './tokens';
+import {
+  type EduPiFontScalePreset,
+  isValidFontScalePreset,
+  resolveScaledTypography,
+} from '@/utils/typographyScale';
 
 const APPEARANCE_STORE_KEY = 'edupi_appearance_pref_v1';
 const ACCENT_STORE_KEY = 'edupi_accent_preset_v1';
+const FONT_SCALE_STORE_KEY = 'edupi_font_scale_preset_v1';
 
 // Module-level reactive bridge so AppControl (voice/text agent) can read & mutate theme instantly
 interface ThemePrefsState {
   appearancePreference: EduPiAppearancePreference;
   accentPreset: EduPiAccentPreset;
+  fontScalePreset: EduPiFontScalePreset;
 }
 
 let cachedThemePrefs: ThemePrefsState = {
   appearancePreference: 'system',
   accentPreset: 'default',
+  fontScalePreset: 'standard',
 };
 let themeHydrated = false;
 let themeMutationEpoch = 0;
@@ -52,8 +60,9 @@ export async function hydrateThemePrefs(): Promise<ThemePrefsState> {
   themeHydratePromise = Promise.all([
     SecureStore.getItemAsync(APPEARANCE_STORE_KEY).catch(() => null),
     SecureStore.getItemAsync(ACCENT_STORE_KEY).catch(() => null),
+    SecureStore.getItemAsync(FONT_SCALE_STORE_KEY).catch(() => null),
   ])
-    .then(([storedApp, storedAccent]) => {
+    .then(([storedApp, storedAccent, storedFontScale]) => {
       if (themeMutationEpoch === startEpoch) {
         const nextApp: EduPiAppearancePreference =
           storedApp === 'light' || storedApp === 'dark' || storedApp === 'system'
@@ -62,7 +71,14 @@ export async function hydrateThemePrefs(): Promise<ThemePrefsState> {
         const nextAccent: EduPiAccentPreset = isValidAccentPreset(storedAccent)
           ? storedAccent
           : cachedThemePrefs.accentPreset;
-        cachedThemePrefs = { appearancePreference: nextApp, accentPreset: nextAccent };
+        const nextFontScale: EduPiFontScalePreset = isValidFontScalePreset(storedFontScale)
+          ? storedFontScale
+          : cachedThemePrefs.fontScalePreset;
+        cachedThemePrefs = {
+          appearancePreference: nextApp,
+          accentPreset: nextAccent,
+          fontScalePreset: nextFontScale,
+        };
         emitThemePrefs();
       }
       themeHydrated = true;
@@ -104,6 +120,15 @@ export function setAccentPresetGlobal(next: EduPiAccentPreset): void {
   void SecureStore.setItemAsync(ACCENT_STORE_KEY, next).catch(() => {});
 }
 
+export function setFontScalePresetGlobal(next: EduPiFontScalePreset): void {
+  if (!isValidFontScalePreset(next)) return;
+  themeMutationEpoch += 1;
+  themeHydrated = true;
+  cachedThemePrefs = { ...cachedThemePrefs, fontScalePreset: next };
+  emitThemePrefs();
+  void SecureStore.setItemAsync(FONT_SCALE_STORE_KEY, next).catch(() => {});
+}
+
 export interface EduPiTheme {
   colors: EduPiPalette;
   isDark: boolean;
@@ -111,6 +136,8 @@ export interface EduPiTheme {
   setAppearancePreference: (next: EduPiAppearancePreference) => void;
   accentPreset: EduPiAccentPreset;
   setAccentPreset: (next: EduPiAccentPreset) => void;
+  fontScalePreset: EduPiFontScalePreset;
+  setFontScalePreset: (next: EduPiFontScalePreset) => void;
   radii: typeof radii;
   spacing: typeof spacing;
   typography: typeof typography;
@@ -123,6 +150,8 @@ interface AppearanceContextValue {
   setAppearancePreference: (next: EduPiAppearancePreference) => void;
   accentPreset: EduPiAccentPreset;
   setAccentPreset: (next: EduPiAccentPreset) => void;
+  fontScalePreset: EduPiFontScalePreset;
+  setFontScalePreset: (next: EduPiFontScalePreset) => void;
 }
 
 const AppearanceContext = createContext<AppearanceContextValue>({
@@ -130,6 +159,8 @@ const AppearanceContext = createContext<AppearanceContextValue>({
   setAppearancePreference: () => {},
   accentPreset: 'default',
   setAccentPreset: () => {},
+  fontScalePreset: 'standard',
+  setFontScalePreset: () => {},
 });
 
 export function ThemeSkinProvider({ children }: { children: React.ReactNode }) {
@@ -158,6 +189,10 @@ export function ThemeSkinProvider({ children }: { children: React.ReactNode }) {
     setAccentPresetGlobal(next);
   }, []);
 
+  const setFontScalePreset = useCallback((next: EduPiFontScalePreset) => {
+    setFontScalePresetGlobal(next);
+  }, []);
+
   useEffect(() => {
     try {
       if (prefs.appearancePreference === 'dark') {
@@ -178,8 +213,17 @@ export function ThemeSkinProvider({ children }: { children: React.ReactNode }) {
       setAppearancePreference,
       accentPreset: prefs.accentPreset,
       setAccentPreset,
+      fontScalePreset: prefs.fontScalePreset,
+      setFontScalePreset,
     }),
-    [prefs.accentPreset, prefs.appearancePreference, setAccentPreset, setAppearancePreference],
+    [
+      prefs.accentPreset,
+      prefs.appearancePreference,
+      prefs.fontScalePreset,
+      setAccentPreset,
+      setAppearancePreference,
+      setFontScalePreset,
+    ],
   );
 
   return <AppearanceContext.Provider value={value}>{children}</AppearanceContext.Provider>;
@@ -187,8 +231,14 @@ export function ThemeSkinProvider({ children }: { children: React.ReactNode }) {
 
 export function useTheme(): EduPiTheme {
   const systemScheme = useColorScheme();
-  const { appearancePreference, setAppearancePreference, accentPreset, setAccentPreset } =
-    useContext(AppearanceContext);
+  const {
+    appearancePreference,
+    setAppearancePreference,
+    accentPreset,
+    setAccentPreset,
+    fontScalePreset,
+    setFontScalePreset,
+  } = useContext(AppearanceContext);
 
   const isDark =
     appearancePreference === 'system'
@@ -200,6 +250,11 @@ export function useTheme(): EduPiTheme {
     [accentPreset, isDark],
   );
 
+  const scaledTypography = useMemo(
+    () => resolveScaledTypography(typography, fontScalePreset),
+    [fontScalePreset],
+  );
+
   return useMemo(
     () => ({
       colors,
@@ -208,9 +263,11 @@ export function useTheme(): EduPiTheme {
       setAppearancePreference,
       accentPreset,
       setAccentPreset,
+      fontScalePreset,
+      setFontScalePreset,
       radii,
       spacing,
-      typography,
+      typography: scaledTypography,
       fonts: fontFamilies,
       motion,
     }),
@@ -218,9 +275,12 @@ export function useTheme(): EduPiTheme {
       accentPreset,
       appearancePreference,
       colors,
+      fontScalePreset,
       isDark,
+      scaledTypography,
       setAccentPreset,
       setAppearancePreference,
+      setFontScalePreset,
     ],
   );
 }

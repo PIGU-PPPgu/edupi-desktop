@@ -8,8 +8,10 @@ import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import {
   ACCENT_PRESET_OPTIONS,
+  FONT_SCALE_OPTIONS,
   type EduPiAccentPreset,
   type EduPiAppearancePreference,
+  type EduPiFontScalePreset,
   useTheme,
 } from '@/theme';
 import {
@@ -41,6 +43,9 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
     setAppearancePreference,
     accentPreset,
     setAccentPreset,
+    fontScalePreset,
+    setFontScalePreset,
+    radii,
     spacing,
     typography,
   } = useTheme();
@@ -262,6 +267,52 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
                 );
               })}
             </View>
+          </View>
+
+          {/* M111: Global Reading Font Size Scale */}
+          <View style={{ gap: 6 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+                全局阅读字号
+              </Text>
+              <Text style={[typography.caption2, { color: colors.textDim }]}>
+                {FONT_SCALE_OPTIONS.find((o) => o.id === fontScalePreset)?.desc}
+              </Text>
+            </View>
+            <SegmentedControl<EduPiFontScalePreset>
+              value={fontScalePreset}
+              onChange={(next) => {
+                triggerLightHaptic();
+                setFontScalePreset(next);
+                const opt = FONT_SCALE_OPTIONS.find((o) => o.id === next);
+                showToast(`已切换为「${opt?.label || '标准'}」阅读字号`, 'success');
+              }}
+              options={FONT_SCALE_OPTIONS.map((o) => ({ value: o.id, label: o.label }))}
+            />
+          </View>
+
+          {/* M111: Live Editorial Theme & Typography Preview Card */}
+          <View
+            style={{
+              backgroundColor: colors.canvas,
+              borderColor: colors.border,
+              borderWidth: 1,
+              borderRadius: radii.md,
+              padding: spacing.sm,
+              gap: 6,
+            }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text style={[typography.caption2, { color: colors.textDim, fontWeight: '600' }]}>
+                实时外观预览
+              </Text>
+              <Pill label="重点关注" tone="accent" size="sm" />
+            </View>
+            <Text style={[typography.headline, { color: colors.text }]}>
+              七年级(3)班 · 一元一次方程应用题
+            </Text>
+            <Text style={[typography.footnote, { color: colors.textMuted }]}>
+              本次小测均分率 86%，重点复习行程问题设元与去分母符号处理，长文批阅清晰不累眼。
+            </Text>
           </View>
         </Card>
       </View>
