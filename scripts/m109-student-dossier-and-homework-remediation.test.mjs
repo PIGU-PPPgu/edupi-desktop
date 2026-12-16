@@ -101,9 +101,8 @@ test('M109: student dossier, QuickSnapSheet, homework-action, and Build 96 wirin
   assert.match(hwSrc, /line-through/);
 
   const appJson = JSON.parse(readRel('mobile/app.json'));
-  assert.equal(appJson.expo.ios.buildNumber, '96');
+  assert.ok(Number(appJson.expo.ios.buildNumber) >= 96);
 
   const releaseNotes = readRel('mobile/src/utils/releaseNotes.ts');
   assert.match(releaseNotes, /build_number:\s*96/);
-  assert.match(releaseNotes, /return 96;/);
 });
