@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 109;
+  return 110;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 110,
+    version: '1.0.0',
+    date: '2026-12-17',
+    title: 'B+C+D 全套升级集结：主动提醒防疲劳、小组件进度环联动与官方 .p8 无人值守发布通道',
+    summary:
+      '集结近期全部功能与体验升级的整合正式构建：在 B（主动提醒 7 天硬静默/14 天类别自动降频/此刻提醒理由）与 C（iOS 桌面与锁屏小组件联动今日进度环及班务清零）基础上，新增 Apple 官方 App Store Connect API Key（.p8）无人值守归档、三目标验真与 TestFlight 自动上传通道，彻底告别锁屏钥匙串中断。',
+    highlights: [
+      {
+        icon: 'key.horizontal.fill',
+        title: '官方 App Store Connect .p8 无人值守归档与上传通道',
+        desc: '自动识别本机加密 .p8 密钥、完成主 App / Share / Widget 三目标验真与自动清理。',
+      },
+      {
+        icon: 'sparkles.rectangle.stack.fill',
+        title: '整合 M111–M122 全部视觉精修、防疲劳提醒与小组件进度环',
+        desc: '一次安装即可体验十连 UI 精修、去机械感主动提醒与全新锁屏/桌面小组件。',
+      },
+    ],
+  },
   {
     build_number: 109,
     version: '1.0.0',

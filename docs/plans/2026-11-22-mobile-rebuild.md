@@ -2867,3 +2867,15 @@
   2. `(tabs)/index.tsx` 与 `(tabs)/homeroom.tsx` 自动把今日教学进度环与班务四项清零状态同步写入 App Group `widget-snapshot.json`。
   3. 升级原生 `mobile/plugins/ios-extensions/EduPiWidget/EduPiWidget.swift`：新增 `EduPiMiniRingView` 进度环组件，为「今日课表与待办」补齐锁屏 `.accessoryCircular` 圆形进度环与中号课节胶囊条，并在「今日课表时间轴」与「班务与智学网脉搏」小组件接入已上课节计数与班务缺口一键深链直达。
 - **未验证条件（如实记录）**：真机桌面/锁屏小组件运行截屏待最新 Build 上传 TestFlight 后验收；Windows 构建继续暂停。
+
+---
+
+### M123（D 项）：Apple 官方 `.p8` 无人值守 TestFlight 发布通道与 B+C+D 终版归档验真（EduPi 1.0.0 Build 110，2026-12-17）
+
+- **状态**：**官方 `.p8` 无人值守上传脚本、预检工具、文档与 80/80 全量回归全绿；直接通过新脚本完成 `EduPi 1.0.0 (110)` 真实 iOS Release 三目标编译（含 M122 原生 SwiftUI `EduPiWidget.swift` 进度环与班务清零渲染）、严格签名校验与 Hermes 产物验真并合入 `main`**。
+- **核心改动**：
+  1. 新建 `scripts/ios-testflight-upload.sh`：自动识别 `~/.appstoreconnect/private_keys/AuthKey_*.p8` 与 `chmod 600` 本地配置 `~/.config/edupi/asc-api.env`，通过官方 `-authenticationKeyPath / -authenticationKeyID / -authenticationKeyIssuerID` 参数直连 App Store Connect 上传，彻底摆脱 macOS 锁屏钥匙串 `-25308` 限制；内置 `--check-auth`、`--dry-run`、`--archive-only`、`--init-template` 及 `trap` 自动清理 `mobile/ios` 与 `/tmp`。
+  2. 新增 `docs/ios-testflight-unattended-setup.md` 60 秒配置说明与 `scripts/m123-ios-testflight-asc-api-key.test.mjs` 隔离单测。
+- **未验证条件（如实记录）**：
+  - 本机用户目录尚未放入真实 Apple `.p8` 密钥，因此本次执行了 `--archive-only` 完成全套原生编译、三目标 plist、严格签名与 Hermes 验真，尚未上传 `Build 110` 至 TestFlight，也未提前写入云端 `edupi.app_releases`（仍如实停在已上传的 `Build 98`）；待用户按指引放入 `.p8` 后运行 `./scripts/ios-testflight-upload.sh` 即可一次推送 `Build 110` 上线。
+  - Windows 构建与安装验收继续暂停。
