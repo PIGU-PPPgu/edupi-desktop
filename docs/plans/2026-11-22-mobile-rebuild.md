@@ -2845,3 +2845,14 @@
   - TestFlight 上传：`xcodebuild -exportArchive` 因夜间 macOS 钥匙串自动锁屏触发 `DVTSecErrorDomain Code=-25308 "User interaction is not allowed."` 暂停；未做任何钥匙串绕过，也未提前写入 `edupi.app_releases`。
   - 界面真机/模拟器运行截屏：本次以通用 iOS Release 归档与 Hermes 产物校验为主，夜间未在模拟器截屏。
   - Windows 构建与安装验收：继续按规则暂停。
+
+---
+
+### M121（B 项）：AI 主动提醒「去机械感」反馈衰减、实体防刷屏与此刻理由卡片（EduPi 1.0.0 Build 108，2026-12-17）
+
+- **状态**：**云端主动巡检引擎 + 移动端提醒收件箱端到端升级（零数据库迁移）；全量回归测试、`tsc --noEmit`、`eslint --max-warnings 0` 全绿并已同步部署 WorkClaw Edge 与合入 `main`**。
+- **核心改动**：
+  1. 修复 `supabase/functions/edupi-mobile-chat/index.ts` 中 `ack_reminder` / `delete_reminder` 无法关联 `agent-proactive:*` 非任务提醒的历史缺口，改为按 `reminder_id / dedupe_key / title` 精准回写 `topic_cooldowns`、`entity_cooldowns` 与关联 `work_cases`。
+  2. 升级 `agent-proactive-engine.ts`：新增老师显式关闭后 **7 天实体硬静默**（跨新旧证据防缠人）、**12 小时同实体防半天重发间隔**、同类别连拒 3 次 **14 天自动降频（`domain_fatigue`）** 及指数冷却衰减；主动提醒正文规范附带 `【此刻提醒】` 理由。
+  3. 升级 `ReminderInboxSheet.tsx` 与新建 `proactiveReminderHelpers.ts`：待处理卡片展示柔和「此刻提醒理由」与一键「少提醒此类」按钮；静默日记面板展示「拦截重复打扰 / 冷却中话题与对象 / 自动降频类别」三项统计及一键恢复类别按钮。
+- **未验证条件（如实记录）**：真机推送交互截屏待上传最新 Build 后验收；Windows 构建继续暂停。

@@ -823,6 +823,13 @@ export interface ProactiveTopicCooldownEntry {
   last_title: string;
 }
 
+export interface ProactiveDomainFatigueEntry {
+  domain: string;
+  dismissed_streak: number;
+  last_dismissed_at: string | null;
+  muted_until: string | null;
+}
+
 export interface ProactiveTransparencyResponse {
   ok: true;
   daily_date: string;
@@ -836,6 +843,9 @@ export interface ProactiveTransparencyResponse {
   muted_entities: ProactiveMutedEntityRule[];
   recent_decisions: ProactiveDecisionLogEntry[];
   active_cooldowns: ProactiveTopicCooldownEntry[];
+  active_entity_cooldowns_count?: number;
+  blocked_guardrail_count?: number;
+  fatigued_domains?: ProactiveDomainFatigueEntry[];
   external_send: false;
 }
 
@@ -889,7 +899,7 @@ export function fetchProactiveTransparency(
 export function mutateProactiveRuleApi(
   workspaceId: string,
   payload: {
-    op: 'add_rule' | 'remove_rule' | 'mute_entity' | 'unmute_entity';
+    op: 'add_rule' | 'remove_rule' | 'mute_entity' | 'unmute_entity' | 'reset_domain_fatigue';
     rule?: string;
     target?: string;
     reason?: string;
