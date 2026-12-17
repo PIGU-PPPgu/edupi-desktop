@@ -1754,11 +1754,51 @@ export async function drainL5OfflinePerceptionSpool(options: {
         filesProcessed += 1;
       } else {
         const remainingToSave = rejectedPreserved ? unsentEvents : [...rejectedEvents, ...unsentEvents];
+        const rewriteRemainingInPlace = (eventsToSave: L5ExternalPerceptionEventInput[]): boolean => {
+          if (eventsToSave.length === 0 || isExistingSymlinkOrNonDir(resolvedSpoolDir)) return false;
+          const tailTmpPath = path.join(
+            resolvedSpoolDir,
+            `.tail-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.tmp`
+          );
+          const payload = `${eventsToSave.map((ev) => JSON.stringify(ev)).join("\n")}\n`;
+          try {
+            const fd = fs.openSync(
+              tailTmpPath,
+              fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0),
+              0o600
+            );
+            try {
+              fs.writeFileSync(fd, payload, "utf8");
+            } finally {
+              try {
+                fs.closeSync(fd);
+              } catch {
+                // ignore
+              }
+            }
+            // Restore the unsent tail atomically at the EXACT original `filePath` queue position
+            // so newer queued spool files NEVER overtake this older tail on subsequent drains!
+            fs.renameSync(tailTmpPath, filePath);
+            try {
+              fs.unlinkSync(claimingPath);
+            } catch {
+              // ignore
+            }
+            return true;
+          } catch {
+            try {
+              fs.unlinkSync(tailTmpPath);
+            } catch {
+              // ignore
+            }
+            return false;
+          }
+        };
         if (sentCount === 0 && rejectedEvents.length === 0) {
           try {
             fs.renameSync(claimingPath, filePath);
           } catch {
-            if (bufferL5PerceptionEventsOffline(parsed, resolvedSpoolDir) > 0) {
+            if (!rewriteRemainingInPlace(parsed) && bufferL5PerceptionEventsOffline(parsed, resolvedSpoolDir) > 0) {
               try {
                 fs.unlinkSync(claimingPath);
               } catch {
@@ -1767,7 +1807,10 @@ export async function drainL5OfflinePerceptionSpool(options: {
             }
           }
         } else if (remainingToSave.length > 0) {
-          if (bufferL5PerceptionEventsOffline(remainingToSave, resolvedSpoolDir) > 0) {
+          if (
+            !rewriteRemainingInPlace(remainingToSave) &&
+            bufferL5PerceptionEventsOffline(remainingToSave, resolvedSpoolDir) > 0
+          ) {
             try {
               fs.unlinkSync(claimingPath);
             } catch {
