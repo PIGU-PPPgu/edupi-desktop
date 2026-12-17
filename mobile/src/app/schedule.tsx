@@ -1335,6 +1335,7 @@ export default function ScheduleScreen() {
                         pathname: '/classroom-live',
                         params: {
                           lessonTitle: `${target.class_name ? `${target.class_name} ` : ''}${target.subject || '本节课堂'}`,
+                          autoStart: '1',
                         },
                       } as unknown as Href);
                     }}

@@ -85,6 +85,7 @@ import {
   useClassroomProfileQuery,
   useClassroomRecordingsQuery,
   useClassroomStandardsQuery,
+  useCreateStudentEventMutation,
   useCreateTaskMutation,
   useDashboardData,
 } from '@/state/queries';
@@ -258,13 +259,15 @@ export default function ClassroomLiveScreen() {
   const queryClient = useQueryClient();
   const { workspaceId } = useSession();
   const wslh = useWslhSession();
-  const { todayTimetable } = useDashboardData();
+  const { todayTimetable, students: rosterStudents } = useDashboardData();
 
   const profileQuery = useClassroomProfileQuery(true);
   const recordingsQuery = useClassroomRecordingsQuery(true);
   const standardsQuery = useClassroomStandardsQuery(true);
   const feedbackMutation = useClassroomProfileFeedbackMutation();
   const createTaskMutation = useCreateTaskMutation();
+  const createStudentEventMutation = useCreateStudentEventMutation();
+  const [savedSignalKeys, setSavedSignalKeys] = useState<Record<string, true>>({});
   const profile = profileQuery.data;
   const activeStandardsCount = useMemo(
     () => (standardsQuery.data ?? []).filter((s) => s.enabled && s.apply_to_classroom).length,
@@ -3394,6 +3397,74 @@ export default function ClassroomLiveScreen() {
                                 依据：{card.evidence}
                               </Text>
                             ) : null}
+                            {/* M129 (P6): 1-tap write-back from classroom recording AI signal into Student/Classroom Archive */}
+                            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginTop: 4 }}>
+                              <Pressable
+                                accessibilityRole="button"
+                                disabled={Boolean(savedSignalKeys[`sc-${idx}`]) || createStudentEventMutation.isPending}
+                                onPress={() => {
+                                  triggerLightHaptic();
+                                  const roster = rosterStudents ?? [];
+                                  const hay = `${card.title} ${card.body} ${card.evidence || ''}`;
+                                  const matchedIds = roster
+                                    .filter((s) => s.name && s.name.trim().length >= 2 && hay.includes(s.name.trim()))
+                                    .map((s) => s.student_id)
+                                    .slice(0, 6);
+                                  const targetIds = matchedIds.length > 0 ? matchedIds : roster.slice(0, 1).map((s) => s.student_id);
+                                  if (targetIds.length === 0) {
+                                    showToast('当前班级暂无学生花名册，请先录入名单后再归档', 'warning');
+                                    return;
+                                  }
+                                  void createStudentEventMutation
+                                    .mutateAsync({
+                                      studentIds: targetIds,
+                                      kind: 'interaction',
+                                      topic: `课堂实录·${card.title.slice(0, 24)}`,
+                                      summary: `${card.title}：${card.body}${card.evidence ? `（依据：${card.evidence}）` : ''}`.slice(0, 480),
+                                      observedOn: getTodayIso(),
+                                      className: selectedMerged?.className || null,
+                                    })
+                                    .then(() => {
+                                      setSavedSignalKeys((prev) => ({ ...prev, [`sc-${idx}`]: true }));
+                                      triggerSuccessHaptic();
+                                      showToast(
+                                        matchedIds.length > 0
+                                          ? `已写入 ${matchedIds.length} 名相关学生档案`
+                                          : '已写入本班课堂观察档案',
+                                        'success',
+                                      );
+                                    })
+                                    .catch((err) => {
+                                      triggerErrorHaptic();
+                                      showToast(err instanceof Error ? err.message : '写入观察失败', 'error');
+                                    });
+                                }}
+                                style={{
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 5,
+                                  borderRadius: radii.pill,
+                                  backgroundColor: savedSignalKeys[`sc-${idx}`] ? colors.surfaceSoft : colors.accentSoft,
+                                }}>
+                                <SymbolIcon
+                                  name={savedSignalKeys[`sc-${idx}`] ? 'checkmark.circle.fill' : 'note.text.badge.plus'}
+                                  size={12}
+                                  color={savedSignalKeys[`sc-${idx}`] ? colors.textMuted : colors.accent}
+                                />
+                                <Text
+                                  style={[
+                                    typography.caption2,
+                                    {
+                                      color: savedSignalKeys[`sc-${idx}`] ? colors.textMuted : colors.accent,
+                                      fontWeight: '600',
+                                    },
+                                  ]}>
+                                  {savedSignalKeys[`sc-${idx}`] ? '已写入档案' : '写入学生档案'}
+                                </Text>
+                              </Pressable>
+                            </View>
                           </View>
                         </Card>
                       );

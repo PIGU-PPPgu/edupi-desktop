@@ -2941,3 +2941,13 @@
   3. `homeroom.tsx` 的「风险与跟进」指标卡不再跨 Tab 乱跳至 `tasks?tab=notices`，改为原地拉起跨源关心雷达。
   4. `cloud-space.tsx` 顶栏新增「+ 上传材料」直接选取并上传至当前工作区云空间；`(tabs)/index.tsx` 速记菜单「上传教学材料」改为直启 `QuickSnapSheet(board)` 而非死跳 `workbench`。
 - **未验证条件（如实记录）**：本阶段待紧接完成 M129（P6）四大高频教学链路修通后合并推送最终 TestFlight `Build 116`；Windows 构建继续暂停。
+
+### M129（第三阶段 · P6 收官）：四大高频教学链路端到端修通（EduPi 1.0.0 Build 116，2026-12-18）
+
+- **状态**：**全套 6 项底层重构（P1–P6 / M124–M129）最终收官版本（零数据库破坏性迁移）；全量回归测试、`tsc --noEmit`、`eslint --max-warnings 0`、WorkClaw 云端部署与最终 TestFlight `Build 116` 推送待验收**。
+- **核心改动**：
+  1. **链路 A（搜题 → 跨次累积题篮 → 确定性直出组卷 → 打印）**：`question-bank.tsx` 新增 `basketById` 跨次搜题持久累积题篮、取消 `750` 字题干截断、新增确定性 `buildSelectedQuestionsMarkdown` 直连 `triggerHeadlessJob(compose_paper)` 无改写直出 PDF/Word 并挂载 `HeadlessJobsBanner`；`ChatFileCard.tsx` 为 Word 与 PDF 均开放打印/QuickLook 快捷打印。
+  2. **链路 B（拍作业 4 图 → 全班搜索选人 → 归档 → 原地变式巩固）**：`QuickSnapSheet.tsx` 移除 `.slice(0, 20)` 学生上限并新增全班姓名搜索框、iOS 相册启用 `Compatible` 模式自动兼容 HEIC、`handleExecute` 透传 `extraImageUris` 全部 4 图、识错结果页改为直接无头生成变式卷。
+  3. **链路 C（录课直启 → AI 信号回写学生档案 → 卡死自动回收）**：`homeroom.tsx` 与 `schedule.tsx` 启动录课统一携带 `autoStart: '1'`；`classroom-live.tsx` 每个 AI 课堂观察信号卡新增「写入学生档案」一键回写按钮；云端 `index.ts` 读取录音列表时自动回收卡死超过 20 分钟的 `processing` 任务以便一键重试。
+  4. **链路 D（学生全貌页无死角）**：`student/[id].tsx` 移除 `!hasWslh` 隐藏 `trajectory` 成长轨迹的错误条件、给风险与跟进行补齐可点击 `onPress` 快速记录进展，并在图谱区直连 `CorrectionLedgerSheet` 待订正错题本。
+- **未验证条件（如实记录）**：真机端到端交互待 TestFlight `Build 116` 安装后验收；Windows 构建继续暂停。

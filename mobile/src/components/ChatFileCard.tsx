@@ -126,6 +126,11 @@ function ChatFileCardItemView({
   }, []);
 
   const isPdf = file.mime_type === 'application/pdf' || /\.pdf$/iu.test(file.file_name);
+  const isWord =
+    file.file_kind === 'word' ||
+    file.mime_type.includes('wordprocessingml') ||
+    /\.docx?$/iu.test(file.file_name);
+  const isPrintableDoc = isPdf || isWord;
 
   const handlePrintFile = async () => {
     if (busyMode) return;
@@ -134,7 +139,19 @@ function ChatFileCardItemView({
     try {
       const { localUri, refreshedUrl } = await downloadFileToCacheWithRefresh(file, workspaceId);
       if (refreshedUrl) setPreviewUrl(refreshedUrl);
-      await Print.printAsync({ uri: localUri });
+      if (isPdf) {
+        await Print.printAsync({ uri: localUri });
+      } else {
+        // M129 (P6): Word documents open in iOS QuickLook where native AirPrint & Share Sheet render DOCX cleanly
+        const opened = await previewLocalFile(localUri, file.file_name);
+        if (!opened) {
+          await Sharing.shareAsync(localUri, {
+            mimeType: file.mime_type,
+            UTI: visual.uti,
+            dialogTitle: `打印或转发：${file.file_name}`,
+          });
+        }
+      }
       triggerSuccessHaptic();
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
@@ -518,10 +535,10 @@ function ChatFileCardItemView({
           </Text>
         </Pressable>
 
-        {isPdf ? (
+        {isPrintableDoc ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="原生 AirPrint 直接打印"
+            accessibilityLabel={isPdf ? '原生 AirPrint 直接打印' : '预览并隔空打印 Word'}
             disabled={Boolean(busyMode)}
             onPress={() => void handlePrintFile()}
             style={[

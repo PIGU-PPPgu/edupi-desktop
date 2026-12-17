@@ -1221,7 +1221,10 @@ export default function HomeroomScreen() {
                       size="sm"
                       onPress={() => {
                         triggerLightHaptic();
-                        router.push('/classroom-live' as Href);
+                        router.push({
+                          pathname: '/classroom-live',
+                          params: { autoStart: '1' },
+                        } as unknown as Href);
                       }}
                     />
                   </View>

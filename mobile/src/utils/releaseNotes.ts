@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 115;
+  return 116;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 116,
+    version: '1.0.0',
+    date: '2026-12-18',
+    title: '底层重构 P6 收官版：四大高频教学链路端到端全线贯通',
+    summary:
+      '系统性重构第三阶段收官正式版（M129，覆盖 P1–P6 全量升级）：① 搜题组卷支持跨次搜题持久累积题篮、取消题干截断并直出无改写 PDF/Word，Word 文件同步支持原生预览打印；② 拍作业解除 20 人限制支持全班姓名搜索、iOS HEIC 自动转码兼容、4 图多图透传及识错后原地无头出变式卷；③ 课堂实录支持从班务/课表一键直启、AI 信号卡一键写入学生档案、20 分钟卡死录音自动回收可重试；④ 学生全貌页修复未绑副手时隐藏成长轨迹、风险/跟进行可点击跟进并直连待订正错题本。',
+    highlights: [
+      {
+        icon: 'doc.text.magnifyingglass',
+        title: '搜题跨次累积题篮 + 原题零改写直出 PDF/Word + 双格式打印',
+        desc: '换关键词继续搜题不再清空已选题目，取消 750 字截断，直接后台排版原题不走对话传话；PDF 与 Word 均支持快捷打印。',
+      },
+      {
+        icon: 'checkmark.seal.fill',
+        title: '拍作业全班选人、录课直启回写、学生全貌页零死角',
+        desc: '52 人全班随搜随选、自动兼容 HEIC；录课 AI 观察一键写回学生档案、卡死自动可重试；学生成长轨迹不再依赖外部平台。',
+      },
+    ],
+  },
   {
     build_number: 115,
     version: '1.0.0',
