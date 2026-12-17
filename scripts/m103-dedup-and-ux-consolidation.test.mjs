@@ -91,7 +91,8 @@ test('M103-5: Classes 4-tile Study Hub + tagged filter fix, Homeroom dynamic ded
   assert.match(homeroomSrc, /!shownQuickTileIds\.has\('points'\)/);
   assert.match(homeroomSrc, /学校通知收齐清点卡/);
   assert.match(homeroomSrc, /跨源关心雷达（近 14 天）/);
-  assert.match(homeroomSrc, /\/\(tabs\)\/tasks\?tab=notices/);
+  // M128 (P5): Homeroom risks/followups stay in-place via CareRadar instead of bouncing to tasks?tab=notices
+  assert.match(homeroomSrc, /setCareRadarOpen\(true\)/);
   assert.doesNotMatch(homeroomSrc, /WslhSeatingSheet/);
   assert.doesNotMatch(homeroomSrc, /WslhGradeAnalysisSheet/);
   assert.doesNotMatch(homeroomSrc, /WslhGrowthReportSheet/);

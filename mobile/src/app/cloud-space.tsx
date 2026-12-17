@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import * as DocumentPicker from 'expo-document-picker';
 import { File as ExpoFile, Paths } from 'expo-file-system';
 import { useRouter } from 'expo-router';
 import * as Sharing from 'expo-sharing';
@@ -24,6 +25,7 @@ import {
   type BucketSearchHit,
   type BucketSpaceResponse,
 } from '@/api';
+import { useUploadMaterialMutation } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import {
@@ -176,6 +178,8 @@ export default function CloudSpaceScreen() {
   const { colors, isDark, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const queryClient = useQueryClient();
+  const uploadMutation = useUploadMaterialMutation();
+  const [uploadingFile, setUploadingFile] = useState(false);
 
   const [folder, setFolder] = useState<BucketFolderFilter>('all');
   const [searchInput, setSearchInput] = useState('');
@@ -608,6 +612,47 @@ export default function CloudSpaceScreen() {
           size={34}
           onPress={() => {
             router.back();
+          }}
+        />
+      }
+      headerRight={
+        <IconButton
+          icon="plus"
+          accessibilityLabel="上传教学材料到云空间"
+          variant="accent"
+          size={34}
+          disabled={uploadingFile}
+          onPress={() => {
+            if (!workspaceId || uploadingFile) return;
+            triggerLightHaptic();
+            void (async () => {
+              setUploadingFile(true);
+              try {
+                const picked = await DocumentPicker.getDocumentAsync({
+                  copyToCacheDirectory: true,
+                  multiple: false,
+                });
+                if (picked.canceled || !picked.assets?.[0]) return;
+                const asset = picked.assets[0];
+                const fileName = asset.name || `material_${Date.now()}.pdf`;
+                await uploadMutation.mutateAsync({
+                  title: fileName.replace(/\.[^.]+$/u, ''),
+                  fileName,
+                  contentType: asset.mimeType || guessMimeTypeFromName(fileName, normalizeFileKind(undefined, fileName)),
+                  fileUri: asset.uri,
+                  kind: 'lesson_note',
+                  subject: null,
+                });
+                void queryClient.invalidateQueries({ queryKey: ['bucket-space', workspaceId] });
+                triggerSuccessHaptic();
+                showToast(`已上传「${fileName}」到云空间`, 'success');
+              } catch (err) {
+                triggerErrorHaptic();
+                showToast(err instanceof Error ? err.message : '上传材料失败，请稍后重试', 'error');
+              } finally {
+                setUploadingFile(false);
+              }
+            })();
           }}
         />
       }>

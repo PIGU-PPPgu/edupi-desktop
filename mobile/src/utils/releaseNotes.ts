@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 114;
+  return 115;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 115,
+    version: '1.0.0',
+    date: '2026-12-18',
+    title: '底层重构 P5：淘汰旧版重复入口、全站一键直达设置与云空间补齐直传',
+    summary:
+      '系统性重构第三阶段第一里程碑（M128）：清理三代界面遗留重复入口——空间与账户弹窗新增「应用设置与完整偏好」入口（5 个底部标签页均可一键直达 /settings），同时把冗长外观预览折叠瘦身；班级页淘汰旧版 SpaceClassroomSheet 统一路由至原生 /classroom-studio；班务页「风险与跟进」改为原地打开关心雷达不再乱跳任务页；云空间顶栏补齐「+ 上传材料」直传，首页速记上传直达快拍传文件。',
+    highlights: [
+      {
+        icon: 'gearshape.2.fill',
+        title: '任意标签页 1 步直达应用设置 + 空间弹窗大瘦身',
+        desc: '不再需要先切去积累页找设置，任意页面点右上角账户抽屉即可进完整设置；外观色板默认折叠，抽屉更紧凑。',
+      },
+      {
+        icon: 'folder.badge.plus',
+        title: '淘汰旧重复引擎入口 + 云空间顶栏直接传材料',
+        desc: '班级页统一走新版班级工作台，班务风险原地看关心雷达，云空间右上角支持直接选取 PDF/Word/课件上传归档。',
+      },
+    ],
+  },
   {
     build_number: 114,
     version: '1.0.0',

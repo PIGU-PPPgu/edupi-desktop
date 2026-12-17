@@ -27,7 +27,6 @@ import { CorrectionLedgerSheet } from '@/components/CorrectionLedgerSheet';
 import { CareRadarSheet } from '@/components/NoticeAndCareRadarSheets';
 import { ScoreSheetIntakeSheet } from '@/components/ScoreSheetIntakeSheet';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
-import { SpaceClassroomSheet } from '@/components/SpaceClassroomSheet';
 import { StudentCoreToolsSheet } from '@/components/StudentCoreToolsSheet';
 import { WslhAttendanceSheet } from '@/components/WslhAttendanceSheet';
 import { WslhBehaviorSheet } from '@/components/WslhBehaviorSheet';
@@ -123,7 +122,6 @@ export default function ClassesScreen() {
 
   const [accountOpen, setAccountOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
-  const [classroomOpen, setClassroomOpen] = useState(false);
   const [wslhConnectOpen, setWslhConnectOpen] = useState(false);
 
   // Classroom native sheets + quick swipe-action targets
@@ -332,7 +330,12 @@ export default function ClassesScreen() {
               onPress={() => {
                 triggerLightHaptic();
                 if (wslh.linked) setWslhConnectOpen(true);
-                else setClassroomOpen(true);
+                else {
+                  router.push({
+                    pathname: '/classroom-studio',
+                    params: effectiveSelectedClass !== 'ALL' ? { className: effectiveSelectedClass } : {},
+                  } as unknown as Href);
+                }
               }}
               style={styles.classTitleTap}>
               <Text numberOfLines={1} style={[typography.title3, { color: colors.text, fontWeight: '700' }]}>
@@ -930,10 +933,16 @@ export default function ClassesScreen() {
             />
             <IconButton
               icon="square.grid.2x2"
-              accessibilityLabel="班级空间设置"
+              accessibilityLabel="班级工作台"
               variant="ghost"
               size={34}
-              onPress={() => setClassroomOpen(true)}
+              onPress={() => {
+                triggerLightHaptic();
+                router.push({
+                  pathname: '/classroom-studio',
+                  params: effectiveSelectedClass !== 'ALL' ? { className: effectiveSelectedClass } : {},
+                } as unknown as Href);
+              }}
             />
             <IconButton
               icon="ellipsis"
@@ -953,7 +962,6 @@ export default function ClassesScreen() {
         onClose={() => setGraphOpen(false)}
         initialClass={effectiveSelectedClass}
       />
-      <SpaceClassroomSheet visible={classroomOpen} onClose={() => setClassroomOpen(false)} />
       <StudentCoreToolsSheet
         visible={coreRosterImportOpen}
         onClose={() => setCoreRosterImportOpen(false)}
