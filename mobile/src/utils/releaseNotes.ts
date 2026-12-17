@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 107;
+  return 108;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 108,
+    version: '1.0.0',
+    date: '2026-12-17',
+    title: 'AI 主动提醒「去机械感」升级：反馈自动降频、此刻提醒理由与一键少提醒',
+    summary:
+      '彻底打通「老师点击收起 / 删除 / 忽略 → 小派自我收敛」链路：点「少提醒此类」或删除主动提醒后精准关联原话题与对应学生，立即生效 7 天实体硬静默与 12 小时同实体防重发间隔，同一类别连续收起 3 次自动降频 14 天；每条主动提醒附上「此刻提醒理由」并可在静默日记中查看拦截统计与一键恢复。',
+    highlights: [
+      {
+        icon: 'bell.slash',
+        title: '一键「少提醒此类」+ 7 天实体硬静默与类别自动降频',
+        desc: '不再反复刷同一批学生；同半天不重复提醒同一对象，连拒 3 次同类自动降频 14 天。',
+      },
+      {
+        icon: 'lightbulb.fill',
+        title: '每条提醒附带「此刻提醒理由」+ 透明拦截统计',
+        desc: '一眼明白为什么此刻打扰你，并在静默日记中直接看到拦截次数与冷却状态。',
+      },
+    ],
+  },
   {
     build_number: 107,
     version: '1.0.0',

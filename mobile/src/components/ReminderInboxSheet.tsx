@@ -29,6 +29,11 @@ import {
   useToast,
 } from '@/ui';
 import { formatShortDate, sortDatedItemsByProximity } from '@/utils/date';
+import {
+  getProactiveDomainLabel,
+  isAgentProactiveReminder,
+  splitProactiveReminderBody,
+} from '@/utils/proactiveReminderHelpers';
 
 interface ReminderInboxSheetProps {
   visible: boolean;
@@ -106,13 +111,26 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
     }
   };
 
-  const handleDelete = async (reminderId: string) => {
+  const handleDelete = async (reminderId: string, isLessLikeThis = false) => {
     try {
       await deleteMutation.mutateAsync(reminderId);
       triggerLightHaptic();
-      showToast('已删除提醒', 'info');
+      showToast(
+        isLessLikeThis ? '已收起，小派会减少此类与该对象的打扰' : '已删除提醒',
+        isLessLikeThis ? 'success' : 'info',
+      );
     } catch {
       showToast('删除提醒失败', 'error');
+    }
+  };
+
+  const handleResetDomainFatigue = async (domain: string) => {
+    try {
+      await proactiveRuleMutation.mutateAsync({ op: 'reset_domain_fatigue', target: domain });
+      triggerLightHaptic();
+      showToast(`已恢复「${getProactiveDomainLabel(domain)}」的正常关注`, 'info');
+    } catch {
+      showToast('恢复提醒频率失败', 'error');
     }
   };
 
@@ -254,8 +272,61 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
                   <Text style={[typography.caption2, { color: colors.textDim }]}>
                     最近一次自主巡检：{formatDecisionTime(diary?.last_checkin_at)}
                   </Text>
+                  {/* M121: Adaptive anti-fatigue telemetry strip */}
+                  <View style={[styles.adaptiveMetricStrip, { borderTopColor: colors.separator }]}>
+                    <View style={styles.adaptiveMetricCell}>
+                      <Text style={[typography.subheadline, { color: colors.accent, fontWeight: '700', fontVariant: ['tabular-nums'] }]}>
+                        {diary?.blocked_guardrail_count ?? 0}
+                      </Text>
+                      <Text style={[typography.caption2, { color: colors.textMuted }]}>拦截重复打扰</Text>
+                    </View>
+                    <View style={[styles.adaptiveMetricDivider, { backgroundColor: colors.separator }]} />
+                    <View style={styles.adaptiveMetricCell}>
+                      <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700', fontVariant: ['tabular-nums'] }]}>
+                        {(diary?.active_cooldowns?.length ?? 0) + (diary?.active_entity_cooldowns_count ?? 0)}
+                      </Text>
+                      <Text style={[typography.caption2, { color: colors.textMuted }]}>冷却中话题/对象</Text>
+                    </View>
+                    <View style={[styles.adaptiveMetricDivider, { backgroundColor: colors.separator }]} />
+                    <View style={styles.adaptiveMetricCell}>
+                      <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700', fontVariant: ['tabular-nums'] }]}>
+                        {diary?.fatigued_domains?.length ?? 0}
+                      </Text>
+                      <Text style={[typography.caption2, { color: colors.textMuted }]}>自动降频类别</Text>
+                    </View>
+                  </View>
                 </View>
               </Card>
+
+              {/* M121: Auto-fatigued domains with 1-tap restore */}
+              {(diary?.fatigued_domains?.length ?? 0) > 0 ? (
+                <View style={{ gap: 6 }}>
+                  <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '700' }]}>
+                    已自动降频的类别（连续收起 3 次后静默 14 天）
+                  </Text>
+                  <View style={styles.chipWrap}>
+                    {(diary?.fatigued_domains ?? []).map((fd) => (
+                      <Pressable
+                        key={fd.domain}
+                        accessibilityRole="button"
+                        onPress={() => void handleResetDomainFatigue(fd.domain)}
+                        style={[
+                          styles.muteChip,
+                          {
+                            backgroundColor: colors.surfaceSoft,
+                            borderColor: colors.accentBorder,
+                            borderRadius: radii.pill,
+                          },
+                        ]}>
+                        <SymbolIcon name="moon.zzz.fill" size={11} color={colors.accent} />
+                        <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                          {getProactiveDomainLabel(fd.domain)} · 点此恢复
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
+              ) : null}
 
               {/* Muted Entities Governance */}
               <View style={{ gap: 8 }}>
@@ -491,7 +562,10 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
                   </Text>
                 </Pressable>
               </View>
-              {paginatedPending.visibleItems.map((item) => (
+              {paginatedPending.visibleItems.map((item) => {
+                const parsedBody = splitProactiveReminderBody(item.body);
+                const isProactive = isAgentProactiveReminder(item.dedupe_key);
+                return (
                 <SwipeableRow
                   key={item.reminder_id}
                   leftSwipeAction={{
@@ -509,7 +583,7 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
                 <View
                   style={[styles.cardRow, { borderBottomColor: colors.separator }]}>
                   <View style={styles.rowHeader}>
-                    <Pill label="待处理" tone="accent" dot />
+                    <Pill label={isProactive ? '小派主动提醒' : '待处理'} tone="accent" dot />
                     {item.due_at ? (
                       <Text style={[typography.caption1, { color: colors.textDim }]}>
                         {formatShortDate(item.due_at.slice(0, 10))}
@@ -519,7 +593,25 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
                   <Text style={[typography.body, { color: colors.text, fontWeight: '600' }]}>
                     {item.title}
                   </Text>
-                  <Text style={[typography.footnote, { color: colors.textMuted }]}>{item.body}</Text>
+                  <Text style={[typography.footnote, { color: colors.textMuted }]}>
+                    {parsedBody.mainBody}
+                  </Text>
+                  {parsedBody.whyNow ? (
+                    <View
+                      style={[
+                        styles.whyNowBox,
+                        {
+                          backgroundColor: colors.accentSoft,
+                          borderColor: colors.accentBorder,
+                          borderRadius: radii.sm,
+                        },
+                      ]}>
+                      <SymbolIcon name="lightbulb.fill" size={11} color={colors.accent} />
+                      <Text style={[typography.caption2, { color: colors.accent, flex: 1, lineHeight: 16 }]}>
+                        此刻提醒理由：{parsedBody.whyNow}
+                      </Text>
+                    </View>
+                  ) : null}
                   <View style={styles.actionsRow}>
                     <Pressable
                       accessibilityRole="button"
@@ -547,20 +639,31 @@ export function ReminderInboxSheet({ visible, onClose }: ReminderInboxSheetProps
                       onPress={() => void handleToggleAck(item.reminder_id, true)}
                       style={styles.actionBtn}>
                       <SymbolIcon name="checkmark.circle" size={13} color={colors.textMuted} />
-                      <Text style={[typography.caption1, { color: colors.textMuted }]}>标记已处理</Text>
+                      <Text style={[typography.caption1, { color: colors.textMuted }]}>已处理</Text>
                     </Pressable>
+
+                    {isProactive ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => void handleDelete(item.reminder_id, true)}
+                        style={styles.actionBtn}>
+                        <SymbolIcon name="bell.slash" size={13} color={colors.textMuted} />
+                        <Text style={[typography.caption1, { color: colors.textMuted }]}>少提醒此类</Text>
+                      </Pressable>
+                    ) : null}
 
                     <View style={{ flex: 1 }} />
                     <Pressable
                       accessibilityRole="button"
                       hitSlop={8}
-                      onPress={() => void handleDelete(item.reminder_id)}>
+                      onPress={() => void handleDelete(item.reminder_id, false)}>
                       <SymbolIcon name="trash" size={13} color={colors.textDim} />
                     </Pressable>
                   </View>
                 </View>
                 </SwipeableRow>
-              ))}
+                );
+              })}
               <ListFoldFooter
                 visibleCount={paginatedPending.visibleCount}
                 totalCount={paginatedPending.totalCount}
@@ -727,5 +830,37 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 4,
+  },
+  adaptiveMetricStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingTop: 8,
+    marginTop: 4,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  adaptiveMetricCell: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 2,
+  },
+  adaptiveMetricDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: 22,
+  },
+  muteChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  whyNowBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 6,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderWidth: StyleSheet.hairlineWidth,
   },
 });

@@ -1039,7 +1039,7 @@ export function useProactiveRuleMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (payload: {
-      op: 'add_rule' | 'remove_rule' | 'mute_entity' | 'unmute_entity';
+      op: 'add_rule' | 'remove_rule' | 'mute_entity' | 'unmute_entity' | 'reset_domain_fatigue';
       rule?: string;
       target?: string;
       reason?: string;

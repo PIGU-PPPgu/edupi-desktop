@@ -20,6 +20,11 @@ export const PROACTIVE_MIN_INTERVAL_MS = 4 * 3_600_000; // >= 4h between non-saf
 export const PROACTIVE_DEFAULT_TOPIC_COOLDOWN_DAYS = 7;
 export const PROACTIVE_DEFAULT_ENTITY_COOLDOWN_DAYS = 5;
 export const PROACTIVE_DISMISS_MUTE_DAYS = 30;
+// M121: Real-world anti-fatigue & anti-echo guardrails (zero mechanical nagging!)
+export const PROACTIVE_ENTITY_SAME_DAY_SPACING_HOURS = 12;
+export const PROACTIVE_DISMISS_ENTITY_HARD_QUIET_DAYS = 7;
+export const PROACTIVE_DOMAIN_FATIGUE_THRESHOLD = 3;
+export const PROACTIVE_DOMAIN_FATIGUE_COOLDOWN_DAYS = 14;
 export const PROACTIVE_FRESH_STUDENT_EVENT_DAYS = 7;
 export const PROACTIVE_FRESH_SIGNAL_HOURS = 48;
 
@@ -52,6 +57,9 @@ export interface TopicCooldownEntry {
   muted_until: string | null;
   last_title: string;
   work_case_id?: string | null;
+  reminder_id?: string | null;
+  dedupe_key?: string | null;
+  domain?: ProactiveDomain | null;
 }
 
 export interface EntityCooldownEntry {
@@ -59,6 +67,14 @@ export interface EntityCooldownEntry {
   evidence_fingerprint: string;
   last_notified_at: string;
   cooldown_until: string;
+  muted_until: string | null;
+  dismissed_at?: string | null;
+}
+
+export interface DomainFatigueEntry {
+  domain: ProactiveDomain;
+  dismissed_streak: number;
+  last_dismissed_at: string | null;
   muted_until: string | null;
 }
 
@@ -85,6 +101,7 @@ export interface ProactiveAgentState {
   notified_today_count: number;
   topic_cooldowns: Record<string, TopicCooldownEntry>;
   entity_cooldowns: Record<string, EntityCooldownEntry>;
+  domain_fatigue: Record<string, DomainFatigueEntry>;
   muted_entities: MutedEntityRule[];
   teacher_rules: string[];
   recent_decisions: ProactiveDecisionLogEntry[];
@@ -266,6 +283,7 @@ export function defaultProactiveAgentState(todayIso = getProactiveBeijingParts()
     notified_today_count: 0,
     topic_cooldowns: {},
     entity_cooldowns: {},
+    domain_fatigue: {},
     muted_entities: [],
     teacher_rules: [],
     recent_decisions: [],
@@ -313,6 +331,17 @@ export function normalizeProactiveAgentState(
       muted_until: mutedUntil,
       last_title: String(rec.last_title || "").slice(0, 140),
       work_case_id: typeof rec.work_case_id === "string" ? rec.work_case_id : null,
+      reminder_id: typeof rec.reminder_id === "string" ? rec.reminder_id : null,
+      dedupe_key: typeof rec.dedupe_key === "string" ? rec.dedupe_key : null,
+      domain:
+        rec.domain === "safety" ||
+        rec.domain === "g1_prep" ||
+        rec.domain === "g2_followup" ||
+        rec.domain === "g3_admin" ||
+        rec.domain === "g4_reflection" ||
+        rec.domain === "g5_parent"
+          ? rec.domain
+          : null,
     };
   }
 
@@ -329,10 +358,12 @@ export function normalizeProactiveAgentState(
     const lastAt = typeof rec.last_notified_at === "string" ? rec.last_notified_at : "";
     const cooldownUntil = typeof rec.cooldown_until === "string" ? rec.cooldown_until : "";
     const mutedUntil = typeof rec.muted_until === "string" ? rec.muted_until : null;
+    const dismissedAt = typeof rec.dismissed_at === "string" ? rec.dismissed_at : null;
     const latestTs = Math.max(
       Date.parse(lastAt) || 0,
       Date.parse(cooldownUntil) || 0,
       mutedUntil ? Date.parse(mutedUntil) || 0 : 0,
+      dismissedAt ? Date.parse(dismissedAt) || 0 : 0,
     );
     if (latestTs > 0 && latestTs < pruneBeforeMs) continue;
     entityCooldowns[entityKey] = {
@@ -341,6 +372,37 @@ export function normalizeProactiveAgentState(
       last_notified_at: lastAt,
       cooldown_until: cooldownUntil,
       muted_until: mutedUntil,
+      dismissed_at: dismissedAt,
+    };
+  }
+
+  const rawFatigueMap =
+    obj.domain_fatigue && typeof obj.domain_fatigue === "object" && !Array.isArray(obj.domain_fatigue)
+      ? (obj.domain_fatigue as Record<string, unknown>)
+      : {};
+  const domainFatigue: Record<string, DomainFatigueEntry> = {};
+  for (const [k, v] of Object.entries(rawFatigueMap).slice(0, 12)) {
+    if (!v || typeof v !== "object") continue;
+    const rec = v as Record<string, unknown>;
+    const dom = String(rec.domain || k);
+    if (
+      dom !== "g1_prep" &&
+      dom !== "g2_followup" &&
+      dom !== "g3_admin" &&
+      dom !== "g4_reflection" &&
+      dom !== "g5_parent"
+    ) {
+      continue;
+    }
+    const mutedUntil = typeof rec.muted_until === "string" ? rec.muted_until : null;
+    const lastDismissedAt = typeof rec.last_dismissed_at === "string" ? rec.last_dismissed_at : null;
+    const streak = Math.max(0, Math.min(20, Math.round(Number(rec.dismissed_streak || 0))));
+    if (streak === 0 && (!mutedUntil || (Date.parse(mutedUntil) || 0) <= nowMs)) continue;
+    domainFatigue[dom] = {
+      domain: dom,
+      dismissed_streak: streak,
+      last_dismissed_at: lastDismissedAt,
+      muted_until: mutedUntil && (Date.parse(mutedUntil) || 0) > nowMs ? mutedUntil : null,
     };
   }
 
@@ -396,6 +458,7 @@ export function normalizeProactiveAgentState(
         : 0,
     topic_cooldowns: topicCooldowns,
     entity_cooldowns: entityCooldowns,
+    domain_fatigue: domainFatigue,
     muted_entities: mutedEntities,
     teacher_rules: teacherRules,
     recent_decisions: recentDecisions,
@@ -470,12 +533,37 @@ export function isEntityMutedByRules(
   return null;
 }
 
+export function computeAdaptiveCooldownDays(baseDays: number, ignoredOrDismissedStreak: number): number {
+  const safeBase = Math.max(1, Math.min(30, Math.round(baseDays || PROACTIVE_DEFAULT_TOPIC_COOLDOWN_DAYS)));
+  const streak = Math.max(0, Math.round(ignoredOrDismissedStreak || 0));
+  if (streak <= 0) return safeBase;
+  return Math.min(30, safeBase * Math.pow(2, Math.min(4, streak - 1)));
+}
+
+export function formatProactiveReminderBody(body: string, whyNow?: string | null): string {
+  const cleanBody = String(body || "").trim();
+  const cleanWhy = String(whyNow || "").trim();
+  if (!cleanWhy || cleanBody.includes("【此刻提醒】") || cleanBody.includes(cleanWhy)) {
+    return cleanBody.slice(0, 380);
+  }
+  return `${cleanBody}\n【此刻提醒】${cleanWhy}`.slice(0, 380);
+}
+
 export function isItemCooledOrMuted(
   item: SnapshotItem,
   state: ProactiveAgentState,
   nowMs: number,
 ): { suppressed: boolean; reason: string | null } {
   if (item.kind === "safety") return { suppressed: false, reason: null };
+
+  // M121: Domain-level fatigue cooldown (teacher dismissed >= 3 consecutive alerts in this domain)
+  const domFatigue = state.domain_fatigue?.[item.domain];
+  if (domFatigue?.muted_until) {
+    const domMuteTs = Date.parse(domFatigue.muted_until);
+    if (Number.isFinite(domMuteTs) && domMuteTs > nowMs) {
+      return { suppressed: true, reason: `domain_fatigue_cooldown:${item.domain}` };
+    }
+  }
 
   const muted = isEntityMutedByRules(
     [item.topic_key, item.title, item.summary, ...item.entity_keys],
@@ -504,6 +592,27 @@ export function isItemCooledOrMuted(
     if (!ek) continue;
     const entEntry = state.entity_cooldowns[ek];
     if (!entEntry) continue;
+    // M121: Unconditional 7-day hard quiet buffer after explicit dismissal of this entity
+    if (entEntry.dismissed_at) {
+      const dismissedTs = Date.parse(entEntry.dismissed_at);
+      if (
+        Number.isFinite(dismissedTs) &&
+        nowMs - dismissedTs < PROACTIVE_DISMISS_ENTITY_HARD_QUIET_DAYS * 86_400_000
+      ) {
+        return { suppressed: true, reason: `entity_dismiss_hard_quiet:${rawEntity}` };
+      }
+    }
+    // M121: Same-half-day anti-double-ping spacing (12h) for the same student/entity
+    if (entEntry.last_notified_at) {
+      const lastNotifTs = Date.parse(entEntry.last_notified_at);
+      if (
+        Number.isFinite(lastNotifTs) &&
+        nowMs - lastNotifTs >= 0 &&
+        nowMs - lastNotifTs < PROACTIVE_ENTITY_SAME_DAY_SPACING_HOURS * 3_600_000
+      ) {
+        return { suppressed: true, reason: `entity_same_day_spacing:${rawEntity}` };
+      }
+    }
     const sameEvidence = entEntry.evidence_fingerprint === item.evidence_fingerprint;
     const mutedTs = entEntry.muted_until ? Date.parse(entEntry.muted_until) : 0;
     if (Number.isFinite(mutedTs) && mutedTs > nowMs && sameEvidence) {
@@ -1106,13 +1215,60 @@ export function evaluateProactiveSafetyNet(params: {
     }
   }
 
-  // 7. Entity-level cooldown check (prevents nagging the same few students under different topic keys!)
+  // 7. Entity-level & domain-fatigue cooldown check (prevents nagging the same few students or fatigued domains!)
   if (!isSafety) {
+    const domFatigue = state.domain_fatigue?.[notif.domain];
+    if (domFatigue?.muted_until) {
+      const domMuteTs = Date.parse(domFatigue.muted_until);
+      if (Number.isFinite(domMuteTs) && domMuteTs > bj.nowMs) {
+        return {
+          allow: false,
+          blockReason: `domain_fatigue_cooldown:${notif.domain}`,
+          dedupeKey: null,
+          evidenceFingerprint,
+          cooldownDays: notif.cooldown_days,
+          isSafety,
+        };
+      }
+    }
     for (const rawEntity of mergedEntities) {
       const ek = normalizeEntityKey(rawEntity);
       if (!ek) continue;
       const entEntry = state.entity_cooldowns[ek];
       if (!entEntry) continue;
+      if (entEntry.dismissed_at) {
+        const dismissedTs = Date.parse(entEntry.dismissed_at);
+        if (
+          Number.isFinite(dismissedTs) &&
+          bj.nowMs - dismissedTs < PROACTIVE_DISMISS_ENTITY_HARD_QUIET_DAYS * 86_400_000
+        ) {
+          return {
+            allow: false,
+            blockReason: `entity_dismiss_hard_quiet:${rawEntity}`,
+            dedupeKey: null,
+            evidenceFingerprint,
+            cooldownDays: notif.cooldown_days,
+            isSafety,
+          };
+        }
+      }
+      if (entEntry.last_notified_at) {
+        const lastNotifTs = Date.parse(entEntry.last_notified_at);
+        if (
+          Number.isFinite(lastNotifTs) &&
+          bj.nowMs - lastNotifTs >= 0 &&
+          bj.nowMs - lastNotifTs < PROACTIVE_ENTITY_SAME_DAY_SPACING_HOURS * 3_600_000
+        ) {
+          return {
+            allow: false,
+            blockReason: `entity_same_day_spacing:${rawEntity}`,
+            dedupeKey: null,
+            evidenceFingerprint,
+            cooldownDays: notif.cooldown_days,
+            isSafety,
+          };
+        }
+      }
       const sameEvidence = entEntry.evidence_fingerprint === evidenceFingerprint;
       const mutedTs = entEntry.muted_until ? Date.parse(entEntry.muted_until) : 0;
       if (Number.isFinite(mutedTs) && mutedTs > bj.nowMs && sameEvidence) {
@@ -1631,7 +1787,8 @@ export async function runAgentProactiveCheckinForWorkspace(params: {
   );
 
   // Insert deduplicated reminder notification (immutable fingerprint key — NEVER daily-date rollover!)
-  // Mark delivered_at immediately when APNs push is sent now so the 1-min due_reminders cron won't double-push!
+  // M121: Embed clear "【此刻提醒】" timing rationale so the teacher immediately sees why this nudge mattered now.
+  const enrichedBody = formatProactiveReminderBody(notif.body, notif.why_now || decision.reason);
   const { data: insRem } = await adminDb
     .from("reminder_notifications")
     .upsert(
@@ -1640,7 +1797,7 @@ export async function runAgentProactiveCheckinForWorkspace(params: {
         reminder_id: reminderId,
         task_id: oppRecord.task_id,
         title: notif.title.slice(0, 180),
-        body: notif.body.slice(0, 380),
+        body: enrichedBody,
         due_at: null, // Immediate Agent push — never re-triggered by due_reminders cron!
         dedupe_key: verdict.dedupeKey,
       },
@@ -1686,16 +1843,21 @@ export async function runAgentProactiveCheckinForWorkspace(params: {
     muted_until: null,
     last_title: notif.title,
     work_case_id: workCaseId,
+    reminder_id: reminderId,
+    dedupe_key: verdict.dedupeKey,
+    domain: notif.domain,
   };
   for (const rawEntity of mergedEntities) {
     const ek = normalizeEntityKey(rawEntity);
     if (!ek) continue;
+    const prevEnt = state.entity_cooldowns[ek];
     state.entity_cooldowns[ek] = {
       entity_key: rawEntity,
       evidence_fingerprint: verdict.evidenceFingerprint,
       last_notified_at: bj.nowIso,
       cooldown_until: entityCooldownUntil,
       muted_until: null,
+      dismissed_at: prevEnt?.dismissed_at || null,
     };
   }
   state.last_notified_at = bj.nowIso;
@@ -1735,32 +1897,59 @@ export async function recordProactiveFeedbackOutcome(params: {
   workspaceId: string;
   topicKey?: string | null;
   workCaseId?: string | null;
+  reminderId?: string | null;
+  dedupeKey?: string | null;
+  title?: string | null;
+  domain?: ProactiveDomain | null;
   entityKeys?: string[];
   outcome: "acknowledged" | "dismissed" | "accepted" | "resolved" | "snoozed";
   snoozeHours?: number;
   nowMs?: number;
-}) {
+}): Promise<{ matchedTopicKey: string | null; matchedWorkCaseId: string | null; domainMuted: boolean }> {
   const { adminDb, workspaceId, outcome } = params;
   const nowMs = params.nowMs ?? Date.now();
   const bj = getProactiveBeijingParts(nowMs);
   const state = await readProactiveAgentState(adminDb, workspaceId, nowMs);
 
+  const normalizedTitle = String(params.title || "").trim();
   const matchedKey =
     (params.topicKey && state.topic_cooldowns[params.topicKey] ? params.topicKey : null) ||
     (params.workCaseId
       ? Object.keys(state.topic_cooldowns).find((k) => state.topic_cooldowns[k]?.work_case_id === params.workCaseId) ||
         null
       : null) ||
+    (params.reminderId
+      ? Object.keys(state.topic_cooldowns).find((k) => state.topic_cooldowns[k]?.reminder_id === params.reminderId) ||
+        null
+      : null) ||
+    (params.dedupeKey
+      ? Object.keys(state.topic_cooldowns).find((k) => state.topic_cooldowns[k]?.dedupe_key === params.dedupeKey) ||
+        null
+      : null) ||
+    (normalizedTitle
+      ? Object.keys(state.topic_cooldowns).find(
+          (k) => state.topic_cooldowns[k]?.last_title && state.topic_cooldowns[k].last_title === normalizedTitle,
+        ) || null
+      : null) ||
     params.topicKey ||
     null;
 
+  let matchedWorkCaseId: string | null = params.workCaseId || null;
+  let domainMuted = false;
+
   if (matchedKey) {
     const prev = state.topic_cooldowns[matchedKey];
-    const muteDays = outcome === "dismissed" ? PROACTIVE_DISMISS_MUTE_DAYS : PROACTIVE_DEFAULT_TOPIC_COOLDOWN_DAYS;
+    matchedWorkCaseId = prev?.work_case_id || matchedWorkCaseId;
+    const nextStreak = outcome === "dismissed" ? (prev?.ignored_streak || 0) + 1 : 0;
+    const effectiveDomain = params.domain || prev?.domain || null;
+    const baseCooldownDays =
+      outcome === "dismissed"
+        ? Math.max(PROACTIVE_DISMISS_MUTE_DAYS, computeAdaptiveCooldownDays(PROACTIVE_DEFAULT_TOPIC_COOLDOWN_DAYS, nextStreak))
+        : PROACTIVE_DEFAULT_TOPIC_COOLDOWN_DAYS;
     const nextUntil =
       outcome === "snoozed"
         ? new Date(nowMs + Math.max(1, Number(params.snoozeHours || 4)) * 3_600_000).toISOString()
-        : new Date(nowMs + muteDays * 86_400_000).toISOString();
+        : new Date(nowMs + baseCooldownDays * 86_400_000).toISOString();
 
     state.topic_cooldowns[matchedKey] = {
       topic_key: matchedKey,
@@ -1768,10 +1957,13 @@ export async function recordProactiveFeedbackOutcome(params: {
       evidence_fingerprint: prev?.evidence_fingerprint || "",
       last_notified_at: prev?.last_notified_at || bj.nowIso,
       cooldown_until: nextUntil,
-      ignored_streak: outcome === "dismissed" ? (prev?.ignored_streak || 0) + 1 : 0,
+      ignored_streak: nextStreak,
       muted_until: outcome === "dismissed" ? nextUntil : prev?.muted_until || null,
-      last_title: prev?.last_title || "",
-      work_case_id: prev?.work_case_id || params.workCaseId || null,
+      last_title: prev?.last_title || normalizedTitle,
+      work_case_id: matchedWorkCaseId,
+      reminder_id: prev?.reminder_id || params.reminderId || null,
+      dedupe_key: prev?.dedupe_key || params.dedupeKey || null,
+      domain: effectiveDomain,
     };
 
     if (outcome === "dismissed") {
@@ -1785,11 +1977,38 @@ export async function recordProactiveFeedbackOutcome(params: {
           last_notified_at: prevEnt?.last_notified_at || bj.nowIso,
           cooldown_until: nextUntil,
           muted_until: nextUntil,
+          dismissed_at: bj.nowIso,
         };
       }
+      // M121: Domain-level fatigue tracking — 3 consecutive dismissals auto-cool this domain for 14d
+      if (effectiveDomain && effectiveDomain !== "safety") {
+        const prevDom = state.domain_fatigue[effectiveDomain];
+        const domStreak = (prevDom?.dismissed_streak || 0) + 1;
+        const domMuteUntil =
+          domStreak >= PROACTIVE_DOMAIN_FATIGUE_THRESHOLD
+            ? new Date(nowMs + PROACTIVE_DOMAIN_FATIGUE_COOLDOWN_DAYS * 86_400_000).toISOString()
+            : prevDom?.muted_until || null;
+        domainMuted = Boolean(domMuteUntil && Date.parse(domMuteUntil) > nowMs);
+        state.domain_fatigue[effectiveDomain] = {
+          domain: effectiveDomain,
+          dismissed_streak: domStreak,
+          last_dismissed_at: bj.nowIso,
+          muted_until: domMuteUntil,
+        };
+      }
+    } else if (
+      (outcome === "acknowledged" || outcome === "accepted" || outcome === "resolved") &&
+      effectiveDomain &&
+      state.domain_fatigue[effectiveDomain]
+    ) {
+      // Positive engagement resets domain fatigue streak cleanly
+      delete state.domain_fatigue[effectiveDomain];
     }
+
     await saveProactiveAgentState(adminDb, workspaceId, state, nowMs);
   }
+
+  return { matchedTopicKey: matchedKey, matchedWorkCaseId, domainMuted };
 }
 
 /**
@@ -1798,7 +2017,7 @@ export async function recordProactiveFeedbackOutcome(params: {
 export async function updateProactiveTeacherPreferences(params: {
   adminDb: AdminDb;
   workspaceId: string;
-  op: "list" | "add_rule" | "remove_rule" | "mute_entity" | "unmute_entity";
+  op: "list" | "add_rule" | "remove_rule" | "mute_entity" | "unmute_entity" | "reset_domain_fatigue";
   rule?: string;
   target?: string;
   reason?: string;
@@ -1869,6 +2088,22 @@ export async function updateProactiveTeacherPreferences(params: {
       : state.muted_entities.filter((m) => !m.target.toLowerCase().includes(needle));
     await saveProactiveAgentState(adminDb, workspaceId, state, nowMs);
     return { ok: true, muted_entities: state.muted_entities };
+  }
+
+  if (op === "reset_domain_fatigue") {
+    const dom = String(params.target || "").trim();
+    if (dom && state.domain_fatigue[dom]) {
+      delete state.domain_fatigue[dom];
+    } else if (!dom) {
+      state.domain_fatigue = {};
+    }
+    await saveProactiveAgentState(adminDb, workspaceId, state, nowMs);
+    return {
+      ok: true,
+      teacher_rules: state.teacher_rules,
+      muted_entities: state.muted_entities,
+      fatigued_domains: Object.values(state.domain_fatigue),
+    };
   }
 
   return { ok: false, error: "不支持的主动提醒偏好操作" };

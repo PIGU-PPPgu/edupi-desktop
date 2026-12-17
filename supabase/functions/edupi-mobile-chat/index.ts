@@ -3783,6 +3783,17 @@ async function handleGet(request: Request): Promise<Response> {
       })
       .sort((a, b) => (b.last_notified_at || "").localeCompare(a.last_notified_at || ""))
       .slice(0, 12);
+    const activeEntityCooldownsCount = Object.values(state.entity_cooldowns || {}).filter((entry) => {
+      const coolActive = entry.cooldown_until && entry.cooldown_until > bj.nowIso;
+      const muteActive = entry.muted_until && entry.muted_until > bj.nowIso;
+      return Boolean(coolActive || muteActive);
+    }).length;
+    const blockedGuardrailCount = (state.recent_decisions || []).filter(
+      (d) => d.decision === "blocked_by_guardrail",
+    ).length;
+    const fatiguedDomains = Object.values(state.domain_fatigue || {}).filter(
+      (d) => d.muted_until && d.muted_until > bj.nowIso,
+    );
     return json({
       ok: true,
       daily_date: state.daily_date,
@@ -3797,6 +3808,9 @@ async function handleGet(request: Request): Promise<Response> {
       muted_entities: state.muted_entities,
       recent_decisions: state.recent_decisions.slice(0, 15),
       active_cooldowns: activeCooldowns,
+      active_entity_cooldowns_count: activeEntityCooldownsCount,
+      blocked_guardrail_count: blockedGuardrailCount,
+      fatigued_domains: fatiguedDomains,
       external_send: false,
     });
   }
@@ -6312,7 +6326,7 @@ async function handlePost(request: Request): Promise<Response> {
       .update({ acknowledged_at: ack ? nowIso : null })
       .eq("workspace_id", context.workspaceId)
       .eq("reminder_id", reminderId)
-      .select("reminder_id,task_id,dedupe_key")
+      .select("reminder_id,task_id,dedupe_key,title")
       .maybeSingle();
     if (error) throw new ApiError(503, "reminder_unavailable", "更新提醒状态失败");
     if (ack && remRow) {
@@ -6333,13 +6347,23 @@ async function handlePost(request: Request): Promise<Response> {
           .eq("task_id", remRow.task_id)
           .like("work_case_id", "l4-opp-%");
       }
-      await recordProactiveFeedbackOutcome({
+      const fb = await recordProactiveFeedbackOutcome({
         adminDb: context.adminDb,
         workspaceId: context.workspaceId,
         workCaseId: linkedCaseId,
         topicKey: remRow.task_id ? `task:${remRow.task_id}` : null,
+        reminderId: String(remRow.reminder_id || reminderId),
+        dedupeKey: dedupeKey || null,
+        title: typeof remRow.title === "string" ? remRow.title : null,
         outcome: "acknowledged",
-      }).catch(() => {});
+      }).catch(() => null);
+      if (!linkedCaseId && fb?.matchedWorkCaseId) {
+        await context.adminDb
+          .from("work_cases")
+          .update({ current_state: "resolved", updated_at: nowIso })
+          .eq("workspace_id", context.workspaceId)
+          .eq("work_case_id", fb.matchedWorkCaseId);
+      }
     }
     return json({ ok: true, reminder_id: reminderId, acknowledged: ack, external_send: false });
   }
@@ -6372,7 +6396,7 @@ async function handlePost(request: Request): Promise<Response> {
     if (!reminderId) throw new ApiError(400, "invalid_request", "缺少 reminder_id");
     const { data: existingRem } = await context.adminDb
       .from("reminder_notifications")
-      .select("task_id,dedupe_key")
+      .select("reminder_id,task_id,dedupe_key,title")
       .eq("workspace_id", context.workspaceId)
       .eq("reminder_id", reminderId)
       .maybeSingle();
@@ -6383,7 +6407,8 @@ async function handlePost(request: Request): Promise<Response> {
       .eq("reminder_id", reminderId);
     if (error) throw new ApiError(503, "reminder_unavailable", "删除提醒失败");
     if (existingRem) {
-      const legacyCaseMatch = /^l4-v2:(l4-opp-[a-f0-9]+):/i.exec(String(existingRem.dedupe_key || ""));
+      const dedupeKey = String(existingRem.dedupe_key || "");
+      const legacyCaseMatch = /^l4-v2:(l4-opp-[a-f0-9]+):/i.exec(dedupeKey);
       if (legacyCaseMatch?.[1]) {
         await context.adminDb
           .from("work_cases")
@@ -6391,13 +6416,23 @@ async function handlePost(request: Request): Promise<Response> {
           .eq("workspace_id", context.workspaceId)
           .eq("work_case_id", legacyCaseMatch[1]);
       }
-      await recordProactiveFeedbackOutcome({
+      const fb = await recordProactiveFeedbackOutcome({
         adminDb: context.adminDb,
         workspaceId: context.workspaceId,
         workCaseId: legacyCaseMatch?.[1] || null,
         topicKey: existingRem.task_id ? `task:${existingRem.task_id}` : null,
+        reminderId: String(existingRem.reminder_id || reminderId),
+        dedupeKey: dedupeKey || null,
+        title: typeof existingRem.title === "string" ? existingRem.title : null,
         outcome: "dismissed",
-      }).catch(() => {});
+      }).catch(() => null);
+      if (!legacyCaseMatch?.[1] && fb?.matchedWorkCaseId) {
+        await context.adminDb
+          .from("work_cases")
+          .update({ current_state: "dismissed", updated_at: new Date().toISOString() })
+          .eq("workspace_id", context.workspaceId)
+          .eq("work_case_id", fb.matchedWorkCaseId);
+      }
     }
     return json({ ok: true, reminder_id: reminderId, deleted: true, external_send: false });
   }
@@ -6680,14 +6715,25 @@ async function handlePost(request: Request): Promise<Response> {
 
   if (action === "proactive_rule_mutate") {
     const rawOp = text(body.op, 32);
-    const allowedOps = new Set(["add_rule", "remove_rule", "mute_entity", "unmute_entity"]);
+    const allowedOps = new Set([
+      "add_rule",
+      "remove_rule",
+      "mute_entity",
+      "unmute_entity",
+      "reset_domain_fatigue",
+    ]);
     if (!allowedOps.has(rawOp)) {
       throw new ApiError(400, "invalid_request", "不支持的提醒偏好操作");
     }
     const out = await updateProactiveTeacherPreferences({
       adminDb: context.adminDb,
       workspaceId: context.workspaceId,
-      op: rawOp as "add_rule" | "remove_rule" | "mute_entity" | "unmute_entity",
+      op: rawOp as
+        | "add_rule"
+        | "remove_rule"
+        | "mute_entity"
+        | "unmute_entity"
+        | "reset_domain_fatigue",
       rule: text(body.rule, 180) || undefined,
       target: text(body.target, 80) || undefined,
       reason: text(body.reason, 140) || undefined,
