@@ -6,6 +6,7 @@ import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security"
 import { captureEducationWriteScope } from "@/lib/edupi-cloud-request-scope";
 import { mutateCloudEntity } from "@/lib/edupi-cloud-entities";
 import { EduPiCloudError } from "@/lib/edupi-cloud-client";
+import { buildTeachingPriorityPerceptionEvent, emitL5PerceptionEvents } from "@/lib/edupi-l5-perception-emitter";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -52,6 +53,34 @@ async function handle(request: Request, context: { params: Promise<{ kind: strin
     const result = action === "delete"
       ? await deleteEducationEntity({ ...input, signal: request.signal })
       : await restoreEducationEntity({ ...input, restoreRequestId: input.restoreRequestId as string, signal: request.signal });
+    if (input.kind === "teaching_priority") {
+      if (action === "delete") {
+        void emitL5PerceptionEvents([
+          buildTeachingPriorityPerceptionEvent({
+            priorityId: input.id,
+            action: "delete",
+            revision: Date.now(),
+            status: "deleted",
+          }),
+        ]).catch(() => {});
+      } else {
+        const restored = result.data.continuity.teachingPriorities.find((item) => item.id === input.id);
+        if (restored) {
+          void emitL5PerceptionEvents([
+            buildTeachingPriorityPerceptionEvent({
+              priorityId: restored.id,
+              action: "restore",
+              revision: restored.revision,
+              subject: restored.subject,
+              className: restored.className,
+              topic: restored.topic,
+              note: restored.note,
+              status: restored.status,
+            }),
+          ]).catch(() => {});
+        }
+      }
+    }
     return NextResponse.json(result);
   } catch (error) {
     if (error instanceof RequestBodyTooLargeError) return NextResponse.json({ error: "请求过大。", code: "too_large" }, { status: 413 });

@@ -337,6 +337,7 @@ export function AppShell() {
     });
     const refreshVisible = () => { if (document.visibilityState === "visible") catchUp.trigger(); };
     const recoverOnline = () => catchUp.trigger(true);
+    const periodicCatchUpTimer = window.setInterval(refreshVisible, 10 * 60_000);
     catchUp.trigger(true);
     void listenDesktopResumeNative(() => catchUp.trigger(true)).then((next) => {
       if (disposed) next();
@@ -346,6 +347,7 @@ export function AppShell() {
     document.addEventListener("visibilitychange", refreshVisible);
     return () => {
       disposed = true;
+      window.clearInterval(periodicCatchUpTimer);
       catchUp.dispose();
       unlisten?.();
       window.removeEventListener("online", recoverOnline);

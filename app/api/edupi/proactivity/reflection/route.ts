@@ -12,6 +12,10 @@ import { capabilityGrantId, lessonReflectionCompletionSourceId } from "@/lib/edu
 import { appendEduPiReflectionIndex, readEduPiReflectionIndex } from "@/lib/edupi-reflection-index";
 import { prepareReflectionOperation, runReflectionOperation, resolveReflectionOperation, ReflectionOperationError,
   type ReflectionOperationReceipt, type ReflectionOperationResponse } from "@/lib/edupi-reflection-operation";
+import {
+  buildLessonReflectionPerceptionEvent,
+  emitL5PerceptionEvents,
+} from "@/lib/edupi-l5-perception-emitter";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -567,6 +571,24 @@ async function recoverMutation(current: Context, mutation: RecordValue, expected
   if (body.action !== "register" && kind === "completion") appendEduPiReflectionIndex(reflectionIndexScope(current), { date: body.date as string,
     slotId: occurrence.slot_id as string, lessonId: lesson.entity_id as string,
     factId: object(readback.completion)!.fact_id as string }, readback);
+  if (isReview(body)) {
+    const recoveredFact = object(readback[kind]);
+    void emitL5PerceptionEvents([
+      buildLessonReflectionPerceptionEvent({
+        action: String(body.action || ""),
+        status: typeof recoveredFact?.status === "string" ? recoveredFact.status : null,
+        factId: typeof recoveredFact?.fact_id === "string" ? recoveredFact.fact_id : null,
+        entityId: typeof readback.entity_id === "string" ? readback.entity_id : null,
+        classId: typeof body.classId === "string" ? body.classId : null,
+        subject: typeof body.subject === "string" ? body.subject : null,
+        date: typeof body.date === "string" ? body.date : null,
+        predicate: typeof body.predicate === "string" ? body.predicate : typeof recoveredFact?.predicate === "string" ? recoveredFact.predicate : null,
+        decision: typeof body.decision === "string" ? body.decision : null,
+        rawText: typeof body.rawText === "string" ? body.rawText : typeof recoveredFact?.raw_text === "string" ? recoveredFact.raw_text : null,
+        revision: typeof recoveredFact?.revision === "number" ? recoveredFact.revision : undefined,
+      }),
+    ]).catch(() => {});
+  }
   const result = { ...readback, status: body.action === "register" ? "registered" : isCapture(body) ? "recorded" : "reviewed",
     ...(isReview(body) ? {} : { replayed: true }) };
   return { status: 200, body: { ok: true, result, readback, readbackConfirmed: true,
@@ -668,6 +690,23 @@ async function performMutation(body: RecordValue, dispatch: () => void, operatio
             reason_code: "reflection_index_unavailable", fact_id: factId, entity_id: result.entity_id,
             occurrence: result.occurrence, external_send: false }, readback, readbackConfirmed: false }, 503);
         }
+      }
+      if (isReview(body)) {
+        void emitL5PerceptionEvents([
+          buildLessonReflectionPerceptionEvent({
+            action: String(body.action || ""),
+            status: typeof completion?.status === "string" ? completion.status : null,
+            factId: typeof factId === "string" ? factId : null,
+            entityId: typeof result.entity_id === "string" ? result.entity_id : null,
+            classId: typeof body.classId === "string" ? body.classId : null,
+            subject: typeof body.subject === "string" ? body.subject : null,
+            date: typeof body.date === "string" ? body.date : null,
+            predicate: typeof body.predicate === "string" ? body.predicate : typeof completion?.predicate === "string" ? completion.predicate : null,
+            decision: typeof body.decision === "string" ? body.decision : null,
+            rawText: typeof body.rawText === "string" ? body.rawText : typeof completion?.raw_text === "string" ? completion.raw_text : null,
+            revision: typeof completion?.revision === "number" ? completion.revision : undefined,
+          }),
+        ]).catch(() => {});
       }
       return reply({ ok: true, result, readback, readbackConfirmed: true,
         entry: entry(binding, readback!, "registered", current.grant.source_ids as unknown[]) });

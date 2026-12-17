@@ -8,6 +8,7 @@ import { captureEducationWriteScope } from "@/lib/edupi-cloud-request-scope";
 import { cloudClassroomService } from "@/lib/edupi-cloud-classroom";
 import {
   buildClassroomGradesPerceptionEvents,
+  buildClassroomOpsPerceptionEvent,
   emitL5PerceptionEvents,
 } from "@/lib/edupi-l5-perception-emitter";
 
@@ -32,10 +33,16 @@ export async function POST(request: Request) {
       return NextResponse.json(result, { status: result.queued === true ? 202 : 200 });
     }
     const reply = await classroomService(body, request.signal);
-    if (body.domain === "grades" && (body.action === "save" || body.action === "publish") && reply.record) {
-      void emitL5PerceptionEvents(
-        buildClassroomGradesPerceptionEvents(reply.record, body.action)
-      ).catch(() => {});
+    if ((body.action === "save" || body.action === "publish") && reply.record) {
+      if (body.domain === "grades") {
+        void emitL5PerceptionEvents(
+          buildClassroomGradesPerceptionEvents(reply.record, body.action)
+        ).catch(() => {});
+      } else if (body.domain === "seating" || body.domain === "duty") {
+        void emitL5PerceptionEvents([
+          buildClassroomOpsPerceptionEvent(reply.record, body.action),
+        ]).catch(() => {});
+      }
     }
     return NextResponse.json(reply);
   } catch (error) {

@@ -12,6 +12,10 @@ import {
   type TeachingPriorityMutationReceipt,
   type TeachingPriorityValues,
 } from "@/lib/edupi-teaching-priorities";
+import {
+  buildTeachingPriorityPerceptionEvent,
+  emitL5PerceptionEvents,
+} from "@/lib/edupi-l5-perception-emitter";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -60,6 +64,18 @@ export async function POST(request: Request) {
       if (receipt.replayed) return errorResponse("priority_conflict", 409, "同一教学重点已存在或状态已变化，请查看现有重点或删除记录");
       return errorResponse("invalid_response", 502, "教学重点结果未能与 Core 对账");
     }
+    void emitL5PerceptionEvents([
+      buildTeachingPriorityPerceptionEvent({
+        priorityId: receipt.priorityId,
+        action: "create",
+        revision: receipt.revision,
+        subject: current.subject,
+        className: current.className,
+        topic: current.topic,
+        note: current.note,
+        status: current.status,
+      }),
+    ]).catch(() => {});
     return NextResponse.json({ result: receipt, data });
   } catch (error) {
     if (error instanceof EduPiCloudError) return errorResponse(error.code, error.status, error.message);
@@ -78,6 +94,18 @@ export async function PUT(request: Request) {
     const data = await readEducationContract();
     const current = priorityFor(data.continuity.teachingPriorities, receipt.priorityId);
     if (!verifyCurrent(current, receipt, body.patch)) return errorResponse("invalid_response", 502, "教学重点修改结果未能与 Core 对账");
+    void emitL5PerceptionEvents([
+      buildTeachingPriorityPerceptionEvent({
+        priorityId: receipt.priorityId,
+        action: "update",
+        revision: receipt.revision,
+        subject: current.subject,
+        className: current.className,
+        topic: current.topic,
+        note: current.note,
+        status: current.status,
+      }),
+    ]).catch(() => {});
     return NextResponse.json({ result: receipt, data });
   } catch (error) {
     if (error instanceof EduPiCloudError) return errorResponse(error.code, error.status, error.message);
