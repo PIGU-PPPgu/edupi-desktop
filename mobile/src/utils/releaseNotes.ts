@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 113;
+  return 114;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 114,
+    version: '1.0.0',
+    date: '2026-12-18',
+    title: '底层重构 P4：唯一通知总闸门、统一作息时钟与彻底修复时区/双响/刷屏',
+    summary:
+      '系统性重构第二阶段收官版本（M127）：建立全云端唯一的通知总闸门（notification-governor），把晨间桌面、智学作业链、对话文件卡片、定时提醒和主动 Agent 全部纳入同一静默与防疲劳规则（晨间默认改为 07:35 且严守周末静默，前台活跃聊天 <45 秒不再弹窗打扰）；统一云端与手机端节次作息时间表；修复待办提醒 UTC 时区偏移（09:00 误排成 17:00）与双响、冷启动 APNs 竞态、夜间静默日志刷屏和 APNs 投递失败误吞提醒。',
+    highlights: [
+      {
+        icon: 'bell.badge.fill',
+        title: '唯一通知总闸门：不早扰、不周末扰、不前台重复弹',
+        desc: '晨间推送默认调整至 07:35 并严守 21:30–07:30 与周末静默；你在对话页看生成结果时不重复弹系统推送；批量清空提醒同步回馈防疲劳引擎。',
+      },
+      {
+        icon: 'clock.badge.checkmark.fill',
+        title: '修通提醒时区、双响、APNs 竞态与三处作息表冲突',
+        desc: '待办截止提醒按北京时间 +08:00 准点触发，不再 5 秒后立响；APNs 上线后自动清理本地重复闹钟；云端与手机端统一标准作息时钟。',
+      },
+    ],
+  },
   {
     build_number: 113,
     version: '1.0.0',

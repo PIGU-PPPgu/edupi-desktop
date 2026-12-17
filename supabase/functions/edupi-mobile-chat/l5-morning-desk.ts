@@ -11,6 +11,10 @@ import {
   type WorkspaceSkillRow,
 } from "./harness.ts";
 import { getBeijingNowParts, type CloudLlmConfigLike } from "./l4-engine.ts";
+import {
+  evaluateCentralPushGovernor,
+  formatPeriodClockHHMM,
+} from "./notification-governor.ts";
 import type { AdminDb } from "./l4-perception.ts";
 import {
   buildL5SignalActionKit,
@@ -183,16 +187,16 @@ const SOURCE_BADGES: Record<L5SourceKind, string> = {
 };
 
 const PERIOD_CLOCKS: Record<number, string> = {
-  1: "08:00",
-  2: "08:55",
-  3: "10:00",
-  4: "10:55",
-  5: "14:15",
-  6: "15:10",
-  7: "16:05",
-  8: "17:00",
-  9: "17:50",
-  10: "18:45",
+  1: formatPeriodClockHHMM(1),
+  2: formatPeriodClockHHMM(2),
+  3: formatPeriodClockHHMM(3),
+  4: formatPeriodClockHHMM(4),
+  5: formatPeriodClockHHMM(5),
+  6: formatPeriodClockHHMM(6),
+  7: formatPeriodClockHHMM(7),
+  8: formatPeriodClockHHMM(8),
+  9: formatPeriodClockHHMM(9),
+  10: formatPeriodClockHHMM(10),
 };
 
 function stableKeyHash(input: string): string {
@@ -449,7 +453,7 @@ export async function readL5DeskSettings(adminDb: AdminDb, workspaceId: string):
     enabled: data?.enabled !== false,
     morning_push_time: typeof data?.morning_push_time === "string" && /^\d{2}:\d{2}$/u.test(data.morning_push_time)
       ? data.morning_push_time
-      : "07:20",
+      : "07:35",
     preproduce_time: typeof data?.preproduce_time === "string" && /^\d{2}:\d{2}$/u.test(data.preproduce_time)
       ? data.preproduce_time
       : "06:15",
@@ -1541,9 +1545,16 @@ export async function buildAndProduceL5MorningDesk(params: {
     typeof existingBriefRes.data?.pushed_at === "string" ? existingBriefRes.data.pushed_at : null;
   let pushedDevices = 0;
 
+  const morningGov = evaluateCentralPushGovernor({
+    channel: "l5_morning_desk",
+    nowMs: Date.now(),
+    quietHoursEnabled: true,
+    allowWeekend: false,
+  });
   if (
     params.sendPush &&
     params.sendPushFn &&
+    morningGov.allow &&
     !pushedAt &&
     (activeReady.length > 0 || urgentCount > 0)
   ) {
