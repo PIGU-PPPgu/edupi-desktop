@@ -902,7 +902,7 @@ export default function StudentDossierScreen() {
                   accessibilityRole="button"
                   onPress={() => {
                     triggerLightHaptic();
-                    router.push('/zhixue' as Href);
+                    setSection('graph');
                   }}
                   style={styles.overviewCell}>
                   <Text
@@ -922,18 +922,18 @@ export default function StudentDossierScreen() {
                       ? `${zhixueSignal.pct}%`
                       : zhixueSignal.state === 'weak'
                         ? `${zhixueSignal.weakCount}项`
-                        : zhixueSignal.state === 'synced'
-                          ? '已同步'
-                          : '未连接'}
+                        : trajectory.length > 0
+                          ? `${trajectory.length}次`
+                          : '看图谱'}
                   </Text>
                   <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
                     {zhixueSignal.state === 'focus'
-                      ? `智学 · 重点关注`
+                      ? '学情 · 重点关注'
                       : zhixueSignal.state === 'top'
-                        ? `智学 · 表现优秀`
+                        ? '学情 · 表现优秀'
                         : zhixueSignal.state === 'weak'
-                          ? `智学 · 薄弱项`
-                          : '智学网学情'}
+                          ? '学情 · 薄弱项'
+                          : '学情与测验'}
                   </Text>
                 </Pressable>
               </View>

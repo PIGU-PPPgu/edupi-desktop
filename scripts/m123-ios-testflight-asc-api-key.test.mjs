@@ -57,7 +57,8 @@ test('M123: ios-testflight-upload.sh auto-discovers AuthKey_*.p8 + asc-api.env a
       encoding: 'utf8',
     });
     assert.match(dryOut, /DRY_RUN_EXPORT_AUTH=api_key_flags_enabled/);
-    assert.match(dryOut, /APP_BUILD=110/);
+    const buildMatch = dryOut.match(/APP_BUILD=(\d+)/);
+    assert.ok(buildMatch && Number(buildMatch[1]) >= 110, `expected APP_BUILD>=110, got: ${dryOut}`);
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }

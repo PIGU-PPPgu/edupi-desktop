@@ -38,6 +38,8 @@ const INTERNAL_MEMORY_KINDS = new Set([
   "proactive_agent_state",
   "notice_collection_checklist",
   "temp_schedule_overrides",
+  "edupi_native_homeroom_ledger",
+  "connector_sync_summary",
 ]);
 
 const INTERNAL_MEMORY_IDS = new Set([
@@ -46,6 +48,8 @@ const INTERNAL_MEMORY_IDS = new Set([
   "l4-policy-v1",
   "core-v2-anticipatory-prefs-v1",
   "temp-schedule-overrides-v1",
+  "edupi_native_homeroom_ledger_v1",
+  "edupi_connector_sync_summary_v1",
 ]);
 
 export const DEFAULT_AGENT_EXECUTION_PREFS: AgentExecutionPrefs = {

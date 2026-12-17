@@ -1361,7 +1361,7 @@ export default function HomeScreen() {
                     icon: 'calendar' as const,
                     onPress: () => router.push('/schedule' as Href),
                   },
-                  wslh.linked && canManageHomeroom
+                  canManageHomeroom && wslh.linked
                     ? {
                         key: 'attendance',
                         label: absentToday > 0 ? `缺勤 ${absentToday}` : '考勤点名',
@@ -1369,10 +1369,10 @@ export default function HomeScreen() {
                         onPress: () => setAttendanceOpen(true),
                       }
                     : {
-                        key: 'zhixue',
-                        label: '智学网',
-                        icon: 'chart.bar.doc.horizontal.fill' as const,
-                        onPress: () => router.push('/zhixue' as Href),
+                        key: 'question_bank',
+                        label: '公开搜题',
+                        icon: 'globe.asia.australia.fill' as const,
+                        onPress: () => router.push('/question-bank' as Href),
                       },
                 ]
               ).map((act) => (
@@ -1478,7 +1478,7 @@ export default function HomeScreen() {
                     accessibilityRole="button"
                     onPress={() => {
                       triggerLightHaptic();
-                      router.push('/(tabs)/tasks?tab=notices' as Href);
+                      router.push('/(tabs)/tasks' as Href);
                     }}
                     style={styles.metricCell}>
                     <RollingNumber

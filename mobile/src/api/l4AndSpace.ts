@@ -1870,3 +1870,98 @@ export function mutateTempScheduleOverrideApi(
     },
   });
 }
+
+
+// M124 (P1): EduPi Native Homeroom Ledger & Optional External Helper Sync Bridge
+
+export interface NativeHomeroomSummaryResponse {
+  ok: true;
+  today_iso: string;
+  attendance_submitted: boolean;
+  today_attendance: {
+    date_iso: string;
+    class_name: string;
+    submitted_at: string;
+    absent_names: string[];
+    late_names: string[];
+    note?: string;
+  } | null;
+  open_risks_count: number;
+  open_risks: {
+    risk_id: string;
+    student_name: string;
+    class_name: string;
+    title: string;
+    note?: string;
+    status: 'open' | 'resolved';
+    created_at: string;
+  }[];
+  updated_at: string;
+  external_send: false;
+}
+
+export function fetchNativeHomeroomLedgerApi(
+  workspaceId: string,
+): Promise<NativeHomeroomSummaryResponse> {
+  return requestMobileEdge<NativeHomeroomSummaryResponse>({
+    method: 'GET',
+    workspaceId,
+    query: 'mode=homeroom_native_summary',
+  });
+}
+
+export function recordNativeHomeroomEntryApi(
+  workspaceId: string,
+  payload: {
+    op: 'submit_attendance' | 'create_risk' | 'resolve_risk';
+    dateIso?: string;
+    className?: string;
+    absentNames?: string[];
+    lateNames?: string[];
+    studentName?: string;
+    title?: string;
+    note?: string;
+    riskId?: string;
+  },
+): Promise<{ ok: true; external_send: false }> {
+  return requestMobileEdge<{ ok: true; external_send: false }>({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'homeroom_native_record',
+      op: payload.op,
+      ...(payload.dateIso ? { date_iso: payload.dateIso } : {}),
+      ...(payload.className ? { class_name: payload.className } : {}),
+      ...(payload.absentNames ? { absent_names: payload.absentNames } : {}),
+      ...(payload.lateNames ? { late_names: payload.lateNames } : {}),
+      ...(payload.studentName ? { student_name: payload.studentName } : {}),
+      ...(payload.title ? { title: payload.title } : {}),
+      ...(payload.note ? { note: payload.note } : {}),
+      ...(payload.riskId ? { risk_id: payload.riskId } : {}),
+    },
+  });
+}
+
+export function syncWslhToEduPiApi(
+  workspaceId: string,
+  payload: {
+    className?: string;
+    dateIso?: string;
+    absences?: { student_name: string; status: string; note?: string; id?: string }[];
+    risks?: { id?: string; student_name: string; title: string; level?: string; status?: string }[];
+    behaviors?: { id?: string; student_name: string; delta?: number; reason: string; date?: string }[];
+  },
+): Promise<{ ok: true; syncedEvents: number; syncedAt: string; external_send: false }> {
+  return requestMobileEdge<{ ok: true; syncedEvents: number; syncedAt: string; external_send: false }>({
+    method: 'POST',
+    workspaceId,
+    body: {
+      action: 'wslh_sync_to_edupi',
+      ...(payload.className ? { class_name: payload.className } : {}),
+      ...(payload.dateIso ? { date_iso: payload.dateIso } : {}),
+      absences: payload.absences ?? [],
+      risks: payload.risks ?? [],
+      behaviors: payload.behaviors ?? [],
+    },
+  });
+}

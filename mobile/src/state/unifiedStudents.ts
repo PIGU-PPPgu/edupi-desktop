@@ -93,46 +93,79 @@ export function useUnifiedStudents() {
     }
 
     const activeClsNorm = normalizeClass(activeClassName);
-    const rows: UnifiedStudentRow[] = wslhList
-      .map((ws) => {
-        const wslhId = ws._id || ws.id || '';
-        const candidates = edupiByName.get(normalizeName(ws.name)) ?? [];
-        const matchedEduPi =
-          candidates.find((c) => normalizeClass(c.class_name) === activeClsNorm) ??
-          (candidates.length === 1 ? candidates[0] : null);
+    const matchedEduPiIds = new Set<string>();
+    const mergedWslhRows: UnifiedStudentRow[] = wslhList.map((ws) => {
+      const wslhId = ws._id || ws.id || '';
+      const candidates = edupiByName.get(normalizeName(ws.name)) ?? [];
+      const matchedEduPi =
+        candidates.find((c) => normalizeClass(c.class_name) === activeClsNorm) ??
+        (candidates.length === 1 ? candidates[0] : null);
+      if (matchedEduPi) {
+        matchedEduPiIds.add(matchedEduPi.student_id);
+      }
 
-        const edupiTraits = Array.isArray(matchedEduPi?.profile?.traits)
-          ? matchedEduPi.profile.traits.filter(
-              (t): t is string => typeof t === 'string' && t.trim().length > 0,
-            )
-          : [];
-        const wslhTags = Array.isArray(ws.tags)
-          ? ws.tags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
-          : [];
-        const mergedTags = Array.from(new Set([...wslhTags, ...edupiTraits]));
+      const edupiTraits = Array.isArray(matchedEduPi?.profile?.traits)
+        ? matchedEduPi.profile.traits.filter(
+            (t): t is string => typeof t === 'string' && t.trim().length > 0,
+          )
+        : [];
+      const wslhTags = Array.isArray(ws.tags)
+        ? ws.tags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+        : [];
+      const mergedTags = Array.from(new Set([...wslhTags, ...edupiTraits]));
 
+      return {
+        routeId: `wslh:${wslhId}`,
+        name: ws.name?.trim() || '未命名学生',
+        className: activeClassName || matchedEduPi?.class_name?.trim() || '当前班级',
+        no: ws.no,
+        seatNo: ws.seatNo,
+        studentNo: ws.studentNo,
+        tags: mergedTags,
+        snippet:
+          latestEduPiSnippet(matchedEduPi) ||
+          (ws.seatNo ? `座号 ${ws.seatNo}` : ws.no ? `学号 #${ws.no}` : null),
+        wslhStudent: ws,
+        edupiStudent: matchedEduPi,
+        source: matchedEduPi ? ('unified' as const) : ('wslh' as const),
+      };
+    });
+
+    // M124 (P1): Preserve ALL other EduPi classes & unmatched native students (WSLH is a helper, never hijacks SSOT!)
+    const extraEduPiRows: UnifiedStudentRow[] = edupiStudents
+      .filter((st) => !matchedEduPiIds.has(st.student_id))
+      .map((st) => {
+        const rawTraits = Array.isArray(st.profile?.traits) ? st.profile.traits : [];
+        const traits = rawTraits.filter(
+          (t): t is string => typeof t === 'string' && t.trim().length > 0,
+        );
         return {
-          routeId: `wslh:${wslhId}`,
-          name: ws.name?.trim() || '未命名学生',
-          className: activeClassName || '当前班级',
-          no: ws.no,
-          seatNo: ws.seatNo,
-          studentNo: ws.studentNo,
-          tags: mergedTags,
-          snippet:
-            latestEduPiSnippet(matchedEduPi) ||
-            (ws.seatNo ? `座号 ${ws.seatNo}` : ws.no ? `学号 #${ws.no}` : null),
-          wslhStudent: ws,
-          edupiStudent: matchedEduPi,
-          source: matchedEduPi ? ('unified' as const) : ('wslh' as const),
+          routeId: st.student_id,
+          name: st.name?.trim() || '未命名学生',
+          className: st.class_name?.trim() || '未分班',
+          tags: traits,
+          snippet: latestEduPiSnippet(st),
+          wslhStudent: null,
+          edupiStudent: st,
+          source: 'edupi' as const,
         };
-      })
-      .sort((a, b) => (a.no ?? 999) - (b.no ?? 999) || a.name.localeCompare(b.name, 'zh-CN'));
+      });
+
+    const rows = [...mergedWslhRows, ...extraEduPiRows].sort(
+      (a, b) => (a.no ?? 999) - (b.no ?? 999) || a.name.localeCompare(b.name, 'zh-CN'),
+    );
+    const mergedClasses = Array.from(
+      new Set([
+        ...(activeClassName ? [activeClassName] : []),
+        ...edupiClasses,
+        ...extraEduPiRows.map((r) => r.className),
+      ].filter(Boolean)),
+    );
 
     return {
       rows,
-      classes: activeClassName ? [activeClassName] : [],
-      isWslhPrimary: true,
+      classes: mergedClasses,
+      isWslhPrimary: false,
     };
   }, [activeClassName, edupiClasses, edupiStudents, linked, wslhQuery.data]);
 
