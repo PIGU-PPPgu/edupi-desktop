@@ -2137,7 +2137,13 @@ export async function drainL5OfflineFeedbackSpool(options: {
           quarantineSpoolFile(resolvedDir, claimPath, name, `http${res.status}`);
         } else {
           const daemonSupportsDedup = res.headers?.get?.("x-edupi-l5-idempotent-feedback") === "1";
-          if (res.status === 429 || res.status === 503 || daemonSupportsDedup) {
+          if (
+            res.status === 401 ||
+            res.status === 403 ||
+            res.status === 429 ||
+            res.status === 503 ||
+            daemonSupportsDedup
+          ) {
             try { fs.renameSync(claimPath, filePath); } catch {}
           } else {
             // Ambiguous 5xx from legacy Core without requestId dedupe: do not risk duplicate writes

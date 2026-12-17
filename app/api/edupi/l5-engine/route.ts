@@ -721,14 +721,15 @@ function ensureLocalFolderWatcher(target: { baseUrl: string; authToken?: string 
         }
       },
     });
-    if (handle.watchedCount > 0) {
-      watchedFolderObserverState.__edupiL5FolderObserver = { key, handle, target };
-      if (!watchedFolderObserverState.__edupiL5FolderObserverExitHook) {
-        watchedFolderObserverState.__edupiL5FolderObserverExitHook = true;
-        process.once("exit", () => {
-          watchedFolderObserverState.__edupiL5FolderObserver?.handle.close();
-        });
-      }
+    // Always retain the observer handle and target even when initial watchedCount === 0
+    // because startWatchedFolderObserver runs a self-healing poller for late-mounted folders;
+    // discarding it would orphan the live timer and drop recovery callbacks.
+    watchedFolderObserverState.__edupiL5FolderObserver = { key, handle, target };
+    if (!watchedFolderObserverState.__edupiL5FolderObserverExitHook) {
+      watchedFolderObserverState.__edupiL5FolderObserverExitHook = true;
+      process.once("exit", () => {
+        watchedFolderObserverState.__edupiL5FolderObserver?.handle.close();
+      });
     }
   } catch {
     // Non-fatal: periodic catchup remains active
