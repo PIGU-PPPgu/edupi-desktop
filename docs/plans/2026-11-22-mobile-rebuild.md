@@ -2906,3 +2906,13 @@
   2. 新建移动端 `mobile/src/api/headlessJobs.ts` 与 `mobile/src/components/HeadlessJobsBanner.tsx`，挂载至首页、任务页、学生页、作业联动页与课堂实录页，支持原地观察后台生成进度并一键 QuickLook 预览、隔空打印或转发。
   3. 改造 8 处高频假跳对话按钮：`PreClassOnStageCard`、`RecordingHomeworkSyncCard`（×2）、`CorrectionLedgerSheet`（×3）、`ScoreSheetIntakeSheet`、`ClassGraphSheet`（×2）、`student/[id].tsx`、`homework-action.tsx`（×2）改为原地无头后台生成；`GlobalSearchSheet` 与 `schedule.tsx` 的「全网搜题」改为直达 `/question-bank` 并自动带入关键词与学科。
 - **未验证条件（如实记录）**：真机交互验收待 TestFlight `Build 112` 安装后确认；Windows 构建继续暂停。
+
+### M126（第二阶段 · P3）：AI 对话瘦身提智、并行工具与聊天无感入账（EduPi 1.0.0 Build 113，2026-12-18）
+
+- **状态**：**云端对话内核全面升级（零数据库破坏性迁移）；全量回归测试、`tsc --noEmit`、`eslint --max-warnings 0` 与 WorkClaw 云端部署待验证并合入 `main`**。
+- **核心改动**：
+  1. 清理系统提示与工具声明冲突：`harness.ts` 清除 `search_bucket_knowledge` 与 `edupi_produce_teaching_doc` 中残留的旧题库强制偏置；`edupi_memory_write` 接入 `normalizeMemoryCategoryForDb` 防止非法分类撞数据库 CHECK 约束；`index.ts` 系统提示与 `detectPrematureTypesetHesitation` 正式尊重老师 `direct_execute_without_asking === false` 偏好；移除 `index.ts` 死分支 `turnIntent.intent === "app_control"` 并补齐 GLM/Claude/Gemini 思考开关参数。
+  2. 升级意图路由与内置 Skill 自动注入（`core-v2-engine.ts`）：短句实时教学口语（请假/发烧/调课/教研/命中花名册姓名）不再误落 `fast_chat` 丢失上下文；支持复合请求收集全部 `secondary_intents` 并合并 `slices_needed` 与 `selectCloudToolsForIntent` 工具白名单；解除 `srcRank >= 2` 封锁，允许高匹配内置教学 Skill 自动注入生效。
+  3. 提速与稳定性：`index.ts` 取消「单轮 >8 秒自动降级到弱模型」误触发（仅在真实 HTTP/网络异常时回退）；同一轮多个独立只读/检索/验算工具改为 `Promise.all` 并行执行。
+  4. 扩展聊天无感捕获：`student-graph-fusion.ts` 新增单学生考勤/请假/课堂表现/情绪口语捕获（幂等写入 `interaction`）；`index.ts` 被动捕获成功入库后同步派发 `event-bus` 静默事件。
+- **未验证条件（如实记录）**：本阶段待紧接完成 M127（P4）后合并推送 TestFlight `Build 114` 供真机验收；Windows 构建继续暂停。

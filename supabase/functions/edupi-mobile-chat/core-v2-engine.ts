@@ -26,6 +26,7 @@ export type MobileCoreV2Intent =
 
 export interface MobileIntentClassification {
   intent: MobileCoreV2Intent;
+  secondary_intents?: readonly MobileCoreV2Intent[];
   gvr_mode: "fast" | "gvr_verified";
   slices_needed: readonly string[];
   max_skill_guides: number;
@@ -45,7 +46,7 @@ const FAST_CHAT_GREETING_RE =
   /^(?:你好|您好|早安|早上好|中午好|下午好|晚上好|嗨|hi|hello|谢谢|多谢|辛苦了|好的|收到|明白|ok|行|可以|嗯+|在吗|小派)[！!。.~～？?，,\s]*$/iu;
 
 const NON_FAST_CHAT_RE =
-  /(班|学生|作业|课|卷|题|方程|函数|几何|分数|成绩|评语|家长|座位|分组|排座|换座|调座|小组|智学|教案|学案|PPT|Word|PDF|LaTeX|tex|docx|xlsx|提醒|免打扰|别老|别再|静默|推送|闹钟|待办|校历|计划|报告|考勤|总结|排|版|重排|版式|格式|模板|值日|轮岗|大扫除|积分|加分|扣分|加减分|表扬|留痕|批改|阅卷|通知|画图|配图|拆分|整理|导出|打印|双栏|解析|音频|听力|录音|开关|主题|颜色|设置|模式|界面|打开|关闭|查|搜|看看|汇总|表格|Skill|技能|标准|量表|小派|字号|字大|字小|留白|空行|横线|密封线|可编辑|记住|图谱|盲区|透明|安静|补盲|关系|结对|师徒|谁带谁|避让|覆盖率)/iu;
+  /(班|学生|作业|课|卷|题|方程|函数|几何|分数|成绩|评语|家长|座位|分组|排座|换座|调座|小组|智学|教案|学案|PPT|Word|PDF|LaTeX|tex|docx|xlsx|提醒|免打扰|别老|别再|静默|推送|闹钟|待办|校历|计划|报告|考勤|总结|排|版|重排|版式|格式|模板|值日|轮岗|大扫除|积分|加分|扣分|加减分|表扬|留痕|批改|阅卷|通知|画图|配图|拆分|整理|导出|打印|双栏|解析|音频|听力|录音|开关|主题|颜色|设置|模式|界面|打开|关闭|查|搜|看看|汇总|表格|Skill|技能|标准|量表|小派|字号|字大|字小|留白|空行|横线|密封线|可编辑|记住|图谱|盲区|透明|安静|补盲|关系|结对|师徒|谁带谁|避让|覆盖率|请假|发烧|生病|病假|事假|迟到|早退|旷课|调课|改期|教研|开会|谈话|违纪|打架|哭|情绪|受伤|缺交|没交|补交|订正|默写|背诵|听写|复查|家访|跟进|明天|后天|下周|周[一二三四五六日天])/iu;
 
 const RECENT_ACTIONABLE_CONTEXT_RE =
   /(\[原文件存储路径:|--- 附件内容：|edupi-file|jyeoo|菁优|21世纪|试卷|学案|导学案|教案|作业|练习|小测|小练|题目|例题|解答|计算|公式|排版|模板|双栏|学生版|教师版|成绩|智学|学生|评语|家长|值日|座位|分组|PDF|Word|PPT|Excel|\.docx|\.pdf|\.tex)/iu;
@@ -71,7 +72,12 @@ export function normalizeSpokenSkillQuery(raw: string): string {
 
 export function classifyMobileChatIntent(
   userText: string,
-  options?: { hasAttachments?: boolean; hasLinkedTask?: boolean; recentContextText?: string },
+  options?: {
+    hasAttachments?: boolean;
+    hasLinkedTask?: boolean;
+    recentContextText?: string;
+    rosterNames?: readonly string[];
+  },
 ): MobileIntentClassification {
   const text = String(userText || "").trim();
   const hasAttachments = Boolean(options?.hasAttachments);
@@ -79,50 +85,63 @@ export function classifyMobileChatIntent(
   const recentContextText = String(options?.recentContextText || "").trim();
   const recentHasActionableContext =
     recentContextText.length > 0 && RECENT_ACTIONABLE_CONTEXT_RE.test(recentContextText);
+  const mentionsKnownStudent =
+    Array.isArray(options?.rosterNames) &&
+    options!.rosterNames!.some((n) => n && n.trim().length >= 2 && text.includes(n.trim()));
 
   if (!text && !hasAttachments && !hasLinkedTask) {
-    return { intent: "fast_chat", gvr_mode: "fast", slices_needed: [], max_skill_guides: 0 };
+    return { intent: "fast_chat", secondary_intents: [], gvr_mode: "fast", slices_needed: [], max_skill_guides: 0 };
   }
 
   if (
     !hasAttachments &&
     !hasLinkedTask &&
+    !mentionsKnownStudent &&
     (FAST_CHAT_GREETING_RE.test(text) ||
       (!recentHasActionableContext && text.length <= 16 && !NON_FAST_CHAT_RE.test(text)))
   ) {
     return {
       intent: "fast_chat",
+      secondary_intents: [],
       gvr_mode: "fast",
       slices_needed: [],
       max_skill_guides: 0,
     };
   }
 
+  // M126 (P3): Collect ALL matched intents so composite teacher prompts never lose tools or context slices!
+  const matched: Array<{
+    intent: MobileCoreV2Intent;
+    gvr_mode: "fast" | "gvr_verified";
+    slices: string[];
+    max_skill_guides: number;
+  }> = [];
+
   if (/(评语|成长报告|发展报告|期末评语|操行评语|综合素质评价|批量写评语)/u.test(text)) {
-    return {
+    matched.push({
       intent: "student_report",
       gvr_mode: "gvr_verified",
-      slices_needed: ["students", "events", "calendar", "memories"],
+      slices: ["students", "events", "calendar", "memories"],
       max_skill_guides: 2,
-    };
+    });
   }
 
   if (/(家长|发微信给|微信沟通|家校|家长会|家访|跟.*妈妈说|跟.*爸爸说)/u.test(text)) {
-    return {
+    matched.push({
       intent: "parent_communication",
       gvr_mode: "gvr_verified",
-      slices_needed: ["students", "events", "memories"],
+      slices: ["students", "events", "memories"],
       max_skill_guides: 2,
-    };
+    });
   }
 
   if (/(排座|排个座|调座|换座|座位表|座位图|分组|学习小组|同桌|值日|排班|排个班|轮岗|大扫除|班级积分|积分兑换|加减分|加[0-9一二两三四五]+分|扣[0-9一二两三四五]+分|加分|扣分)/u.test(text)) {
-    return {
+    matched.push({
       intent: "class_optimize",
       gvr_mode: "gvr_verified",
-      slices_needed: ["students", "events", "memories"],
+      slices: ["students", "events", "memories"],
       max_skill_guides: 2,
-    };
+    });
   }
 
   if (
@@ -131,12 +150,12 @@ export function classifyMobileChatIntent(
     ) ||
     (recentHasActionableContext && /(?:排一下|弄好看|整理一下|发给学生|打印出来|记住这个版式|按这个版式)/iu.test(text))
   ) {
-    return {
+    matched.push({
       intent: "document_typeset",
       gvr_mode: "fast",
-      slices_needed: ["memories", "tasks"],
+      slices: ["memories", "tasks"],
       max_skill_guides: 2,
-    };
+    });
   }
 
   if (
@@ -144,43 +163,68 @@ export function classifyMobileChatIntent(
       text,
     )
   ) {
-    return {
+    matched.push({
       intent: "stem_math",
       gvr_mode: "gvr_verified",
-      slices_needed: ["timetable", "tasks", "memories"],
+      slices: ["timetable", "tasks", "memories"],
       max_skill_guides: 2,
-    };
+    });
   }
 
   if (/(智学|学情|成绩分析|月考|期中|期末分析|薄弱知识点|错题分析|进步|退步|均分|及格率|优秀率)/u.test(text)) {
-    return {
+    matched.push({
       intent: "class_diagnosis",
       gvr_mode: "fast",
-      slices_needed: ["students", "events", "tasks", "calendar"],
+      slices: ["students", "events", "tasks", "calendar"],
       max_skill_guides: 2,
-    };
+    });
   }
 
   if (/(提前备好|提前准备|下周截止|校历安排|未来.*天|待审成品|预告交付)/u.test(text)) {
-    return {
+    matched.push({
       intent: "anticipatory_plan",
       gvr_mode: "fast",
-      slices_needed: ["calendar", "tasks", "timetable"],
+      slices: ["calendar", "tasks", "timetable"],
       max_skill_guides: 1,
-    };
+    });
   }
 
   if (/(教案|导学案|学案|PPT|课件|备课|教学设计|公开课|板书|说课|反思|复盘|听课)/iu.test(text)) {
-    return {
+    matched.push({
       intent: "lesson_prep",
       gvr_mode: "fast",
-      slices_needed: ["timetable", "tasks", "calendar", "memories"],
+      slices: ["timetable", "tasks", "calendar", "memories"],
       max_skill_guides: 2,
+    });
+  }
+
+  if (matched.length > 0) {
+    const primary = matched[0];
+    const secondaryIntents = matched.slice(1).map((m) => m.intent);
+    const mergedSlices = new Set<string>();
+    let gvrMode: "fast" | "gvr_verified" = primary.gvr_mode;
+    let maxGuides = primary.max_skill_guides;
+    for (const m of matched) {
+      for (const s of m.slices) mergedSlices.add(s);
+      if (m.gvr_mode === "gvr_verified") gvrMode = "gvr_verified";
+      if (m.max_skill_guides > maxGuides) maxGuides = m.max_skill_guides;
+    }
+    if (mentionsKnownStudent) {
+      mergedSlices.add("students");
+      mergedSlices.add("events");
+    }
+    return {
+      intent: primary.intent,
+      secondary_intents: secondaryIntents,
+      gvr_mode: gvrMode,
+      slices_needed: Array.from(mergedSlices),
+      max_skill_guides: maxGuides,
     };
   }
 
   return {
     intent: "general_teaching",
+    secondary_intents: [],
     gvr_mode: "fast",
     slices_needed: ["timetable", "tasks", "calendar", "students", "memories", "events"],
     max_skill_guides: 2,
@@ -468,13 +512,14 @@ export function rankWorkspaceSkillsForTurn<T extends WorkspaceSkillRuntimeItem>(
     return a.skill.skill_id.localeCompare(b.skill.skill_id);
   });
 
+  // M126 (P3): Allow high-confidence curated builtin skills (srcRank === 1) to auto-inject when user custom skills don't crowd them out
   const maxAuto = options?.maxAutoInject ?? 2;
   const minAuto = options?.minAutoScore ?? 3.5;
   const autoInject = scored
     .filter(
       (x) =>
-        x.srcRank >= 2 &&
-        x.rawScore >= minAuto &&
+        x.srcRank >= 1 &&
+        (x.srcRank >= 2 ? x.rawScore >= minAuto : x.rawScore >= minAuto + 0.8) &&
         String(x.skill.content || "").trim().length >= 80,
     )
     .slice(0, maxAuto)
@@ -593,6 +638,7 @@ export interface CompileWorkspaceContextInput {
   userText: string;
   recentContextText?: string;
   hasAttachments?: boolean;
+  rosterNames?: readonly string[];
   linkedTaskLine: string | null;
   studentCount: number;
   classSummaryText: string;
@@ -625,6 +671,7 @@ export function compileWorkspaceContextSlices(
     hasAttachments: input.hasAttachments,
     hasLinkedTask: Boolean(input.linkedTaskLine),
     recentContextText: input.recentContextText,
+    rosterNames: input.rosterNames,
   });
 
   // Compute baseline full-dump character count for telemetry
@@ -1077,6 +1124,7 @@ export function selectCloudToolsForIntent(
   allTools: readonly Record<string, unknown>[],
   options: {
     intent: MobileCoreV2Intent;
+    secondaryIntents?: readonly MobileCoreV2Intent[];
     userText: string;
     recentContextText?: string;
     hasWslhToken?: boolean;
@@ -1094,6 +1142,15 @@ export function selectCloudToolsForIntent(
 
   const combinedText = `${normalizeSpokenSkillQuery(options.userText)} ${String(options.recentContextText || "").slice(0, 600)}`;
   const allowSet = new Set<string>(INTENT_TOOL_ALLOWLISTS[options.intent] || INTENT_TOOL_ALLOWLISTS.general_teaching);
+  // M126 (P3): Union tool allowlists across ALL matched secondary intents for composite teacher prompts
+  if (Array.isArray(options.secondaryIntents)) {
+    for (const sec of options.secondaryIntents) {
+      const secList = INTENT_TOOL_ALLOWLISTS[sec];
+      if (secList) {
+        for (const name of secList) allowSet.add(name);
+      }
+    }
+  }
 
   for (const rule of KEYWORD_TOOL_UNLOCKS) {
     if (rule.re.test(combinedText)) {

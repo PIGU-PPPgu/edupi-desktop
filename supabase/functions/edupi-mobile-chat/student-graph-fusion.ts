@@ -1377,6 +1377,34 @@ export function extractPassiveGraphRecordsFromText(params: {
           is_weakness: isWeakness,
         });
       }
+      continue;
+    }
+
+    // 3b. M126 (P3): Single-student attendance / health / classroom behavior / emotion casual remark capture
+    const ATTENDANCE_OR_BEHAVIOR_RE =
+      /(请假|发烧|生病|病假|事假|迟到|早退|旷课|情绪|哭|开心|状态很好|状态不佳|分心|走神|打瞌睡|睡觉|积极发言|主动举手|违纪|说话|插嘴|作业没交|缺交|忘带|家长联系|表扬|进步明显|找我谈|家访)/u;
+    if (ATTENDANCE_OR_BEHAVIOR_RE.test(seg)) {
+      const isAttendance = /(请假|发烧|生病|病假|事假|迟到|早退|旷课)/u.test(seg);
+      const topic = isAttendance ? "考勤与请假" : "课堂状态与表现";
+      for (const nm of matchedNames.slice(0, 4)) {
+        const stu = byName.get(nm);
+        if (!stu) continue;
+        const eid = `${prefix}${stableGraphHash(`${params.sourceRef}|interaction|${stu.student_id}|${topic}|${cleanSeg.slice(0, 40)}`).slice(0, 12)}`;
+        if (seenIds.has(eid)) continue;
+        seenIds.add(eid);
+        out.push({
+          event_id: eid,
+          kind: "interaction",
+          student_ids: [stu.student_id],
+          student_labels: [stu.name.trim()],
+          class_name: stu.class_name?.trim() || "",
+          topic,
+          summary: cleanSeg,
+          observed_on: observedOn,
+          source_kind: params.sourceKind,
+          source_ref: params.sourceRef,
+        });
+      }
     }
   }
 
