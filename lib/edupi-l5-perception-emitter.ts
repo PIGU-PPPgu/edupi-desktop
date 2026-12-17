@@ -169,20 +169,25 @@ export function extractL5DueDate(
       ? options.referenceYmd
       : shanghaiTodayYmd();
 
-  // Pass 1 (Highest priority): dates explicitly anchored to deadline/submission/event verbs
-  // (e.g. "12月18日开会，12月20日前提交" -> 12-20; "2026/01/15考试" -> 2026-01-15; "下周五前提交" -> next Fri)
-  const anchoredFullBefore = raw.match(
-    /(?<!(?:\d|\d\.))(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日|号)?\s*(?:之前|前|截止|截稿|上交|提交|报送|交表|交作业|开会|考试|测验|家长会|公开课)/u
+  const isNegatedOrCanceled =
+    /(?:(?:没有|无需|不用|不必|无)(?:需要|需)?(?:办理|提交|上交|交表|交作业|交|处理|安排|待办|事项|任务)|已取消.{0,8}(?:无需|不用|不必|不再)|(?:安排|通知|提交|交表|会议|考试).{0,4}已取消(?![，,。；;\s]*(?:改|调|延|顺延)))/u.test(
+      raw
+    );
+
+  // Pass 1A (Highest priority): dates explicitly anchored to deadline/submission verbs across all formats
+  // (evaluated BEFORE event anchors like "开会" so "2026年12月18日开会，12月20日前提交" -> "2026-12-20")
+  const deadlineFullBefore = raw.match(
+    /(?<!(?:\d|\d\.))(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日|号)?\s*(?:之前|前|截止|截稿|上交|提交|报送|交表|交作业)/u
   );
-  if (anchoredFullBefore) {
-    const c = `${anchoredFullBefore[1]}-${String(Number(anchoredFullBefore[2])).padStart(2, "0")}-${String(Number(anchoredFullBefore[3])).padStart(2, "0")}`;
+  if (deadlineFullBefore) {
+    const c = `${deadlineFullBefore[1]}-${String(Number(deadlineFullBefore[2])).padStart(2, "0")}-${String(Number(deadlineFullBefore[3])).padStart(2, "0")}`;
     return isValidIsoDate(c) ? c : undefined;
   }
-  const anchoredFullAfter = raw.match(
-    /(?:截止|截稿|之前|前提交|前上交|前完成|前报送|到期|提交|上交|开会|考试|测验|家长会)[^0-9\n]{0,8}(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日|号)?(?!(?:\d|\.\d))/u
+  const deadlineFullAfter = raw.match(
+    /(?:截止|截稿|之前|前提交|前上交|前完成|前报送|到期|提交|上交)[^0-9\n]{0,8}(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日|号)?(?!(?:\d|\.\d))/u
   );
-  if (anchoredFullAfter) {
-    const c = `${anchoredFullAfter[1]}-${String(Number(anchoredFullAfter[2])).padStart(2, "0")}-${String(Number(anchoredFullAfter[3])).padStart(2, "0")}`;
+  if (deadlineFullAfter) {
+    const c = `${deadlineFullAfter[1]}-${String(Number(deadlineFullAfter[2])).padStart(2, "0")}-${String(Number(deadlineFullAfter[3])).padStart(2, "0")}`;
     return isValidIsoDate(c) ? c : undefined;
   }
   const anchoredCnBefore = raw.match(
@@ -197,25 +202,53 @@ export function extractL5DueDate(
   if (anchoredCnAfter) {
     return resolveMonthDayAgainstReference(Number(anchoredCnAfter[1]), Number(anchoredCnAfter[2]), refYmd);
   }
-  const anchoredDotAfter = raw.match(
-    /(?:截止|截稿|之前|前提交|前上交|前完成|前报送|到期|开会|考试|测验|家长会)[^0-9\n]{0,6}(?<![\d/.-])(\d{1,2})[./](\d{1,2})(?![\d./分%])/u
+  const deadlineDotAfter = raw.match(
+    /(?:截止|截稿|之前|前提交|前上交|前完成|前报送|到期)[^0-9\n]{0,6}(?<![\d/.-])(\d{1,2})[./](\d{1,2})(?![\d./分%])/u
   );
-  if (anchoredDotAfter) {
-    return resolveMonthDayAgainstReference(Number(anchoredDotAfter[1]), Number(anchoredDotAfter[2]), refYmd);
+  if (deadlineDotAfter) {
+    return resolveMonthDayAgainstReference(Number(deadlineDotAfter[1]), Number(deadlineDotAfter[2]), refYmd);
   }
-  const anchoredDotBefore = raw.match(
-    /(?<![vV\d./-])(\d{1,2})[./](\d{1,2})\s*(?:之前|前|截止|截稿|开会|考试|上交|提交|报送)/u
+  const deadlineDotBefore = raw.match(
+    /(?<![vV\d./-])(\d{1,2})[./](\d{1,2})\s*(?:之前|前|截止|截稿|上交|提交|报送|交表|交作业)/u
   );
-  if (anchoredDotBefore) {
-    return resolveMonthDayAgainstReference(Number(anchoredDotBefore[1]), Number(anchoredDotBefore[2]), refYmd);
+  if (deadlineDotBefore) {
+    return resolveMonthDayAgainstReference(Number(deadlineDotBefore[1]), Number(deadlineDotBefore[2]), refYmd);
   }
-  if (options.resolveRelative) {
+  if (options.resolveRelative && !isNegatedOrCanceled) {
     const anchoredRel = raw.match(
       /(?<![上])((?:(?:下|本|这)?(?:周|星期))(?:周|星期)?[一二三四五六日天]|大后天|后天|明天|明日|今天|今日|今晚|当天)\s*(?:下班|晚上|上午|下午)?(?:之前|前|截止|截稿|交表|交作业|提交|上交|报送|交)/u
     );
     if (anchoredRel) {
       return resolveRelativePhrase(anchoredRel[1], refYmd);
     }
+  }
+
+  // Pass 1B: dates anchored to event verbs (meeting/exam/parent-meeting/open-class)
+  const eventFullBefore = raw.match(
+    /(?<!(?:\d|\d\.))(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日|号)?\s*(?:开会|考试|测验|家长会|公开课)/u
+  );
+  if (eventFullBefore) {
+    const c = `${eventFullBefore[1]}-${String(Number(eventFullBefore[2])).padStart(2, "0")}-${String(Number(eventFullBefore[3])).padStart(2, "0")}`;
+    return isValidIsoDate(c) ? c : undefined;
+  }
+  const eventFullAfter = raw.match(
+    /(?:开会|考试|测验|家长会|公开课)[^0-9\n]{0,8}(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日|号)?(?!(?:\d|\.\d))/u
+  );
+  if (eventFullAfter) {
+    const c = `${eventFullAfter[1]}-${String(Number(eventFullAfter[2])).padStart(2, "0")}-${String(Number(eventFullAfter[3])).padStart(2, "0")}`;
+    return isValidIsoDate(c) ? c : undefined;
+  }
+  const eventDotAfter = raw.match(
+    /(?:开会|考试|测验|家长会|公开课)[^0-9\n]{0,6}(?<![\d/.-])(\d{1,2})[./](\d{1,2})(?![\d./分%])/u
+  );
+  if (eventDotAfter) {
+    return resolveMonthDayAgainstReference(Number(eventDotAfter[1]), Number(eventDotAfter[2]), refYmd);
+  }
+  const eventDotBefore = raw.match(
+    /(?<![vV\d./-])(\d{1,2})[./](\d{1,2})\s*(?:开会|考试|测验|家长会|公开课)/u
+  );
+  if (eventDotBefore) {
+    return resolveMonthDayAgainstReference(Number(eventDotBefore[1]), Number(eventDotBefore[2]), refYmd);
   }
 
   // Pass 2: Unanchored explicit dates — return only if unambiguous (single distinct date)
@@ -240,10 +273,7 @@ export function extractL5DueDate(
 
   // Pass 3: Unanchored relative Chinese deadlines (strictly opt-in; require action/schedule semantics
   // and exclude narrative/negated/completed remarks like "今天课堂表现很好，没有需办理的事项")
-  if (!options.resolveRelative) return undefined;
-  if (/(?:没有|无需|不用|不必|无)(?:需要|需)?(?:办理|提交|上交|交|处理|安排|待办|事项|任务)/u.test(raw)) {
-    return undefined;
-  }
+  if (!options.resolveRelative || isNegatedOrCanceled) return undefined;
   const scrubbed = raw.replace(/(?:今天|今日|昨天|昨日|刚才|刚刚)(?:收到|接到|看到|发现|得知|听闻|记录|登记|完成|表现|课堂)/gu, "");
   const relMatch = scrubbed.match(
     /(?<![上])((?:(?:下|本|这)?(?:周|星期))(?:周|星期)?[一二三四五六日天])(?=(?:前|截止|截稿|交|提交|上交|报送|开会|考|测|检查|汇报|下班|晚上|上午|下午|$|[\s，。；、]))/u
