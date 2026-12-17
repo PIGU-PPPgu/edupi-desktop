@@ -13,6 +13,7 @@ import {
   saveClassroomTeacherProfileMeta,
 } from "./classroom-adaptive.ts";
 import { mutateCoreReflection } from "./core-parity.ts";
+import { dispatchPostIngestEvent } from "./event-bus.ts";
 import { authorizeAndConsumeVoiceCall, resolveWorkspaceQuotaPolicy } from "./crypto-quota.ts";
 import {
   buildClassroomStandardSkillId,
@@ -1505,6 +1506,21 @@ export async function handleClassroomRecordingsPost(
     } catch {
       // Passive graph sync is strictly best-effort and never blocks post-class review
     }
+
+    // M125 (P2): Dispatch silent post-ingest event to feed L5 signal inbox & stage tonight's draft
+    await dispatchPostIngestEvent({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      event: {
+        eventKind: "classroom_recording_reviewed",
+        refId: persistedRecordingId || linkedLocalSessionId || recordedIso,
+        title: lessonTitle,
+        summary: adaptive.narrative_summary || reviewMarkdown.slice(0, 220),
+        className,
+        subject,
+        meta: { artifact_id: artifactId, graph_synced_events: graphSyncedEvents },
+      },
+    }).catch(() => {});
 
     return json({
       ok: true,

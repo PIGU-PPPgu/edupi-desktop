@@ -2893,3 +2893,16 @@
   2. 修复 `classRoleRules.ts`（未绑定万事留痕不再强制降级为 `subject_only`）与 `unifiedStudents.ts` + `classes.tsx`（绑定万事留痕改为多班增量合并，不再吞掉其他 EduPi 班级）。
   3. 解除全端外部源强绑：`homeroom.tsx` 移除「连接万事留痕，解锁全套原生班务台」拦截墙并完整启用原生班务卡/清零环/一键全勤打卡与可选副手入口；`workbench.tsx` 恢复「我的教学资产库」为第一主卡并将智学网降级为「可选外部数据副手」；`index.tsx` 快捷坞移除硬编码「智学网」并修复未绑时「进行中任务」跳错子页 Bug；`student/[id].tsx` 改为统一「学情与测验」就地切图谱；`homework-action.tsx` 解除智学网唯一文案限制。
 - **未验证条件（如实记录）**：本阶段待紧接完成 M125（P2）后合并推送 TestFlight `Build 112` 供真机验收；Windows 构建继续暂停。
+
+### M125（第一阶段 · P2）：无感事件总线、无头后台任务队列与消灭假跳对话（EduPi 1.0.0 Build 112，2026-12-18）
+
+- **状态**：**云端统一事件总线 + 基于现成 `core_preparation_runs` 的无头后台任务队列 + 移动端高频假跳对话改造（零数据库破坏性迁移）；全量回归测试、`tsc --noEmit`、`eslint --max-warnings 0`、WorkClaw 云端同步部署与 TestFlight `Build 112` 推送待验收**。
+- **核心改动**：
+  1. 新建云端 `supabase/functions/edupi-mobile-chat/event-bus.ts`，在不新增数据表前提下复用 `l5_signal_inbox`、`core_preparation_runs` 与 `artifacts`：
+     - `dispatchPostIngestEvent` 统一接入 `classroom_job_notify`、`routes-classroom-recordings.ts`、`score_sheet_commit`、`grade_photo_to_graph`、`notice_collection_create`、`routes-zhixue-qb.ts`、`edupi-materials`、`edupi-student-events`，严格遵守 `l5_signal_inbox` CHECK 约束，自动完成录课卡壳点图谱同步与静默备稿，绝不直接发送手机打扰推送。
+     - 修复 `handleServiceClassroomJobNotify` 写入 `artifacts` 时使用不存在列名（`artifact_kind`/`content_text`/`meta_json`）导致的静默失败 Bug，改为标准 `relative_path/origin/access/size_bytes/artifact` 结构。
+     - 恢复 `l4-engine.ts` 静默后台备稿路径（`runSilentL4BackgroundDrafting`），把「后台自动备好草稿」与「手机推送打扰」彻底解耦。
+     - 新增 `POST action: "headless_job_create"` 与 `GET mode: "headless_jobs_list"`，支持 `EdgeRuntime.waitUntil` 后台执行 LLM 成稿 + DocStudio 排版 + 落盘 `artifacts`。
+  2. 新建移动端 `mobile/src/api/headlessJobs.ts` 与 `mobile/src/components/HeadlessJobsBanner.tsx`，挂载至首页、任务页、学生页、作业联动页与课堂实录页，支持原地观察后台生成进度并一键 QuickLook 预览、隔空打印或转发。
+  3. 改造 8 处高频假跳对话按钮：`PreClassOnStageCard`、`RecordingHomeworkSyncCard`（×2）、`CorrectionLedgerSheet`（×3）、`ScoreSheetIntakeSheet`、`ClassGraphSheet`（×2）、`student/[id].tsx`、`homework-action.tsx`（×2）改为原地无头后台生成；`GlobalSearchSheet` 与 `schedule.tsx` 的「全网搜题」改为直达 `/question-bank` 并自动带入关键词与学科。
+- **未验证条件（如实记录）**：真机交互验收待 TestFlight `Build 112` 安装后确认；Windows 构建继续暂停。

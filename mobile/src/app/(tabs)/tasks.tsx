@@ -19,6 +19,7 @@ import {
 import type { WslhFollowUp, WslhFollowUpMethod } from '@/api/wslh/types';
 import { AccountSheet } from '@/components/AccountSheet';
 import { ChatFileCardGroup } from '@/components/ChatFileCard';
+import { HeadlessJobsBanner } from '@/components/HeadlessJobsBanner';
 import { NoticeCollectionSheet } from '@/components/NoticeAndCareRadarSheets';
 import {
   nextStageActionLabel,
@@ -517,6 +518,7 @@ export default function WorkspaceBoardScreen() {
           />
         </>
       }>
+      <HeadlessJobsBanner workspaceId={workspaceId} />
       <SegmentedControl<WorkspaceSection>
         value={activeSection}
         onChange={setSection}

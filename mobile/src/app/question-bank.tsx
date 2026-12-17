@@ -6,7 +6,7 @@
 //     lights up a 1-tap "转发二维码到微信扫码" + "存相册" action dock so teachers never need to screenshot.
 
 import { useQueryClient } from '@tanstack/react-query';
-import { type Href, useRouter } from 'expo-router';
+import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -252,6 +252,7 @@ function parseCallbackParams(rawUrl: string): { code: string | null; state: stri
 export default function QuestionBankScreen() {
   const { colors, radii, spacing, typography } = useTheme();
   const router = useRouter();
+  const routeParams = useLocalSearchParams<{ q?: string; subject?: string }>();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
   const { showToast } = useToast();
@@ -266,9 +267,12 @@ export default function QuestionBankScreen() {
 
   // M107: Visual Open-Web Question Search & Basket Composer Workbench
   const [viewTab, setViewTab] = useState<'open' | 'private'>('open');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(() => (typeof routeParams.q === 'string' ? routeParams.q.trim() : ''));
   const [selectedGrade, setSelectedGrade] = useState<string>('八年级');
-  const [selectedSubject, setSelectedSubject] = useState<string>('数学');
+  const [selectedSubject, setSelectedSubject] = useState<string>(() => {
+    const incoming = typeof routeParams.subject === 'string' ? routeParams.subject.trim() : '';
+    return incoming && (OPEN_SUBJECTS as readonly string[]).includes(incoming) ? incoming : '数学';
+  });
   const [selectedType, setSelectedType] = useState<string>('综合');
   const [selectedDifficulty, setSelectedDifficulty] = useState<string>('中档');
   const [searchingOpen, setSearchingOpen] = useState(false);

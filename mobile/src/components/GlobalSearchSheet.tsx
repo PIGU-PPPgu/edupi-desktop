@@ -564,16 +564,15 @@ export function GlobalSearchSheet({
               <GroupedList variant="flat">
                 <Row
                   title={`免登录全网搜公开真题：「${query.trim()}」`}
-                  subtitle="直达公开搜题与组卷台或让小派检索变式题"
+                  subtitle="直达公开搜题与组卷台，勾选题目直接后台排版"
                   icon="globe.asia.australia.fill"
                   iconTone="accent"
                   chevron
                   onPress={() =>
                     navigate({
-                      pathname: '/chat',
+                      pathname: '/question-bank',
                       params: {
-                        prompt: `请免登录全网公开检索关于「${query.trim()}」的 4 道典型真题与解析。`,
-                        autoSend: '1',
+                        q: query.trim(),
                       },
                     } as unknown as Href)
                   }

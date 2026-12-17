@@ -6,6 +6,7 @@
 import { ApiError, json, type requireWorkspaceAdmin } from "../_shared/http.ts";
 import { applyClassroomProfileFeedback } from "./classroom-adaptive.ts";
 import { syncZhixueSnapshotIntoUnifiedProfiles } from "./connector-sync.ts";
+import { dispatchPostIngestEvent } from "./event-bus.ts";
 import { decryptCredentialRecord, encryptCredentialRecord } from "./crypto-quota.ts";
 import { generateZhixueMonthlyReportPack } from "./harness.ts";
 import {
@@ -530,6 +531,18 @@ export async function handleZhixueQbPost(
       } catch {
         // non-fatal
       }
+      await dispatchPostIngestEvent({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        event: {
+          eventKind: "zhixue_synced",
+          refId: `${saved.class_name}:${saved.month}`,
+          title: `智学网学情已同步：${saved.class_name} ${saved.month}`,
+          summary: `共 ${saved.reports_count} 份作业、${saved.students_count} 名学生，已归档统一档案 ${unifiedSync.matchedProfiles} 人。`,
+          className: saved.class_name,
+          subject: getZhixueSubjectName(saved.subject_code),
+        },
+      }).catch(() => {});
       return json({
         ok: true,
         snapshot: buildZhixueClassAnalytics(saved),
@@ -697,6 +710,18 @@ export async function handleZhixueQbPost(
     await syncZhixueHomeworkChainsForWorkspace(context.adminDb, context.workspaceId, {
       maxReports: 3,
       sendPush: false,
+    }).catch(() => {});
+    await dispatchPostIngestEvent({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      event: {
+        eventKind: "zhixue_synced",
+        refId: `desktop:${saved.class_name}:${saved.month}`,
+        title: `桌面端智学学情已同步：${saved.class_name} ${saved.month}`,
+        summary: `共 ${saved.reports_count} 份作业、${saved.students_count} 名学生，已归档统一档案 ${unifiedSync.matchedProfiles} 人。`,
+        className: saved.class_name,
+        subject: getZhixueSubjectName(saved.subject_code),
+      },
     }).catch(() => {});
     return json({
       ok: true,

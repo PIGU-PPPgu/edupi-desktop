@@ -15,6 +15,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { type GraphBatchNoteEntry } from '@/api';
+import { triggerHeadlessJob } from '@/api/headlessJobs';
 import {
   useClassZeroNameDigestQuery,
   useDashboardData,
@@ -22,6 +23,7 @@ import {
   useGraphBatchNoteMutation,
   useWorkspaceStudentEventsQuery,
 } from '@/state/queries';
+import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import {
   Button,
@@ -67,6 +69,7 @@ export function ClassGraphSheet({
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { showToast } = useToast();
+  const { workspaceId } = useSession();
   const { students, classes } = useDashboardData();
   const [selectedClass, setSelectedClass] = useState<string>(initialClass);
   const [lastInitialClass, setLastInitialClass] = useState<string>(initialClass);
@@ -613,12 +616,31 @@ export function ClassGraphSheet({
                           accessibilityRole="button"
                           onPress={() => {
                             triggerLightHaptic();
-                            onClose();
                             const clsTitle = selectedClass === 'ALL' ? '本班' : selectedClass;
-                            const prompt = `请直接调用 edupi_produce_teaching_doc（格式 latex_pdf）为${clsTitle}排版一份围绕「${topic.subject ? `${topic.subject}·` : ''}${topic.topic}」的 A4 分层巩固练习单（基础过关 3 题 + 巩固提升 2 题 + 拓展挑战 1 题，附简明答案与易错提醒），卷面严禁出现任何学生姓名，不要询问确认，直接生成可打印 PDF。`;
+                            const prompt = `为${clsTitle}排版一份围绕「${topic.subject ? `${topic.subject}·` : ''}${topic.topic}」的 A4 分层巩固练习单（基础过关 3 题 + 巩固提升 2 题 + 拓展挑战 1 题，附简明答案与易错提醒），卷面严禁出现任何学生姓名。`;
+                            if (workspaceId) {
+                              void triggerHeadlessJob({
+                                workspaceId,
+                                jobKind: 'variant_practice',
+                                title: `${clsTitle}「${topic.topic}」分层巩固卷`,
+                                prompt,
+                                className: selectedClass === 'ALL' ? undefined : selectedClass,
+                                subject: topic.subject || undefined,
+                              })
+                                .then(() => {
+                                  triggerSuccessHaptic();
+                                  showToast(`已在后台排版「${topic.topic}」分层巩固卷，做好直接预览打印`, 'success');
+                                  onClose();
+                                })
+                                .catch(() => {
+                                  showToast('后台生成启动失败，请稍后重试');
+                                });
+                              return;
+                            }
+                            onClose();
                             router.push({
                               pathname: '/chat',
-                              params: { prompt },
+                              params: { prompt, autoSend: '1' },
                             } as unknown as Href);
                           }}
                           style={[
@@ -908,18 +930,39 @@ export function ClassGraphSheet({
                       onPress={() => void handleCopyZeroNameDigest()}
                     />
                     <Button
-                      title="让小派扩写成家长会发言稿与演示大纲"
-                      icon="sparkles"
+                      title="后台生成家长会发言稿与演示大纲"
+                      icon="doc.richtext"
                       variant="secondary"
                       fullWidth
                       onPress={() => {
                         triggerLightHaptic();
                         const prompt = digestQuery.data!.digest.expand_prompt;
+                        if (workspaceId) {
+                          void triggerHeadlessJob({
+                            workspaceId,
+                            jobKind: 'generate_doc',
+                            title: `${selectedClass === 'ALL' ? '本班' : selectedClass} 家长会发言稿与大纲`,
+                            prompt,
+                            className: selectedClass === 'ALL' ? undefined : selectedClass,
+                            format: 'word_docx',
+                            includeExamHeader: false,
+                          })
+                            .then(() => {
+                              triggerSuccessHaptic();
+                              showToast('已在后台生成家长会发言稿 Word，做好后在横幅直接打开', 'success');
+                              setDigestModalOpen(false);
+                              onClose();
+                            })
+                            .catch(() => {
+                              showToast('后台启动失败，请稍后重试');
+                            });
+                          return;
+                        }
                         setDigestModalOpen(false);
                         onClose();
                         router.push({
                           pathname: '/chat',
-                          params: { prompt },
+                          params: { prompt, autoSend: '1' },
                         } as unknown as Href);
                       }}
                     />

@@ -3,7 +3,9 @@ import { type Href, useRouter } from 'expo-router';
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { triggerHeadlessJob } from '@/api/headlessJobs';
 import { useClassTrendsAndPreClassQuery } from '@/state/queries';
+import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import {
   Button,
@@ -11,8 +13,11 @@ import {
   Pill,
   SegmentedControl,
   SymbolIcon,
+  triggerErrorHaptic,
   triggerLightHaptic,
   triggerSelectionHaptic,
+  triggerSuccessHaptic,
+  useToast,
 } from '@/ui';
 
 interface PreClassOnStageCardProps {
@@ -27,11 +32,14 @@ export function PreClassOnStageCard({
   onOpenChatWithPrompt,
 }: PreClassOnStageCardProps) {
   const { colors, radii, spacing, typography } = useTheme();
+  const { workspaceId } = useSession();
+  const { showToast } = useToast();
   const router = useRouter();
   const query = useClassTrendsAndPreClassQuery({ className });
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [radarExpanded, setRadarExpanded] = useState(false);
   const [radarTab, setRadarTab] = useState<'slip' | 'rise' | 'stubborn'>('slip');
+  const [submittingWarmup, setSubmittingWarmup] = useState(false);
 
   const data = query.data;
   if (!data) return null;
@@ -221,13 +229,36 @@ export function PreClassOnStageCard({
         <View style={styles.actionRow}>
           <View style={{ flex: 1 }}>
             <Button
-              title="一键出课前热身 PDF"
+              title={submittingWarmup ? '后台生成中…' : '一键出课前热身 PDF'}
               icon="doc.richtext"
               size="sm"
+              loading={submittingWarmup}
+              disabled={submittingWarmup}
               fullWidth
               onPress={() => {
                 triggerLightHaptic();
-                onOpenChatWithPrompt(brief.warmup_prompt);
+                if (!workspaceId) {
+                  onOpenChatWithPrompt(brief.warmup_prompt);
+                  return;
+                }
+                setSubmittingWarmup(true);
+                void triggerHeadlessJob({
+                  workspaceId,
+                  jobKind: 'warmup_pdf',
+                  title: `${brief.class_name || className || '本班'} 课前热身单`,
+                  prompt: brief.warmup_prompt,
+                  className: brief.class_name || className,
+                  subject: brief.subject || undefined,
+                })
+                  .then(() => {
+                    triggerSuccessHaptic();
+                    showToast('已在后台生成课前热身单，做好后顶部横幅一键预览打印', 'success');
+                  })
+                  .catch((err) => {
+                    triggerErrorHaptic();
+                    showToast(err instanceof Error ? err.message : '后台启动失败，请重试');
+                  })
+                  .finally(() => setSubmittingWarmup(false));
               }}
             />
           </View>
