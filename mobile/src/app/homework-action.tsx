@@ -818,7 +818,7 @@ export default function HomeworkActionScreen() {
               typography.caption1,
               { color: colors.textMuted, fontVariant: ['tabular-nums'], flex: 1 },
             ]}>
-            {`智学网更新 ${latestSyncLabel} · 桌面信号 ${inboxCount} 条`}
+            {`学情数据更新 ${latestSyncLabel} · 待处理信号 ${inboxCount} 条`}
           </Text>
         </View>
 
@@ -890,7 +890,7 @@ export default function HomeworkActionScreen() {
                   ? '暂无待处理作业'
                   : '暂无作业记录'
             }
-            message="扫描智学网后，点「检测新作业」读取缺交与待订正名单。"
+            message="支持通过拍作业、粘贴成绩表、课堂实录或可选同步智学网生成作业与订正链；也可点下方检测最新记录。"
             actionLabel={statusFilter !== 'resolved' ? (detecting ? '检测中…' : '检测新作业') : undefined}
             onAction={statusFilter !== 'resolved' ? () => void handleDetectNew() : undefined}
           />

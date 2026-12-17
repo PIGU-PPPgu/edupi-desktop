@@ -223,62 +223,40 @@ export default function ArchiveScreen() {
           }}
         />
       }>
-      {/* #1 Focal Hero Card: Latest Teaching Asset Highlight (Zhixue or Asset Summary) */}
+      {/* #1 Focal Hero Card: EduPi Native Teaching Asset Vault (M124: External connectors demoted to helpers!) */}
       <Card variant="elevated" padding="lg">
         <View style={{ gap: spacing.md }}>
-          {latestZhixueSnap ? (
-            <View style={{ gap: spacing.sm }}>
-              <View style={styles.heroTopRow}>
-                <Pill label="最新学情沉淀" tone="accent" />
-                {typeof latestZhixueSnap.avg_score_rate === 'number' ? (
-                  <Pill label={`均分率 ${latestZhixueSnap.avg_score_rate}%`} tone="neutral" />
-                ) : null}
-              </View>
-              <View style={{ gap: 3 }}>
-                <Text style={[typography.title3, { color: colors.text, fontWeight: '700' }]}>
-                  {latestZhixueSnap.class_name} · {latestZhixueSnap.subject_name}（{latestZhixueSnap.month}）
-                </Text>
-                <Text numberOfLines={1} style={[typography.footnote, { color: colors.textMuted }]}>
-                  {latestZhixueSnap.reports_count} 份作业 · {latestZhixueSnap.students_count} 名学生
-                  {latestZhixueSnap.weak_points?.[0]?.title
-                    ? ` · 重点补弱：${latestZhixueSnap.weak_points[0].title}`
-                    : ''}
-                </Text>
-              </View>
-              <Button
-                title="查看学情与一键出月报 PDF"
-                icon="doc.richtext"
-                variant="primary"
-                size="sm"
-                fullWidth
-                onPress={() => {
-                  triggerLightHaptic();
-                  router.push('/zhixue' as Href);
-                }}
-              />
+          <View style={{ gap: spacing.sm }}>
+            <View style={styles.heroTopRow}>
+              <Pill label="我的教学资产库" tone="accent" />
+              {recordedClassesCount > 0 ? (
+                <Pill label={`已录 ${recordedClassesCount} 节课`} tone="neutral" />
+              ) : null}
             </View>
-          ) : (
-            <View style={{ gap: spacing.sm }}>
-              <Pill label="我的教学知识库" tone="neutral" />
+            <View style={{ gap: 3 }}>
               <Text style={[typography.title3, { color: colors.text, fontWeight: '700' }]}>
-                把每一次备课、作业与课堂观察留在手边
+                {materialsCount + memoriesCount + recordedClassesCount > 0
+                  ? `已沉淀 ${materialsCount} 份材料 · ${memoriesCount} 条教学记忆`
+                  : '把每一次备课、作业与课堂观察留在手边'}
               </Text>
-              <Text style={[typography.footnote, { color: colors.textMuted }]}>
-                连接智学网或录一节课，小派会自动帮你沉淀学情与教学记忆。
+              <Text numberOfLines={1} style={[typography.footnote, { color: colors.textMuted }]}>
+                {latestZhixueSnap
+                  ? `含已同步学情：${latestZhixueSnap.class_name} ${latestZhixueSnap.subject_name}${typeof latestZhixueSnap.avg_score_rate === 'number' ? `（均分率 ${latestZhixueSnap.avg_score_rate}%）` : ''}`
+                  : `${students.length} 名学生图谱 · ${templatesCount} 套启用版式 · 随时检索复用`}
               </Text>
-              <Button
-                title="连接智学网同步学情"
-                icon="chart.bar.doc.horizontal.fill"
-                variant="primary"
-                size="sm"
-                fullWidth
-                onPress={() => {
-                  triggerLightHaptic();
-                  router.push('/zhixue' as Href);
-                }}
-              />
             </View>
-          )}
+            <Button
+              title="打开云空间检索教学文件"
+              icon="icloud"
+              variant="primary"
+              size="sm"
+              fullWidth
+              onPress={() => {
+                triggerLightHaptic();
+                router.push('/cloud-space' as Href);
+              }}
+            />
+          </View>
 
           {/* Crisp 3-Metric Vault Strip */}
           <View style={[styles.metricRow, { borderTopColor: colors.separator }]}>
@@ -404,8 +382,29 @@ export default function ArchiveScreen() {
         </Pressable>
       </View>
 
-      {/* M84-A: Multi-Source Connection Health (Collapsed by default when healthy) */}
+      {/* M84-A / M124: External Data Source Helpers (Optional Sync Bar — Never a Primary Gate!) */}
       <SourceHealthCard workspaceId={workspaceId} />
+
+      <View style={{ gap: spacing.xs }}>
+        <SectionHeader title="可选外部数据副手" />
+        <GroupedList variant="flat">
+          <Row
+            title="智学网学情副手"
+            subtitle={
+              latestZhixueSnap
+                ? `已同步 ${latestZhixueSnap.class_name} · ${latestZhixueSnap.subject_name}（${latestZhixueSnap.month}）`
+                : '可选接入 · 同步后自动写入学生成绩轨迹与图谱'
+            }
+            icon="chart.bar.doc.horizontal.fill"
+            value={latestZhixueSnap ? '去同步' : '可选接入'}
+            chevron
+            onPress={() => {
+              triggerLightHaptic();
+              router.push('/zhixue' as Href);
+            }}
+          />
+        </GroupedList>
+      </View>
 
       {/* 3. Compact Teaching Archives (Pure Records Only — Zero Duplicates With Hero / Top Strip / Grid) */}
       <View style={{ gap: spacing.xs }}>

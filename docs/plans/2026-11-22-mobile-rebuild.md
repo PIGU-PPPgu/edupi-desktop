@@ -2879,3 +2879,17 @@
 - **未验证条件（如实记录）**：
   - 本机用户目录尚未放入真实 Apple `.p8` 密钥，因此本次执行了 `--archive-only` 完成全套原生编译、三目标 plist、严格签名与 Hermes 验真，尚未上传 `Build 110` 至 TestFlight，也未提前写入云端 `edupi.app_releases`（仍如实停在已上传的 `Build 98`）；待用户按指引放入 `.p8` 后运行 `./scripts/ios-testflight-upload.sh` 即可一次推送 `Build 110` 上线。
   - Windows 构建与安装验收继续暂停。
+
+---
+
+### M124（第一阶段 · P1）：外部数据源副手化与 EduPi 原生班务/多班统一层（EduPi 1.0.0 Build 111，2026-12-18）
+
+- **状态**：**云端统一同步层 + 移动端多页面解除外部源硬前置（零数据库破坏性迁移）；全量回归测试、`tsc --noEmit`、`eslint --max-warnings 0` 与 WorkClaw Edge 同步部署全绿并合入 `main`**。
+- **核心改动**：
+  1. 新建云端 `supabase/functions/edupi-mobile-chat/connector-sync.ts`，接通 `routes-zhixue-qb.ts` 与 `index.ts`：
+     - 手机端 `zhixue_sync` 与桌面端 `zhixue_upload_snapshot` 均自动把智学网成绩与薄弱点归一化写入统一 `student_profiles.profile.trajectory` 和 `student_events`（桌面端上传同步触发静默作业链生成）。
+     - 新增 `wslh_sync_to_edupi` 同步桥，将已绑定万事留痕的考勤/风险/行为记录幂等写入云端 `student_events`，让云端 AI 与图谱真正看见班务数据。
+     - 新增 EduPi 原生班务账本接口（`homeroom_native_summary` / `homeroom_native_record`），并在 `agent-memory-governance.ts` 严格屏蔽内部状态记录。
+  2. 修复 `classRoleRules.ts`（未绑定万事留痕不再强制降级为 `subject_only`）与 `unifiedStudents.ts` + `classes.tsx`（绑定万事留痕改为多班增量合并，不再吞掉其他 EduPi 班级）。
+  3. 解除全端外部源强绑：`homeroom.tsx` 移除「连接万事留痕，解锁全套原生班务台」拦截墙并完整启用原生班务卡/清零环/一键全勤打卡与可选副手入口；`workbench.tsx` 恢复「我的教学资产库」为第一主卡并将智学网降级为「可选外部数据副手」；`index.tsx` 快捷坞移除硬编码「智学网」并修复未绑时「进行中任务」跳错子页 Bug；`student/[id].tsx` 改为统一「学情与测验」就地切图谱；`homework-action.tsx` 解除智学网唯一文案限制。
+- **未验证条件（如实记录）**：本阶段待紧接完成 M125（P2）后合并推送 TestFlight `Build 112` 供真机验收；Windows 构建继续暂停。

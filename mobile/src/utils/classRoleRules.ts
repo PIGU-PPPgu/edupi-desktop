@@ -137,12 +137,13 @@ export function inferClassRole(params: {
 
   const inferredSubject = teachingSlots[0]?.subject?.trim() || undefined;
 
+  // M124 (P1): Never demote teachers to subject_only simply because optional WSLH is unlinked!
   if (!params.linked) {
     if (teachingSlots.length === 0 && supervisionSlots.length > 0) {
       return { role: 'supervision_only', manualOverride: false };
     }
     return {
-      role: 'subject_only',
+      role: 'homeroom_subject',
       subjectLabel: inferredSubject,
       manualOverride: false,
     };

@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 110;
+  return 111;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 111,
+    version: '1.0.0',
+    date: '2026-12-18',
+    title: '底层重构 P1：智学网与万事留痕退位为「数据副手」，EduPi 原生班务与多班名册彻底独立',
+    summary:
+      '系统性重构第一阶段（M124）：不再把外部平台作为前置门槛——未绑定万事留痕时可完整使用 EduPi 原生班务台、今日清零进度环、一键全勤打卡与班主任身份；绑定万事留痕后改为多班合并显示（不再丢失其他 EduPi 班级）并支持一键同步班务数据到云端图谱；智学网退位为可选学情副手，手机与桌面端同步的成绩自动归一化写入统一学生档案。',
+    highlights: [
+      {
+        icon: 'checkmark.shield.fill',
+        title: '原生班务完全独立，不再被绑定拦截墙卡住',
+        desc: '未接万事留痕也能点全勤打卡、看今日清零环、切换班主任身份；接入后作为副手一键同步到云端。',
+      },
+      {
+        icon: 'arrow.triangle.2.circlepath.circle',
+        title: '多班名册增量合并 + 智学网成绩自动入统一学生档案',
+        desc: '绑定万事留痕不再吞掉其他班级学生；智学网退出积累主卡与首页固定入口，同步数据自动融入统一学情。',
+      },
+    ],
+  },
   {
     build_number: 110,
     version: '1.0.0',

@@ -1,8 +1,14 @@
-import { type Href, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { useQuery } from '@tanstack/react-query';
+import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import { type SFSymbol } from 'expo-symbols';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import {
+  fetchNativeHomeroomLedgerApi,
+  recordNativeHomeroomEntryApi,
+  syncWslhToEduPiApi,
+} from '@/api/l4AndSpace';
 import {
   useWslhAttendanceQuery,
   useWslhDashboardQuery,
@@ -52,7 +58,6 @@ import {
   Button,
   Card,
   configureSpringLayout,
-  DissolveOrb,
   GroupedList,
   IconButton,
   Pill,
@@ -98,6 +103,14 @@ export default function HomeroomScreen() {
   const dutyQuery = useWslhDutyTodayQuery(wslh.linked && canManageHomeroom);
   const risksQuery = useWslhRisksQuery(wslh.linked);
   const shopQuery = useWslhShopOverviewQuery(wslh.linked);
+  // M124 (P1): EduPi native homeroom ledger so unlinked teachers get full Homeroom capabilities!
+  const nativeHomeroomQuery = useQuery({
+    queryKey: ['homeroom-native-ledger', workspaceId],
+    queryFn: () => fetchNativeHomeroomLedgerApi(workspaceId!),
+    enabled: Boolean(workspaceId) && !wslh.linked,
+    staleTime: 60_000,
+    retry: false,
+  });
 
   const [accountOpen, setAccountOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
@@ -105,14 +118,8 @@ export default function HomeroomScreen() {
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [weeklyDigestOpen, setWeeklyDigestOpen] = useState(false);
   const [showExtraHomeroomTools, setShowExtraHomeroomTools] = useState(false);
-  const [tabFocused, setTabFocused] = useState(true);
-
-  useFocusEffect(
-    useCallback(() => {
-      setTabFocused(true);
-      return () => setTabFocused(false);
-    }, []),
-  );
+  const [submittingNativeAtt, setSubmittingNativeAtt] = useState(false);
+  const [syncingWslhBridge, setSyncingWslhBridge] = useState(false);
 
   // Top 6 + Tier 1 Native Wslh Sheets
   const routeParams = useLocalSearchParams<{ open?: string }>();
@@ -184,23 +191,30 @@ export default function HomeroomScreen() {
   }, []);
 
   const attendanceSubmitted = useMemo(
-    () => (Array.isArray(attQuery.data) ? attQuery.data : []).some((r) => r.submitted === true),
-    [attQuery.data],
+    () =>
+      wslh.linked
+        ? (Array.isArray(attQuery.data) ? attQuery.data : []).some((r) => r.submitted === true)
+        : Boolean(nativeHomeroomQuery.data?.attendance_submitted),
+    [attQuery.data, nativeHomeroomQuery.data?.attendance_submitted, wslh.linked],
   );
   const activeRisksCount = useMemo(
-    () => (risksQuery.data ?? []).filter((r) => r.status !== 'closed').length,
-    [risksQuery.data],
+    () =>
+      wslh.linked
+        ? (risksQuery.data ?? []).filter((r) => r.status !== 'closed').length
+        : (nativeHomeroomQuery.data?.open_risks_count ?? 0),
+    [nativeHomeroomQuery.data?.open_risks_count, risksQuery.data, wslh.linked],
   );
 
   useEffect(() => {
-    setTabBadgeCount('homeroom', wslh.linked ? activeRisksCount : 0);
-  }, [activeRisksCount, wslh.linked]);
+    setTabBadgeCount('homeroom', activeRisksCount);
+  }, [activeRisksCount]);
   const dutyStatusLabel = useMemo(() => {
+    if (!wslh.linked) return '待验收';
     if (!dutyQuery.data?.configured) return '未排班';
     if (dutyQuery.data.todayLog?.result === 'qualified') return '已验收';
     if (dutyQuery.data.todayLog?.result === 'rework') return '待返工';
     return '待验收';
-  }, [dutyQuery.data]);
+  }, [dutyQuery.data, wslh.linked]);
 
   const dailyClearance = useMemo(
     () =>
@@ -208,8 +222,8 @@ export default function HomeroomScreen() {
         canManageHomeroom,
         attendanceSubmitted,
         dutyStatusLabel,
-        pendingRisksAndFollowups: (dashQuery.data?.openFollowups ?? 0) + activeRisksCount,
-        pendingShopOrders: shopQuery.data?.pendingOrders ?? 0,
+        pendingRisksAndFollowups: (wslh.linked ? (dashQuery.data?.openFollowups ?? 0) : 0) + activeRisksCount,
+        pendingShopOrders: wslh.linked ? (shopQuery.data?.pendingOrders ?? 0) : 0,
       }),
     [
       activeRisksCount,
@@ -218,11 +232,64 @@ export default function HomeroomScreen() {
       dashQuery.data?.openFollowups,
       dutyStatusLabel,
       shopQuery.data?.pendingOrders,
+      wslh.linked,
     ],
   );
 
+  const handleNativeQuickAttendance = async () => {
+    if (!workspaceId || submittingNativeAtt) return;
+    setSubmittingNativeAtt(true);
+    try {
+      await recordNativeHomeroomEntryApi(workspaceId, {
+        op: 'submit_attendance',
+        dateIso: todayIso,
+        absentNames: [],
+        lateNames: [],
+        note: '全班到齐（EduPi 原生考勤）',
+      });
+      await nativeHomeroomQuery.refetch();
+      triggerSuccessHaptic();
+      showToast('今日全勤考勤已记录到云端档案', 'success');
+    } catch {
+      showToast('考勤提交失败，请重试', 'error');
+    } finally {
+      setSubmittingNativeAtt(false);
+    }
+  };
+
+  const handleSyncWslhToCloud = async () => {
+    if (!workspaceId || !wslh.linked || syncingWslhBridge) return;
+    setSyncingWslhBridge(true);
+    try {
+      const openRisks = (risksQuery.data ?? [])
+        .filter((r) => r.status !== 'closed')
+        .slice(0, 30)
+        .map((r) => ({
+          id: r._id || r.id,
+          student_name: r.studentName || '学生',
+          title: r.title || r.type || '风险跟进',
+          level: r.level || 'normal',
+          status: r.status || 'open',
+        }));
+      const res = await syncWslhToEduPiApi(workspaceId, {
+        className: wslh.activeClassName || undefined,
+        dateIso: todayIso,
+        risks: openRisks,
+      });
+      triggerSuccessHaptic();
+      showToast(`已同步 ${res.syncedEvents} 条班务记录至 EduPi 云端图谱`, 'success');
+    } catch {
+      showToast('班务副手同步失败，请稍后重试', 'error');
+    } finally {
+      setSyncingWslhBridge(false);
+    }
+  };
+
   const handleRefresh = async () => {
-    if (!wslh.linked) return;
+    if (!wslh.linked) {
+      await Promise.all([dashboardQuery.refetch(), nativeHomeroomQuery.refetch()]);
+      return;
+    }
     await Promise.all([
       dashQuery.refetch(),
       attQuery.refetch(),
@@ -255,11 +322,10 @@ export default function HomeroomScreen() {
     wslh.linked,
   ]);
 
-  // M122: Keep iOS WidgetKit Homeroom Clearance state synchronized via App Group
+  // M122 / M124: Keep iOS WidgetKit Homeroom Clearance state synchronized (native OR helper!)
   useEffect(() => {
-    if (!wslh.linked) return;
     patchEduPiWidgetSnapshot(buildWidgetHomeroomFields(dailyClearance));
-  }, [dailyClearance, wslh.linked]);
+  }, [dailyClearance]);
 
   const homeroomFocal = useMemo(() => {
     if (!wslh.linked) {
@@ -375,6 +441,26 @@ export default function HomeroomScreen() {
                     {classRole.badgeLabel}
                   </Text>
                   <SymbolIcon name="chevron.down" size={9} color={colors.textDim} />
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="同步万事留痕班务数据到云端图谱"
+                  disabled={syncingWslhBridge}
+                  onPress={() => void handleSyncWslhToCloud()}
+                  style={[
+                    styles.classPill,
+                    {
+                      backgroundColor: colors.accentSoft,
+                      borderColor: colors.accentBorder,
+                      borderRadius: radii.pill,
+                      opacity: syncingWslhBridge ? 0.6 : 1,
+                    },
+                  ]}>
+                  <SymbolIcon name="arrow.triangle.2.circlepath" size={10} color={colors.accent} />
+                  <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+                    {syncingWslhBridge ? '同步中…' : '同步云端'}
+                  </Text>
                 </Pressable>
               </View>
 
@@ -1043,27 +1129,109 @@ export default function HomeroomScreen() {
           </View>
         ) : (
           <View style={{ gap: spacing.lg }}>
-            <Card variant="tinted">
-              <View style={styles.unlinkedCard}>
-                <DissolveOrb state="idle" size={88} dots={64} interactive paused={!tabFocused} />
-                <Text style={[typography.title3, { color: colors.text, textAlign: 'center' }]}>
-                  连接万事留痕，解锁全套原生班务台
-                </Text>
-                <Text
+            {/* M124 (P1): Full Native EduPi Homeroom Workspace (Zero External Bind Gate!) */}
+            <View style={{ gap: spacing.md }}>
+              <View style={styles.topRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="切换本班教师身份"
+                  onPress={() => {
+                    triggerLightHaptic();
+                    setRoleSheetOpen(true);
+                  }}
                   style={[
-                    typography.footnote,
-                    { color: colors.textMuted, textAlign: 'center', maxWidth: 290 },
+                    styles.classPill,
+                    {
+                      backgroundColor: colors.surfaceSoft,
+                      borderColor: colors.border,
+                      borderRadius: radii.pill,
+                    },
                   ]}>
-                  绑定后与微信小程序实时共享名册、考勤、积分、作业、值日、体考、座位表、成绩与风险台账。
-                </Text>
-                <Button
-                  title="立即绑定万事留痕"
-                  icon="link"
-                  onPress={() => setConnectOpen(true)}
-                  fullWidth
-                />
+                  <SymbolIcon name="person.text.rectangle" size={11} color={colors.accent} />
+                  <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                    {classRole.badgeLabel}
+                  </Text>
+                  <SymbolIcon name="chevron.down" size={9} color={colors.textDim} />
+                </Pressable>
+                <Pill label="EduPi 原生班务" tone="accent" size="sm" />
               </View>
-            </Card>
+
+              <Card variant="elevated" padding="lg">
+                <View style={{ gap: spacing.md }}>
+                  <View style={styles.focalHeaderRow}>
+                    <Pill
+                      label={attendanceSubmitted ? '今日考勤已完成' : '原生班务就绪'}
+                      tone="accent"
+                    />
+                    <Text style={[typography.caption1, { color: colors.textDim }]}>
+                      {todayIso.slice(5)}
+                    </Text>
+                  </View>
+                  <View style={{ gap: 4 }}>
+                    <Text style={[typography.title3, { color: colors.text, fontWeight: '700' }]}>
+                      {canManageHomeroom && !attendanceSubmitted
+                        ? '今日考勤尚未打卡，点一下记录全班出勤'
+                        : activeRisksCount > 0
+                          ? `当前有 ${activeRisksCount} 项班级关注事项待跟进`
+                          : '今日班务平稳，随时记录课堂观察或值日积分'}
+                    </Text>
+                    <Text style={[typography.footnote, { color: colors.textMuted }]}>
+                      所有记录直接沉淀到 EduPi 统一学生档案与知识图谱，无需绑定任何第三方小程序。
+                    </Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', gap: spacing.sm }}>
+                    {canManageHomeroom && !attendanceSubmitted ? (
+                      <Button
+                        title={submittingNativeAtt ? '打卡中…' : '一键全勤打卡'}
+                        icon="checkmark.circle.fill"
+                        variant="primary"
+                        size="sm"
+                        loading={submittingNativeAtt}
+                        style={{ flex: 1 }}
+                        onPress={() => void handleNativeQuickAttendance()}
+                      />
+                    ) : (
+                      <Button
+                        title="记一条学生观察"
+                        icon="note.text.badge.plus"
+                        variant="primary"
+                        size="sm"
+                        style={{ flex: 1 }}
+                        onPress={() => {
+                          triggerLightHaptic();
+                          setObsOpen(true);
+                        }}
+                      />
+                    )}
+                    <Button
+                      title="开始录课"
+                      icon="waveform.path.ecg"
+                      variant="secondary"
+                      size="sm"
+                      onPress={() => {
+                        triggerLightHaptic();
+                        router.push('/classroom-live' as Href);
+                      }}
+                    />
+                  </View>
+                </View>
+              </Card>
+
+              <HomeroomClearanceRingCard
+                clearance={dailyClearance}
+                onPressItem={(id) => {
+                  if (id === 'attendance') {
+                    void handleNativeQuickAttendance();
+                  } else if (id === 'duty') {
+                    router.push({ pathname: '/classroom-studio', params: { tab: 'duty' } } as unknown as Href);
+                  } else if (id === 'risks') {
+                    setCareRadarOpen(true);
+                  } else if (id === 'shop') {
+                    router.push({ pathname: '/classroom-studio', params: { tab: 'points' } } as unknown as Href);
+                  }
+                }}
+              />
+            </View>
 
             <View style={{ gap: spacing.xs }}>
               <SectionHeader
@@ -1200,6 +1368,21 @@ export default function HomeroomScreen() {
                   icon="calendar"
                   chevron
                   onPress={() => router.push('/schedule' as Href)}
+                />
+              </GroupedList>
+            </View>
+
+            {/* M124 (P1): Optional External Helper Entry (Quiet Footer — Never a Gate!) */}
+            <View style={{ gap: spacing.xs }}>
+              <SectionHeader title="可选数据副手" />
+              <GroupedList variant="flat">
+                <Row
+                  title="万事留痕数据副手（可选）"
+                  subtitle="如果您同时使用万事留痕小程序，可接入并同步考勤与台账"
+                  icon="arrow.triangle.2.circlepath"
+                  value="可选接入"
+                  chevron
+                  onPress={() => setConnectOpen(true)}
                 />
               </GroupedList>
             </View>
@@ -1349,5 +1532,11 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  focalHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
   },
 });

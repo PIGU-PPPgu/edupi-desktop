@@ -5,6 +5,7 @@
 
 import { ApiError, json, type requireWorkspaceAdmin } from "../_shared/http.ts";
 import { applyClassroomProfileFeedback } from "./classroom-adaptive.ts";
+import { syncZhixueSnapshotIntoUnifiedProfiles } from "./connector-sync.ts";
 import { decryptCredentialRecord, encryptCredentialRecord } from "./crypto-quota.ts";
 import { generateZhixueMonthlyReportPack } from "./harness.ts";
 import {
@@ -510,6 +511,16 @@ export async function handleZhixueQbPost(
         })
         .eq("workspace_id", context.workspaceId)
         .eq("connector_id", "zhixue");
+      let unifiedSync = { matchedProfiles: 0, upsertedEvents: 0 };
+      try {
+        unifiedSync = await syncZhixueSnapshotIntoUnifiedProfiles(
+          context.adminDb,
+          context.workspaceId,
+          saved,
+        );
+      } catch {
+        // non-fatal
+      }
       let autoChains = { createdCount: 0, totalChains: 0, latestTitle: null as string | null };
       try {
         autoChains = await syncZhixueHomeworkChainsForWorkspace(context.adminDb, context.workspaceId, {
@@ -525,6 +536,8 @@ export async function handleZhixueQbPost(
         available_classes: synced.discoveredClasses,
         available_months: synced.availableMonths,
         l4_chains_created: autoChains.createdCount,
+        unified_profiles_synced: unifiedSync.matchedProfiles,
+        unified_events_synced: unifiedSync.upsertedEvents,
         ...(emptyHint ? { notice: `${saved.class_name} ${saved.month} 暂无已发布作业${emptyHint}` } : {}),
         external_send: false,
       });
@@ -675,11 +688,23 @@ export async function handleZhixueQbPost(
     if (desktopToken || prevCreds.token) {
       await autoClearZhixueReauthSignalsCloud(context.adminDb, context.workspaceId, nowIso).catch(() => 0);
     }
+    // M124 (P1): Desktop Zhixue uploads also normalize into unified student profiles & trigger silent homework chains
+    const unifiedSync = await syncZhixueSnapshotIntoUnifiedProfiles(
+      context.adminDb,
+      context.workspaceId,
+      saved,
+    ).catch(() => ({ matchedProfiles: 0, upsertedEvents: 0 }));
+    await syncZhixueHomeworkChainsForWorkspace(context.adminDb, context.workspaceId, {
+      maxReports: 3,
+      sendPush: false,
+    }).catch(() => {});
     return json({
       ok: true,
       snapshot_key: saved.snapshot_key,
       reports_count: saved.reports_count,
       students_count: saved.students_count,
+      unified_profiles_synced: unifiedSync.matchedProfiles,
+      unified_events_synced: unifiedSync.upsertedEvents,
       snapshot: buildZhixueClassAnalytics(saved),
       external_send: false,
     });

@@ -651,7 +651,7 @@ export default function ClassesScreen() {
         </ScrollView>
       ) : null}
 
-      {!isWslhPrimary && classes.length > 1 ? (
+      {classes.length > 1 ? (
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}

@@ -262,6 +262,12 @@ import {
   saveClassroomTeacherProfileMeta,
 } from "./classroom-adaptive.ts";
 import {
+  readNativeHomeroomLedger,
+  recordNativeHomeroomEntry,
+  syncWslhSnapshotToEduPiDb,
+  type WslhSyncPayload,
+} from "./connector-sync.ts";
+import {
   PROACTIVE_DAILY_MAX_NOTIFICATIONS,
   getProactiveBeijingParts,
   isExplicitUserScheduledReminder,
@@ -3770,6 +3776,23 @@ async function handleGet(request: Request): Promise<Response> {
     return json({ ok: true, prescription, external_send: false });
   }
 
+  if (mode === "homeroom_native_summary") {
+    const ledger = await readNativeHomeroomLedger(context.adminDb, context.workspaceId);
+    const todayIso = getProactiveBeijingParts(Date.now()).isoDate;
+    const todayAttendance = ledger.attendance_by_date[todayIso] || null;
+    const openRisks = ledger.risks.filter((r) => r.status === "open");
+    return json({
+      ok: true,
+      today_iso: todayIso,
+      attendance_submitted: Boolean(todayAttendance),
+      today_attendance: todayAttendance,
+      open_risks_count: openRisks.length,
+      open_risks: openRisks.slice(0, 20),
+      updated_at: ledger.updated_at,
+      external_send: false,
+    });
+  }
+
   if (mode === "proactive_transparency") {
     const nowMs = Date.now();
     const bj = getProactiveBeijingParts(nowMs);
@@ -6711,6 +6734,43 @@ async function handlePost(request: Request): Promise<Response> {
       cloudCfg,
     });
     return json(result);
+  }
+
+  if (action === "homeroom_native_record") {
+    const rawOp = text(body.op, 32);
+    if (rawOp !== "submit_attendance" && rawOp !== "create_risk" && rawOp !== "resolve_risk") {
+      throw new ApiError(400, "invalid_request", "不支持的原生班务操作");
+    }
+    const ledger = await recordNativeHomeroomEntry({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      op: rawOp,
+      dateIso: text(body.date_iso, 16) || undefined,
+      className: text(body.class_name, 80) || undefined,
+      absentNames: Array.isArray(body.absent_names)
+        ? body.absent_names.map((x) => String(x || "").trim()).filter(Boolean)
+        : undefined,
+      lateNames: Array.isArray(body.late_names)
+        ? body.late_names.map((x) => String(x || "").trim()).filter(Boolean)
+        : undefined,
+      studentName: text(body.student_name, 80) || undefined,
+      title: text(body.title, 120) || undefined,
+      note: text(body.note, 240) || undefined,
+      riskId: text(body.risk_id, 64) || undefined,
+    });
+    return json({ ok: true, ledger, external_send: false });
+  }
+
+  if (action === "wslh_sync_to_edupi") {
+    const payload: WslhSyncPayload = {
+      class_name: text(body.class_name, 80) || undefined,
+      date_iso: text(body.date_iso, 16) || undefined,
+      absences: Array.isArray(body.absences) ? (body.absences as WslhSyncPayload["absences"]) : [],
+      risks: Array.isArray(body.risks) ? (body.risks as WslhSyncPayload["risks"]) : [],
+      behaviors: Array.isArray(body.behaviors) ? (body.behaviors as WslhSyncPayload["behaviors"]) : [],
+    };
+    const res = await syncWslhSnapshotToEduPiDb(context.adminDb, context.workspaceId, payload);
+    return json({ ok: true, ...res, external_send: false });
   }
 
   if (action === "proactive_rule_mutate") {
