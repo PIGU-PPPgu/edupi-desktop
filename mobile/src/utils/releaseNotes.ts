@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 108;
+  return 109;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 109,
+    version: '1.0.0',
+    date: '2026-12-17',
+    title: 'iOS 桌面与锁屏小组件联动「今日进度环、课序与班务四项清零」',
+    summary:
+      '不打开 App 也能掌握全天节奏：首页今日进度环、课节进度胶囊与班务四项清零状态现已实时写入 App Group 共享快照，桌面小/中号与锁屏圆形/矩形小组件原生渲染今日进度环、已上课节数与放学前班务缺口，轻点缺口直达考勤、值日、跟进或奖品核销页面。',
+    highlights: [
+      {
+        icon: 'chart.pie.fill',
+        title: '桌面与锁屏新增「今日教学进度环」小组件（含锁屏圆形环）',
+        desc: '主屏小/中号与锁屏圆形小组件实时显示今日完成百分比与课节推进胶囊条。',
+      },
+      {
+        icon: 'checkmark.seal.fill',
+        title: '班务四项清零实时上桌面，缺哪项轻点直达',
+        desc: '考勤、值日、跟进、奖品清零进度自动同步至「今日课表」与「班务脉搏」小组件。',
+      },
+    ],
+  },
   {
     build_number: 108,
     version: '1.0.0',

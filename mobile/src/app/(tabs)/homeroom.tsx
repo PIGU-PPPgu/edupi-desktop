@@ -46,6 +46,8 @@ import type { HomeroomQuickTileId } from '@/api/workspaceUiConfig';
 import { useTheme } from '@/theme';
 import { setTabBadgeCount } from '@/utils/tabScrollToTop';
 import { computeHomeroomDailyClearance } from '@/utils/homeroomCloseoutMetrics';
+import { patchEduPiWidgetSnapshot } from '@/utils/queryCachePersist';
+import { buildWidgetHomeroomFields } from '@/utils/widgetSnapshotBuilder';
 import {
   Button,
   Card,
@@ -252,6 +254,12 @@ export default function HomeroomScreen() {
     uiCfg.config.homeroom_quick_tiles,
     wslh.linked,
   ]);
+
+  // M122: Keep iOS WidgetKit Homeroom Clearance state synchronized via App Group
+  useEffect(() => {
+    if (!wslh.linked) return;
+    patchEduPiWidgetSnapshot(buildWidgetHomeroomFields(dailyClearance));
+  }, [dailyClearance, wslh.linked]);
 
   const homeroomFocal = useMemo(() => {
     if (!wslh.linked) {

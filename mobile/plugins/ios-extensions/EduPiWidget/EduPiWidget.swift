@@ -42,6 +42,17 @@ struct EduPiWidgetSnapshot: Codable {
   let aiRunningStep: String?
   let aiRunningSessionId: String?
   let aiLastFileName: String?
+  // M122: Synced Today Progress Ring & Homeroom Daily Clearance
+  let todayRingPercent: Int?
+  let todayClassesDone: Int?
+  let todayClassesTotal: Int?
+  let todaySummaryText: String?
+  let homeroomDoneCount: Int?
+  let homeroomTotalCount: Int?
+  let homeroomAllClear: Bool?
+  let homeroomSummaryText: String?
+  let homeroomNextGapLabel: String?
+  let homeroomNextGapUrl: String?
 }
 
 struct EduPiEntry: TimelineEntry {
@@ -69,7 +80,17 @@ private func loadEduPiSnapshot() -> EduPiWidgetSnapshot {
     aiRunningTitle: nil,
     aiRunningStep: nil,
     aiRunningSessionId: nil,
-    aiLastFileName: nil
+    aiLastFileName: nil,
+    todayRingPercent: nil,
+    todayClassesDone: nil,
+    todayClassesTotal: nil,
+    todaySummaryText: nil,
+    homeroomDoneCount: nil,
+    homeroomTotalCount: nil,
+    homeroomAllClear: nil,
+    homeroomSummaryText: nil,
+    homeroomNextGapLabel: nil,
+    homeroomNextGapUrl: nil
   )
   guard let container = FileManager.default.containerURL(
     forSecurityApplicationGroupIdentifier: edupiAppGroup
@@ -139,7 +160,34 @@ private struct EduPiWidgetTheme {
   }
 }
 
-// MARK: - Widget 1: 今日课表与待办 (Small / Medium / Lock Screen Rectangular)
+// M122: Reusable Pure-SwiftUI Mini Progress Ring for Home & Lock Screen Widgets
+private struct EduPiMiniRingView: View {
+  let percent: Int
+  let tint: Color
+  let size: CGFloat
+  let lineWidth: CGFloat
+
+  var body: some View {
+    let clamped = min(100, max(0, percent))
+    let ratio = Double(clamped) / 100.0
+    ZStack {
+      Circle()
+        .stroke(tint.opacity(0.18), lineWidth: lineWidth)
+      Circle()
+        .trim(from: 0, to: ratio)
+        .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+        .rotationEffect(.degrees(-90))
+      Text("\(clamped)%")
+        .font(.system(size: max(8, size * 0.27), weight: .bold, design: .rounded))
+        .foregroundColor(.primary)
+        .minimumScaleFactor(0.6)
+        .lineLimit(1)
+    }
+    .frame(width: size, height: size)
+  }
+}
+
+// MARK: - Widget 1: 今日课表与待办 (Small / Medium / Lock Screen Circular & Rectangular)
 
 struct EduPiTodayWidgetView: View {
   @Environment(\.widgetFamily) var family
@@ -148,20 +196,47 @@ struct EduPiTodayWidgetView: View {
 
   var body: some View {
     let theme = EduPiWidgetTheme(scheme: scheme)
+    let ringPct = entry.snapshot.todayRingPercent ?? 0
+    let ringTint = ringPct >= 100 ? theme.success : theme.accent
+    let classesDone = entry.snapshot.todayClassesDone ?? 0
+    let classesTotal = entry.snapshot.todayClassesTotal ?? (entry.snapshot.todayClasses?.count ?? 0)
     switch family {
+    case .accessoryCircular:
+      ZStack {
+        Circle()
+          .stroke(Color.primary.opacity(0.22), lineWidth: 4.5)
+        Circle()
+          .trim(from: 0, to: Double(min(100, max(0, ringPct))) / 100.0)
+          .stroke(Color.primary, style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
+          .rotationEffect(.degrees(-90))
+        VStack(spacing: 0) {
+          Text("\(ringPct)%")
+            .font(.system(size: 13, weight: .heavy, design: .rounded))
+          if classesTotal > 0 {
+            Text("\(classesDone)/\(classesTotal)节")
+              .font(.system(size: 8.5, weight: .semibold))
+              .foregroundStyle(.secondary)
+          }
+        }
+      }
+      .padding(3)
+      .widgetURL(URL(string: "edupi://"))
+
     case .accessoryRectangular:
       VStack(alignment: .leading, spacing: 2) {
         HStack(spacing: 4) {
           Image(systemName: "sparkles")
             .font(.system(size: 10, weight: .bold))
-          Text(entry.snapshot.phaseLabel ?? "EduPi")
+          Text(entry.snapshot.todayRingPercent != nil
+            ? "\(entry.snapshot.phaseLabel ?? "今日") · \(ringPct)%"
+            : (entry.snapshot.phaseLabel ?? "EduPi"))
             .font(.caption2.bold())
         }
         .foregroundStyle(.secondary)
         Text(entry.snapshot.nextClassTitle ?? "今日无排课")
           .font(.headline)
           .lineLimit(1)
-        Text(entry.snapshot.topTaskTitle ?? "")
+        Text(entry.snapshot.homeroomSummaryText ?? entry.snapshot.topTaskTitle ?? "")
           .font(.caption)
           .lineLimit(1)
           .foregroundStyle(.secondary)
@@ -179,13 +254,17 @@ struct EduPiTodayWidgetView: View {
             .background(theme.accent.opacity(0.14))
             .clipShape(Capsule())
           Spacer()
-          Image(systemName: "waveform.circle.fill")
-            .font(.system(size: 16))
-            .foregroundColor(theme.accent)
+          if entry.snapshot.todayRingPercent != nil {
+            EduPiMiniRingView(percent: ringPct, tint: ringTint, size: 32, lineWidth: 3.5)
+          } else {
+            Image(systemName: "waveform.circle.fill")
+              .font(.system(size: 16))
+              .foregroundColor(theme.accent)
+          }
         }
         Spacer(minLength: 2)
         Text(entry.snapshot.nextClassTitle ?? "今日无排课")
-          .font(.system(size: 15, weight: .bold))
+          .font(.system(size: 14.5, weight: .bold))
           .lineLimit(2)
           .foregroundColor(.primary)
         Text(entry.snapshot.nextClassSub ?? "轻点打开 EduPi")
@@ -194,11 +273,22 @@ struct EduPiTodayWidgetView: View {
           .foregroundColor(.secondary)
         Divider()
         HStack {
-          Text("待办 \(entry.snapshot.pendingTaskCount ?? 0)")
-            .font(.caption2.weight(.semibold))
-            .foregroundColor(.secondary)
+          if classesTotal > 0 {
+            Text("课 \(classesDone)/\(classesTotal)")
+              .font(.caption2.weight(.semibold))
+              .foregroundColor(.secondary)
+          } else {
+            Text("待办 \(entry.snapshot.pendingTaskCount ?? 0)")
+              .font(.caption2.weight(.semibold))
+              .foregroundColor(.secondary)
+          }
           Spacer()
-          if (entry.snapshot.absentToday ?? 0) > 0 {
+          if (entry.snapshot.homeroomTotalCount ?? 0) > 0 {
+            let hrClear = entry.snapshot.homeroomAllClear == true
+            Text("班务 \(entry.snapshot.homeroomDoneCount ?? 0)/\(entry.snapshot.homeroomTotalCount ?? 0)")
+              .font(.caption2.bold())
+              .foregroundColor(hrClear ? theme.success : theme.warmOrange)
+          } else if (entry.snapshot.absentToday ?? 0) > 0 {
             Text("缺勤 \(entry.snapshot.absentToday ?? 0)")
               .font(.caption2.bold())
               .foregroundColor(theme.warmOrange)
@@ -213,17 +303,30 @@ struct EduPiTodayWidgetView: View {
     default:
       VStack(alignment: .leading, spacing: 8) {
         HStack(spacing: 8) {
-          Text(entry.snapshot.phaseLabel ?? "今日节奏")
-            .font(.caption.bold())
-            .foregroundColor(theme.accent)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(theme.accent.opacity(0.14))
-            .clipShape(Capsule())
-          Text(entry.snapshot.className ?? "EduPi")
-            .font(.caption)
-            .foregroundColor(.secondary)
-            .lineLimit(1)
+          if entry.snapshot.todayRingPercent != nil {
+            EduPiMiniRingView(percent: ringPct, tint: ringTint, size: 34, lineWidth: 3.5)
+          }
+          VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+              Text(entry.snapshot.phaseLabel ?? "今日节奏")
+                .font(.caption2.bold())
+                .foregroundColor(theme.accent)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(theme.accent.opacity(0.14))
+                .clipShape(Capsule())
+              Text(entry.snapshot.className ?? "EduPi")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+            }
+            if let summary = entry.snapshot.todaySummaryText, !summary.isEmpty {
+              Text(summary)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+            }
+          }
           Spacer()
           Link(destination: URL(string: "edupi://chat?call=realtime")!) {
             HStack(spacing: 4) {
@@ -240,28 +343,60 @@ struct EduPiTodayWidgetView: View {
           }
         }
 
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 3) {
           Text(entry.snapshot.nextClassTitle ?? "今日无排课")
-            .font(.system(size: 16, weight: .bold))
+            .font(.system(size: 15.5, weight: .bold))
             .lineLimit(1)
-          Text(entry.snapshot.nextClassSub ?? "")
-            .font(.caption)
-            .foregroundColor(.secondary)
-            .lineLimit(1)
+          if let todayList = entry.snapshot.todayClasses, !todayList.isEmpty {
+            HStack(spacing: 4) {
+              ForEach(Array(todayList.prefix(8).enumerated()), id: \.offset) { _, cls in
+                let isCurrent = cls.status == "current"
+                let isDone = cls.status == "done"
+                Capsule()
+                  .fill(isCurrent ? theme.accent : (isDone ? theme.success.opacity(0.75) : Color.secondary.opacity(0.25)))
+                  .frame(width: isCurrent ? 18 : 10, height: 4)
+              }
+              Spacer()
+              Text(entry.snapshot.nextClassSub ?? "")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+            }
+          } else {
+            Text(entry.snapshot.nextClassSub ?? "")
+              .font(.caption)
+              .foregroundColor(.secondary)
+              .lineLimit(1)
+          }
         }
 
         Divider()
 
         HStack(spacing: 10) {
-          Image(systemName: "checkmark.circle")
-            .font(.system(size: 13))
-            .foregroundColor(theme.accent)
-          Text(entry.snapshot.topTaskTitle ?? "暂无待办任务")
-            .font(.caption)
-            .lineLimit(1)
-            .foregroundColor(.primary)
+          if let hrSummary = entry.snapshot.homeroomSummaryText, !hrSummary.isEmpty {
+            let hrClear = entry.snapshot.homeroomAllClear == true
+            Link(destination: URL(string: entry.snapshot.homeroomNextGapUrl ?? "edupi://homeroom")!) {
+              HStack(spacing: 4) {
+                Image(systemName: hrClear ? "checkmark.seal.fill" : "exclamationmark.circle.fill")
+                  .font(.system(size: 11))
+                  .foregroundColor(hrClear ? theme.success : theme.warmOrange)
+                Text(hrSummary)
+                  .font(.caption2.bold())
+                  .foregroundColor(hrClear ? theme.success : theme.warmOrange)
+                  .lineLimit(1)
+              }
+            }
+          } else {
+            Image(systemName: "checkmark.circle")
+              .font(.system(size: 13))
+              .foregroundColor(theme.accent)
+            Text(entry.snapshot.topTaskTitle ?? "暂无待办任务")
+              .font(.caption)
+              .lineLimit(1)
+              .foregroundColor(.primary)
+          }
           Spacer()
-          Text("\(entry.snapshot.pendingTaskCount ?? 0) 项")
+          Text("待办 \(entry.snapshot.pendingTaskCount ?? 0) 项")
             .font(.caption2.bold())
             .foregroundColor(.secondary)
         }
@@ -448,6 +583,15 @@ struct EduPiScheduleBoardWidgetView: View {
             .lineLimit(1)
         }
         Spacer()
+        if (entry.snapshot.todayClassesTotal ?? 0) > 0 {
+          Text("已上 \(entry.snapshot.todayClassesDone ?? 0)/\(entry.snapshot.todayClassesTotal ?? 0)")
+            .font(.system(size: 10, weight: .bold))
+            .foregroundColor(theme.accent)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(theme.accent.opacity(0.12))
+            .clipShape(Capsule())
+        }
         Link(destination: URL(string: "edupi://schedule")!) {
           Text("完整课表 →")
             .font(.caption2.bold())
@@ -594,9 +738,16 @@ struct EduPiClassPulseWidgetView: View {
           .foregroundColor(.secondary)
         Spacer(minLength: 2)
         HStack {
-          Text("关注 \(focusText)")
-            .font(.caption2.bold())
-            .foregroundColor(theme.warmOrange)
+          if (entry.snapshot.homeroomTotalCount ?? 0) > 0 {
+            let hrClear = entry.snapshot.homeroomAllClear == true
+            Text("班务 \(entry.snapshot.homeroomDoneCount ?? 0)/\(entry.snapshot.homeroomTotalCount ?? 0)")
+              .font(.caption2.bold())
+              .foregroundColor(hrClear ? theme.success : theme.warmOrange)
+          } else {
+            Text("关注 \(focusText)")
+              .font(.caption2.bold())
+              .foregroundColor(theme.warmOrange)
+          }
           Spacer()
           Text("缺勤 \(entry.snapshot.absentToday ?? 0)")
             .font(.caption2)
@@ -639,7 +790,24 @@ struct EduPiClassPulseWidgetView: View {
             .tint(theme.accent)
         }
 
-        if let rep = entry.snapshot.zhixueLatestReport, !rep.isEmpty {
+        if let hrSummary = entry.snapshot.homeroomSummaryText, !hrSummary.isEmpty {
+          let hrClear = entry.snapshot.homeroomAllClear == true
+          Link(destination: URL(string: entry.snapshot.homeroomNextGapUrl ?? "edupi://homeroom")!) {
+            HStack(spacing: 5) {
+              Image(systemName: hrClear ? "checkmark.circle.fill" : "clock.badge.exclamationmark")
+                .font(.system(size: 11))
+                .foregroundColor(hrClear ? theme.success : theme.warmOrange)
+              Text(entry.snapshot.homeroomNextGapLabel ?? hrSummary)
+                .font(.caption2.bold())
+                .foregroundColor(hrClear ? theme.success : theme.warmOrange)
+                .lineLimit(1)
+              Spacer()
+              Text(hrClear ? "今日全清" : "去处理 →")
+                .font(.caption2.bold())
+                .foregroundColor(theme.accent)
+            }
+          }
+        } else if let rep = entry.snapshot.zhixueLatestReport, !rep.isEmpty {
           Text("最近作业：\(rep)")
             .font(.caption2)
             .foregroundColor(.secondary)
@@ -1083,8 +1251,8 @@ struct EduPiTodayWidget: Widget {
       EduPiTodayWidgetView(entry: entry)
     }
     .configurationDisplayName("今日课表与待办")
-    .description("随时掌握下一节课、待办事项，并一键发起实时语音。")
-    .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular])
+    .description("随时掌握今日教学进度环、下一节课、班务清零进度，并一键发起实时语音。")
+    .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular])
   }
 }
 
