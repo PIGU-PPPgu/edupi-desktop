@@ -174,6 +174,42 @@ async function mutateEvent(request: Request): Promise<Response> {
     const recordRow = result.record && typeof result.record === "object" && !Array.isArray(result.record)
       ? result.record as Record<string, unknown>
       : null;
+    if (recordRow && result.replayed !== true) {
+      try {
+        const evtId = String(recordRow.event_id || reqId || "").slice(0, 80);
+        const labels = Array.isArray(recordRow.student_labels)
+          ? (recordRow.student_labels as unknown[]).map((x) => String(x || "").trim()).filter(Boolean)
+          : [];
+        const summaryText = String(recordRow.summary || "").trim();
+        const topicText = String(recordRow.topic || recordRow.canonical_topic || "").trim();
+        if (evtId && summaryText) {
+          await db.from("l5_signal_inbox").upsert(
+            {
+              signal_id: `sig_evt_${evtId.replace(/[^A-Za-z0-9]/g, "").slice(0, 16)}`,
+              workspace_id: workspaceId,
+              source_kind: "manual_clip",
+              source_ref: `student_event_recorded:${evtId}`.slice(0, 160),
+              title: `${labels.slice(0, 2).join("、") || "学生"} ${topicText || "新动态记录"}`.slice(0, 160),
+              summary: summaryText.slice(0, 360),
+              priority: 60,
+              action_kind: "followup",
+              deliverable_format: "latex_pdf",
+              raw_context_json: {
+                event_kind: "student_event_recorded",
+                event_id: evtId,
+                student_names: labels.slice(0, 8),
+                class_name: recordRow.class_name || null,
+                topic: topicText || null,
+              },
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: "workspace_id,source_kind,source_ref" },
+          );
+        }
+      } catch {
+        // non-fatal
+      }
+    }
     return json({
       ok: true,
       operation: "student-events",

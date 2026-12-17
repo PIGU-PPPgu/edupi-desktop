@@ -137,6 +137,12 @@ import {
   type ZhixueSnapshotInput,
 } from "./l4-homework-chain.ts";
 import {
+  buildClassroomReviewArtifactRow,
+  dispatchPostIngestEvent,
+  enqueueHeadlessJob,
+  listHeadlessJobs,
+} from "./event-bus.ts";
+import {
   CHINA_CONNECTOR_CATALOG,
   DESKTOP_EXTENDED_CONNECTORS,
   getConnectorSpec,
@@ -3793,6 +3799,16 @@ async function handleGet(request: Request): Promise<Response> {
     });
   }
 
+  if (mode === "headless_jobs_list") {
+    const limitParam = Number(params.get("limit") || 16);
+    const res = await listHeadlessJobs(
+      context.adminDb,
+      context.workspaceId,
+      Number.isFinite(limitParam) ? limitParam : 16,
+    );
+    return json(res);
+  }
+
   if (mode === "proactive_transparency") {
     const nowMs = Date.now();
     const bj = getProactiveBeijingParts(nowMs);
@@ -5021,28 +5037,23 @@ async function handleServiceClassroomJobNotify(
   let artifactId: string | null = null;
   if (status === "reviewed" && reviewMarkdown) {
     try {
-      const candidateArtId = `classroom-rec-${recordingId.replace(/[^A-Za-z0-9]/g, "").slice(0, 14)}`;
+      const artifactRow = buildClassroomReviewArtifactRow({
+        workspaceId,
+        recordingId,
+        localSessionId,
+        lessonTitle,
+        className,
+        subject,
+        durationSec,
+        narrativeSummary,
+        reviewMarkdown,
+      });
+      const candidateArtId = String(artifactRow.artifact_id || "");
       const { error: artErr } = await adminDb.from("artifacts").upsert(
-        {
-          workspace_id: workspaceId,
-          artifact_id: candidateArtId,
-          artifact_kind: "lesson_review",
-          title: `课堂实录总结：${lessonTitle}`,
-          content_text: reviewMarkdown.slice(0, 16000),
-          meta_json: {
-            kind: "classroom_recording_review",
-            recording_id: recordingId,
-            local_session_id: localSessionId,
-            class_name: className,
-            subject,
-            duration_sec: durationSec,
-            narrative_summary: narrativeSummary,
-          },
-          external_send: false,
-        },
+        artifactRow,
         { onConflict: "workspace_id,artifact_id" },
       );
-      if (!artErr) {
+      if (!artErr && candidateArtId) {
         artifactId = candidateArtId;
         await adminDb
           .from("classroom_recordings")
@@ -5050,6 +5061,31 @@ async function handleServiceClassroomJobNotify(
           .eq("workspace_id", workspaceId)
           .eq("recording_id", recordingId);
       }
+    } catch {
+      // non-fatal
+    }
+    // M125 (P2): Dispatch silent post-ingest event (auto graph sync + silent homework draft + L5 signal)
+    try {
+      const { data: recRow } = await adminDb
+        .from("classroom_recordings")
+        .select("recording_id,lesson_title,subject,class_name,recorded_at,transcript,narrative_summary,review_markdown,knowledge_points")
+        .eq("workspace_id", workspaceId)
+        .eq("recording_id", recordingId)
+        .maybeSingle();
+      await dispatchPostIngestEvent({
+        adminDb,
+        workspaceId,
+        event: {
+          eventKind: "classroom_recording_reviewed",
+          refId: recordingId,
+          title: lessonTitle,
+          summary: narrativeSummary || reviewMarkdown.slice(0, 220),
+          className,
+          subject,
+          meta: { artifact_id: artifactId, duration_sec: durationSec },
+        },
+        recordingRowForAutoSync: recRow ? (recRow as Record<string, unknown> & { recording_id: string }) : null,
+      });
     } catch {
       // non-fatal
     }
@@ -6733,7 +6769,42 @@ async function handlePost(request: Request): Promise<Response> {
       visionCfg,
       cloudCfg,
     });
+    await dispatchPostIngestEvent({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      event: {
+        eventKind: "homework_photo_graded",
+        refId: `${studentId || studentName || "stu"}:${observedOn}:${Date.now()}`,
+        title: `${studentName || "学生"} 作业拍照入图谱`,
+        summary: String((result as Record<string, unknown>).summary || teacherNote || "已完成拍照错题分析并归档").slice(0, 260),
+        className,
+        studentNames: studentName ? [studentName] : [],
+      },
+    }).catch(() => {});
     return json(result);
+  }
+
+  if (action === "headless_job_create") {
+    const cloudCfgRaw = await resolveCloudLlmConfig(
+      context.adminDb,
+      context.workspaceId,
+      context.user.email,
+    ).catch(() => null);
+    const cloudCfg = cloudCfgRaw?.apiKey
+      ? {
+          baseUrl: cloudCfgRaw.baseUrl,
+          apiKey: cloudCfgRaw.apiKey,
+          modelId: cloudCfgRaw.modelId,
+        }
+      : null;
+    const res = await enqueueHeadlessJob({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      userId: context.user.id,
+      rawBody: body,
+      cloudCfg,
+    });
+    return json(res);
   }
 
   if (action === "homeroom_native_record") {
@@ -7317,6 +7388,23 @@ async function handlePost(request: Request): Promise<Response> {
       observedOn,
       entries,
     });
+    const lowCount = entries.filter((e) => {
+      const sc = Number((e as unknown as Record<string, unknown>).score);
+      return Number.isFinite(sc) && maxScore > 0 && sc / maxScore < 0.6;
+    }).length;
+    await dispatchPostIngestEvent({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      event: {
+        eventKind: "score_sheet_committed",
+        refId: `${className}:${title}:${observedOn}`,
+        title: `${className} ${title} 成绩已入图谱`,
+        summary: `已归档 ${entries.length} 人成绩，待重点关注 ${lowCount} 人。`,
+        className,
+        subject,
+        anomalyCount: lowCount,
+      },
+    }).catch(() => {});
     return json(out);
   }
 
@@ -7531,6 +7619,18 @@ async function handlePost(request: Request): Promise<Response> {
         { onConflict: "workspace_id,memory_id" },
       );
     if (mErr) throw new ApiError(500, "db_error", `保存收齐清点卡失败：${mErr.message}`);
+    await dispatchPostIngestEvent({
+      adminDb: context.adminDb,
+      workspaceId: context.workspaceId,
+      event: {
+        eventKind: "notice_collection_created",
+        refId: checklist.collection_id,
+        title: checklist.title,
+        summary: `必交：${checklist.required_items.join("、")}（待交 ${checklist.pending_count} 人）`,
+        className: checklist.class_name,
+        dueDate: checklist.due_date || null,
+      },
+    }).catch(() => {});
     return json({
       ok: true,
       checklist,

@@ -1308,11 +1308,15 @@ export default function ScheduleScreen() {
                     onPress={() => {
                       const target = selectedSlot;
                       setSelectedSlot(null);
+                      const topicHint = [target.subject || '', target.notes || '典型真题']
+                        .map((x) => x.trim())
+                        .filter(Boolean)
+                        .join(' ');
                       router.push({
-                        pathname: '/chat',
+                        pathname: '/question-bank',
                         params: {
-                          prompt: `请免登录全网公开检索 ${target.class_name || ''} ${target.subject || '本节课程'} 的 5 道典型公开真题与变式题（含梯度与解析），并询问是否排版成印刷版 PDF 随堂卷。${target.notes ? `本节重点/备注：${target.notes}` : ''}`,
-                          autoSend: '1',
+                          q: topicHint,
+                          ...(target.subject ? { subject: target.subject } : {}),
                         },
                       } as unknown as Href);
                     }}

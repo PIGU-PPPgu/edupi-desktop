@@ -8,6 +8,7 @@ import {
   recordProactiveFeedbackOutcome,
   runAgentProactiveCheckinForWorkspace,
 } from "./agent-proactive-engine.ts";
+import { runSilentL4BackgroundDrafting } from "./event-bus.ts";
 import { classifyDeliverableLeadTime } from "./calendar-pipeline.ts";
 import {
   DELIVERABLE_CATALOG,
@@ -595,6 +596,17 @@ export async function runCoreL4ScanForWorkspace(params: {
     nowMs,
   });
 
+  // M125 (P2): Silent background draft staging decoupled from phone pushes
+  let silentDrafted = false;
+  if (params.generateDrafts !== false) {
+    const draftRes = await runSilentL4BackgroundDrafting({
+      adminDb,
+      workspaceId,
+      nowMs,
+    }).catch(() => ({ drafted: false, run_id: null, title: null }));
+    silentDrafted = draftRes.drafted;
+  }
+
   policy.lastScanAt = bj.nowIso;
   await saveL4Policy(adminDb, workspaceId, policy);
 
@@ -606,7 +618,7 @@ export async function runCoreL4ScanForWorkspace(params: {
     novel_candidates: checkin.novel_candidates,
     surfaced: checkin.surfaced,
     created_reminders: checkin.created_reminders,
-    prep_draft_created: checkin.prep_draft_created,
+    prep_draft_created: Boolean(checkin.prep_draft_created || silentDrafted),
     pushed_devices: checkin.pushed_devices,
     used_model_calls: policy.usedModelCallsToday,
     daily_budget: policy.dailyModelBudget,

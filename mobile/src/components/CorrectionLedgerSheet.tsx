@@ -16,6 +16,7 @@ import {
   fetchCorrectionLedgerAndClusters,
   resolveCorrectionLedgerApi,
 } from '@/api';
+import { triggerHeadlessJob } from '@/api/headlessJobs';
 import { queryKeys } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
@@ -58,7 +59,34 @@ export function CorrectionLedgerSheet({
   const [spokenClearText, setSpokenClearText] = useState('');
   const [awardPoints, setAwardPoints] = useState(true);
   const [resolving, setResolving] = useState(false);
+  const [launchingKey, setLaunchingKey] = useState<string | null>(null);
   const [studentSearch, setStudentSearch] = useState('');
+
+  const launchHeadlessDoc = (key: string, title: string, prompt: string, studentName?: string) => {
+    if (!workspaceId) {
+      onClose();
+      onOpenChatWithPrompt(prompt);
+      return;
+    }
+    setLaunchingKey(key);
+    void triggerHeadlessJob({
+      workspaceId,
+      jobKind: 'variant_practice',
+      title,
+      prompt,
+      className: className && className !== 'ALL' ? className : undefined,
+      studentName,
+    })
+      .then(() => {
+        triggerSuccessHaptic();
+        showToast(`已在后台生成「${title}」，做好后直接在横幅打开或打印`, 'success');
+      })
+      .catch((err) => {
+        triggerErrorHaptic();
+        showToast(err instanceof Error ? err.message : '后台启动失败，请重试');
+      })
+      .finally(() => setLaunchingKey(null));
+  };
 
   const query = useQuery({
     queryKey: ['correction-ledger', workspaceId, className || 'ALL'],
@@ -208,9 +236,10 @@ export function CorrectionLedgerSheet({
                     size="sm"
                     onPress={() => {
                       triggerLightHaptic();
-                      onClose();
-                      onOpenChatWithPrompt(ledger.reforge_quiz_prompt);
+                      launchHeadlessDoc('reforge', `${className && className !== 'ALL' ? className : '本班'} 7天回炉测验`, ledger.reforge_quiz_prompt);
                     }}
+                    loading={launchingKey === 'reforge'}
+                    disabled={launchingKey !== null}
                     fullWidth
                   />
                 </View>
@@ -347,13 +376,14 @@ export function CorrectionLedgerSheet({
                     ) : null}
                   </View>
                   <Button
-                    title="一键生成本簇考前专练"
+                    title={launchingKey === cl.cluster_id ? '后台生成中…' : '一键生成本簇考前专练'}
                     icon="doc.richtext"
                     size="sm"
+                    loading={launchingKey === cl.cluster_id}
+                    disabled={launchingKey !== null}
                     onPress={() => {
                       triggerLightHaptic();
-                      onClose();
-                      onOpenChatWithPrompt(cl.cluster_pack_prompt);
+                      launchHeadlessDoc(cl.cluster_id, `${cl.title} 考前专练`, cl.cluster_pack_prompt);
                     }}
                     fullWidth
                   />
@@ -393,14 +423,19 @@ export function CorrectionLedgerSheet({
                         ) : null}
                       </View>
                       <Pressable
+                        disabled={launchingKey !== null}
                         onPress={() => {
                           triggerLightHaptic();
-                          onClose();
-                          onOpenChatWithPrompt(pkt.personal_sheet_prompt);
+                          launchHeadlessDoc(
+                            pkt.student_id,
+                            `${pkt.name} 个人错题巩固单`,
+                            pkt.personal_sheet_prompt,
+                            pkt.name,
+                          );
                         }}
                         style={[styles.miniBtn, { backgroundColor: colors.accentSoft, borderColor: colors.accent }]}>
                         <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
-                          出个人卷
+                          {launchingKey === pkt.student_id ? '生成中' : '出个人卷'}
                         </Text>
                       </Pressable>
                     </View>

@@ -76,6 +76,35 @@ Deno.serve(async (request) => {
         source_hash: sha256, size_bytes: Number(sizeBytes), actor_id: context.user.id,
       }, { onConflict: "workspace_id,request_id" });
       if (receiptError) throw new ApiError(503, "material_receipt_unavailable", "材料核验记录暂不可用");
+      // M125 (P2): Silently notify L5 signal inbox when a new teaching material is uploaded (non-fatal)
+      try {
+        const nowIso = new Date().toISOString();
+        const sourceRef = `material_uploaded:${materialId}`.slice(0, 160);
+        await context.adminDb.from("l5_signal_inbox").upsert(
+          {
+            signal_id: `sig_mat_${materialId.replace(/[^A-Za-z0-9]/g, "").slice(0, 16)}`,
+            workspace_id: context.workspaceId,
+            source_kind: "desktop_folder",
+            source_ref: sourceRef,
+            title: `新上传教学材料：${fileName}`,
+            summary: `文件已上传并校验通过（${Math.max(1, Math.round(Number(sizeBytes) / 1024))} KB），可用于备课或出题引用。`,
+            priority: 58,
+            action_kind: "class_prep",
+            deliverable_format: "latex_pdf",
+            raw_context_json: {
+              event_kind: "material_uploaded",
+              material_id: materialId,
+              file_name: fileName,
+              object_key: objectKey,
+              content_type: contentType,
+            },
+            updated_at: nowIso,
+          },
+          { onConflict: "workspace_id,source_kind,source_ref" },
+        );
+      } catch {
+        // non-fatal
+      }
       return json({
         ok: true, action: "verify_upload", material_id: materialId, object_key: objectKey,
         sha256, size_bytes: Number(sizeBytes), verified: true, external_send: false,

@@ -69,6 +69,7 @@ import {
 } from '@/api';
 import { ClassroomAnalyticsCharts } from '@/components/ClassroomAnalyticsCharts';
 import { RecordingHomeworkSyncCard } from '@/components/RecordingHomeworkSyncCard';
+import { HeadlessJobsBanner } from '@/components/HeadlessJobsBanner';
 import { ClassroomMindMap } from '@/components/ClassroomMindMap';
 import { ClassroomStandardsSheet } from '@/components/ClassroomStandardsSheet';
 import {
@@ -3135,6 +3136,7 @@ export default function ClassroomLiveScreen() {
               gap: spacing.md,
             }}
             keyboardShouldPersistTaps="handled">
+            <HeadlessJobsBanner workspaceId={workspaceId} />
             {/* Inline Non-Blocking Cloud Background Job Status Banner */}
             {effectiveStatus === 'uploading' || effectiveStatus === 'processing' ? (
               <Card variant="tinted" padding="md">

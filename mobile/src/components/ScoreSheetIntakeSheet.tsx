@@ -17,6 +17,7 @@ import {
   type ScoreSheetParsedEntry,
   type ScoreSheetParseResponse,
 } from '@/api';
+import { triggerHeadlessJob } from '@/api/headlessJobs';
 import { queryKeys } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
@@ -59,6 +60,7 @@ export function ScoreSheetIntakeSheet({
   const [rawText, setRawText] = useState('');
   const [parsing, setParsing] = useState(false);
   const [committing, setCommitting] = useState(false);
+  const [launchingLecture, setLaunchingLecture] = useState(false);
   const [parsed, setParsed] = useState<ScoreSheetParseResponse | null>(null);
   const [entries, setEntries] = useState<ScoreSheetParsedEntry[]>([]);
   const [committedStats, setCommittedStats] = useState<ScoreSheetParseResponse['stats'] | null>(null);
@@ -357,14 +359,38 @@ export function ScoreSheetIntakeSheet({
               ) : null}
 
               <Button
-                title="一键生成讲评提纲与分层巩固卷"
+                title={launchingLecture ? '后台生成中…' : '一键生成讲评提纲与分层巩固卷'}
                 icon="doc.richtext"
                 size="sm"
                 variant="secondary"
+                loading={launchingLecture}
+                disabled={launchingLecture}
                 onPress={() => {
                   triggerLightHaptic();
-                  onClose();
-                  onOpenChatWithPrompt(activeStats.lecture_prompt);
+                  if (!workspaceId) {
+                    onClose();
+                    onOpenChatWithPrompt(activeStats.lecture_prompt);
+                    return;
+                  }
+                  setLaunchingLecture(true);
+                  void triggerHeadlessJob({
+                    workspaceId,
+                    jobKind: 'lecture_plan',
+                    title: `${defaultClassName || '本班'} ${title || '小测'} 讲评提纲与巩固卷`,
+                    prompt: activeStats.lecture_prompt,
+                    className: defaultClassName || undefined,
+                    subject,
+                  })
+                    .then(() => {
+                      triggerSuccessHaptic();
+                      showToast('已在后台生成讲评提纲与巩固卷，做好后顶部横幅直接打开', 'success');
+                      onClose();
+                    })
+                    .catch((err) => {
+                      triggerErrorHaptic();
+                      showToast(err instanceof Error ? err.message : '后台启动失败，请重试');
+                    })
+                    .finally(() => setLaunchingLecture(false));
                 }}
                 fullWidth
               />

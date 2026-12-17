@@ -7,6 +7,7 @@ import {
   syncRecordingGraphAndHomeworkApi,
   type RecordingHomeworkSyncResponse,
 } from '@/api';
+import { triggerHeadlessJob } from '@/api/headlessJobs';
 import { queryKeys } from '@/state/queries';
 import { useTheme } from '@/theme';
 import {
@@ -39,6 +40,7 @@ export function RecordingHomeworkSyncCard({
 
   const [busy, setBusy] = useState(false);
   const [syncingGraph, setSyncingGraph] = useState(false);
+  const [launchingDoc, setLaunchingDoc] = useState<'hw' | 'quiz' | null>(null);
   const [result, setResult] = useState<RecordingHomeworkSyncResponse | null>(null);
   const [resultRecId, setResultRecId] = useState<string | null>(null);
 
@@ -230,12 +232,29 @@ export function RecordingHomeworkSyncCard({
               </View>
               <View style={{ flex: 1 }}>
                 <Button
-                  title="出今晚分层作业"
+                  title={launchingDoc === 'hw' ? '后台排版中…' : '出今晚分层作业'}
                   icon="doc.richtext"
                   size="sm"
+                  loading={launchingDoc === 'hw'}
+                  disabled={launchingDoc !== null}
                   onPress={() => {
                     triggerLightHaptic();
-                    onOpenChatWithPrompt(activeResult.plan.homework_prompt);
+                    setLaunchingDoc('hw');
+                    void triggerHeadlessJob({
+                      workspaceId,
+                      jobKind: 'layered_homework',
+                      title: `${activeResult.plan.class_name || '本班'} 今晚分层作业`,
+                      prompt: activeResult.plan.homework_prompt,
+                      className: activeResult.plan.class_name,
+                    })
+                      .then(() => {
+                        triggerSuccessHaptic();
+                        showToast('已在后台生成分层作业，无需切进对话，做好直接打印', 'success');
+                      })
+                      .catch(() => {
+                        onOpenChatWithPrompt(activeResult.plan.homework_prompt);
+                      })
+                      .finally(() => setLaunchingDoc(null));
                   }}
                   fullWidth
                 />
@@ -243,13 +262,30 @@ export function RecordingHomeworkSyncCard({
             </View>
             {quickQuizPrompt ? (
               <Button
-                title="按本节总结生成下节课 3 题小练"
-                icon="text.bubble"
+                title={launchingDoc === 'quiz' ? '后台生成中…' : '按本节总结生成下节课 3 题小练'}
+                icon="doc.richtext"
                 size="sm"
                 variant="secondary"
+                loading={launchingDoc === 'quiz'}
+                disabled={launchingDoc !== null}
                 onPress={() => {
                   triggerLightHaptic();
-                  onOpenChatWithPrompt(quickQuizPrompt);
+                  setLaunchingDoc('quiz');
+                  void triggerHeadlessJob({
+                    workspaceId,
+                    jobKind: 'warmup_pdf',
+                    title: `${activeResult.plan.class_name || '本班'} 下节课 3 题小练`,
+                    prompt: quickQuizPrompt,
+                    className: activeResult.plan.class_name,
+                  })
+                    .then(() => {
+                      triggerSuccessHaptic();
+                      showToast('已在后台生成 3 题小练，做好后顶部横幅直接打开', 'success');
+                    })
+                    .catch(() => {
+                      onOpenChatWithPrompt(quickQuizPrompt);
+                    })
+                    .finally(() => setLaunchingDoc(null));
                 }}
                 fullWidth
               />

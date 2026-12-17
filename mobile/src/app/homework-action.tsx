@@ -33,6 +33,8 @@ import {
   type L4ProposalStatus,
   type TieredStudentItem,
 } from '@/api';
+import { triggerHeadlessJob } from '@/api/headlessJobs';
+import { HeadlessJobsBanner } from '@/components/HeadlessJobsBanner';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import {
@@ -957,6 +959,8 @@ export default function HomeworkActionScreen() {
               </View>
             ) : null}
 
+            <HeadlessJobsBanner workspaceId={workspaceId} />
+
             {/* Selected homework scan overview card */}
             <Card variant="surface" padding="md">
               <View style={{ gap: spacing.sm }}>
@@ -1522,6 +1526,23 @@ export default function HomeworkActionScreen() {
                                       errorPatterns: targetTopics.slice(0, 4),
                                       count: 3,
                                     });
+                                    if (workspaceId) {
+                                      void triggerHeadlessJob({
+                                        workspaceId,
+                                        jobKind: 'variant_practice',
+                                        title: `${hwTitle} 变式巩固卷`,
+                                        prompt,
+                                        className: activeChain.class_name || undefined,
+                                      })
+                                        .then(() => {
+                                          triggerSuccessHaptic();
+                                          showToast('已在后台生成变式巩固卷，做好直接预览打印', 'success');
+                                        })
+                                        .catch(() => {
+                                          showToast('后台生成启动失败，请稍后重试');
+                                        });
+                                      return;
+                                    }
                                     router.push({
                                       pathname: '/chat',
                                       params: { prompt, autoSend: '1' },
@@ -1576,6 +1597,23 @@ export default function HomeworkActionScreen() {
                                       errorPatterns: targetTopics.slice(0, 4),
                                       count: 3,
                                     });
+                                    if (workspaceId) {
+                                      void triggerHeadlessJob({
+                                        workspaceId,
+                                        jobKind: 'variant_practice',
+                                        title: `${hwTitle} 变式巩固卷`,
+                                        prompt,
+                                        className: activeChain.class_name || undefined,
+                                      })
+                                        .then(() => {
+                                          triggerSuccessHaptic();
+                                          showToast('已在后台生成变式巩固卷，做好直接预览打印', 'success');
+                                        })
+                                        .catch(() => {
+                                          showToast('后台生成启动失败，请稍后重试');
+                                        });
+                                      return;
+                                    }
                                     router.push({
                                       pathname: '/chat',
                                       params: { prompt, autoSend: '1' },

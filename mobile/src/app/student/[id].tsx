@@ -16,9 +16,11 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { fetchZhixueStatus, type MobileStudent, type StudentEventRecord } from '@/api';
+import { triggerHeadlessJob } from '@/api/headlessJobs';
 import { wslhApi } from '@/api/wslh';
 import { useWslhStudentProfileQuery } from '@/api/wslh/queries';
 import { CoreCapabilitiesSheet } from '@/components/CoreCapabilitiesSheet';
+import { HeadlessJobsBanner } from '@/components/HeadlessJobsBanner';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import { ParentTalkBriefSheet } from '@/components/ParentTalkBriefSheet';
 import { QuickSnapSheet } from '@/components/QuickSnapSheet';
@@ -1336,11 +1338,27 @@ export default function StudentDossierScreen() {
                             fullWidth
                             onPress={() => {
                               triggerLightHaptic();
+                              const prompt = remediationQuery.data!.prescription.remediation_pdf_prompt;
+                              if (workspaceId) {
+                                void triggerHeadlessJob({
+                                  workspaceId,
+                                  jobKind: 'variant_practice',
+                                  title: `${displayName} 专属错题巩固单`,
+                                  prompt,
+                                  className: displayClass || undefined,
+                                  studentName: displayName,
+                                })
+                                  .then(() => {
+                                    showToast(`已在后台生成「${displayName}」专属巩固单，做好直接预览打印`, 'success');
+                                  })
+                                  .catch(() => {
+                                    showToast('后台启动失败，请稍后重试');
+                                  });
+                                return;
+                              }
                               router.push({
                                 pathname: '/chat',
-                                params: {
-                                  prompt: remediationQuery.data!.prescription.remediation_pdf_prompt,
-                                },
+                                params: { prompt, autoSend: '1' },
                               } as unknown as Href);
                             }}
                           />
@@ -1382,6 +1400,8 @@ export default function StudentDossierScreen() {
                     </View>
                   </Card>
                 )}
+
+                <HeadlessJobsBanner workspaceId={workspaceId} />
 
                 <StudentGraphView
                   events={graphEvents}

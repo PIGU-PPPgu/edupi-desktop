@@ -32,6 +32,7 @@ import { AccountSheet } from '@/components/AccountSheet';
 import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
 import { ChatFileCardGroup } from '@/components/ChatFileCard';
 import { GlobalSearchSheet } from '@/components/GlobalSearchSheet';
+import { HeadlessJobsBanner } from '@/components/HeadlessJobsBanner';
 import { L5MorningDeskSection } from '@/components/L5MorningDeskSection';
 import { PreClassOnStageCard } from '@/components/PreClassOnStageCard';
 import { TodayProgressRing } from '@/components/TodayProgressRing';
@@ -1186,6 +1187,7 @@ export default function HomeScreen() {
             />
           </>
         }>
+        <HeadlessJobsBanner workspaceId={workspaceId} />
         {workspaceError || query.error ? (
           <View
             style={[

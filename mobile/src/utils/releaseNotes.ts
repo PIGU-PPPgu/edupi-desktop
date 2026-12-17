@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 111;
+  return 112;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 112,
+    version: '1.0.0',
+    date: '2026-12-18',
+    title: '底层重构 P2：无感事件总线、后台静默备稿与无头排版，告别强行跳对话发 Prompt',
+    summary:
+      '系统性重构第一阶段第二里程碑（M125）：建立云端统一事件总线与无头后台任务队列，把「后台静默整理/备稿」与「手机打扰提醒」彻底拆开。录课完成、成绩单入图谱、作业拍照、通知收齐、智学同步和材料上传都会自动触发后台沉淀与静默备稿（同时修复录课回调产物入库列错）；课前热身单、分层作业、个人错题卷、讲评提纲与专题巩固卷全部改为原地后台生成，完成后在顶部横幅一键预览、隔空打印或转发。',
+    highlights: [
+      {
+        icon: 'bolt.horizontal.circle.fill',
+        title: '数据到达自动处理，静默备稿不打扰手机',
+        desc: '录课、成绩单、作业拍照、通知收齐和材料上传自动同步至图谱与信号收件箱，提前备好草稿而不滥发推送。',
+      },
+      {
+        icon: 'doc.badge.gearshape.fill',
+        title: '原地无头后台排版，告别「假按钮跳对话」',
+        desc: '课前热身、分层作业、考前专练、个人错题单与讲评卷点一下就在后台生成，完成后一键预览/隔空打印/转发；搜题入口直达公开搜题台。',
+      },
+    ],
+  },
   {
     build_number: 111,
     version: '1.0.0',
