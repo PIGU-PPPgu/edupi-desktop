@@ -2856,3 +2856,14 @@
   2. 升级 `agent-proactive-engine.ts`：新增老师显式关闭后 **7 天实体硬静默**（跨新旧证据防缠人）、**12 小时同实体防半天重发间隔**、同类别连拒 3 次 **14 天自动降频（`domain_fatigue`）** 及指数冷却衰减；主动提醒正文规范附带 `【此刻提醒】` 理由。
   3. 升级 `ReminderInboxSheet.tsx` 与新建 `proactiveReminderHelpers.ts`：待处理卡片展示柔和「此刻提醒理由」与一键「少提醒此类」按钮；静默日记面板展示「拦截重复打扰 / 冷却中话题与对象 / 自动降频类别」三项统计及一键恢复类别按钮。
 - **未验证条件（如实记录）**：真机推送交互截屏待上传最新 Build 后验收；Windows 构建继续暂停。
+
+---
+
+### M122（C 项）：iOS 桌面与锁屏小组件联动「今日进度环、课序与班务四项清零」（EduPi 1.0.0 Build 109，2026-12-17）
+
+- **状态**：**App Group 快照协议扩展 + 原生 SwiftUI WidgetKit 渲染升级（零数据库迁移）；全量回归、`tsc --noEmit`、`eslint --max-warnings 0` 与 `swiftc -parse` 校验全绿并合入 `main`**。
+- **核心改动**：
+  1. 新建零依赖映射模块 `mobile/src/utils/widgetSnapshotBuilder.ts`，并在 `queryCachePersist.ts` 向后兼容扩展 `todayRingPercent`、`todayClassesDone/Total`、`homeroomDoneCount/TotalCount/AllClear/NextGapUrl` 等字段。
+  2. `(tabs)/index.tsx` 与 `(tabs)/homeroom.tsx` 自动把今日教学进度环与班务四项清零状态同步写入 App Group `widget-snapshot.json`。
+  3. 升级原生 `mobile/plugins/ios-extensions/EduPiWidget/EduPiWidget.swift`：新增 `EduPiMiniRingView` 进度环组件，为「今日课表与待办」补齐锁屏 `.accessoryCircular` 圆形进度环与中号课节胶囊条，并在「今日课表时间轴」与「班务与智学网脉搏」小组件接入已上课节计数与班务缺口一键深链直达。
+- **未验证条件（如实记录）**：真机桌面/锁屏小组件运行截屏待最新 Build 上传 TestFlight 后验收；Windows 构建继续暂停。

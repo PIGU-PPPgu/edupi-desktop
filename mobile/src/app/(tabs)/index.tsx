@@ -122,6 +122,7 @@ import {
 import { exportArtifactPdfAndShare, printArtifactDocument } from '@/utils/artifactExport';
 import { computeDayRhythm, getBeijingMinutesNow } from '@/utils/dayRhythm';
 import { computeTodayRhythmMetrics } from '@/utils/todayRhythmMetrics';
+import { buildWidgetRhythmFields } from '@/utils/widgetSnapshotBuilder';
 import { artifactToGeneratedFile, type GeneratedFileCardItem } from '@/utils/chatFileBlocks';
 import { formatPeriodLabel, formatShortDate, formatTodayHeader, getTodayIso } from '@/utils/date';
 import {
@@ -776,6 +777,13 @@ export default function HomeScreen() {
     }));
 
     const latestZhixue = zhixueQuery.data?.snapshots?.[0] ?? null;
+    const rhythmProjection = buildWidgetRhythmFields(
+      computeTodayRhythmMetrics({
+        tasks,
+        todayTimetable,
+        nowMinutes: nowMins,
+      }),
+    );
 
     syncEduPiWidgetSnapshot({
       updatedAt: new Date().toISOString(),
@@ -789,6 +797,7 @@ export default function HomeScreen() {
       attentionCount: wslh.linked ? wslhPendingConfirmCount : edupiAttentionCount,
       todayClasses: widgetClasses,
       topTasks: widgetTasks,
+      ...rhythmProjection,
       ...(latestZhixue
         ? {
             zhixueClassName: latestZhixue.class_name,
@@ -808,6 +817,7 @@ export default function HomeScreen() {
     dayRhythm.phaseBadge,
     edupiAttentionCount,
     pendingTasks,
+    tasks,
     todayTimetable,
     wslh.activeClassName,
     wslh.linked,

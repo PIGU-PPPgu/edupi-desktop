@@ -202,6 +202,17 @@ export interface EduPiWidgetSnapshot {
   aiRunningStep?: string;
   aiRunningSessionId?: string;
   aiLastFileName?: string;
+  // M122: Synced Today Progress Ring & Homeroom 4-Item Daily Clearance
+  todayRingPercent?: number;
+  todayClassesDone?: number;
+  todayClassesTotal?: number;
+  todaySummaryText?: string;
+  homeroomDoneCount?: number;
+  homeroomTotalCount?: number;
+  homeroomAllClear?: boolean;
+  homeroomSummaryText?: string;
+  homeroomNextGapLabel?: string;
+  homeroomNextGapUrl?: string;
 }
 
 let cachedWidgetSnapshot: EduPiWidgetSnapshot = {
