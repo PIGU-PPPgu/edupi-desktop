@@ -175,6 +175,16 @@ export async function ensureNotificationSetup(
             platform: Platform.OS === 'android' ? 'android' : 'ios',
             tokenType: Platform.OS === 'android' ? 'fcm' : 'apns',
           });
+          // M127 (P4): Fix cold-start APNs race — once APNs is live, cancel local fallback reminder clones to avoid double-buzz
+          const existingScheduled = await Notifications.getAllScheduledNotificationsAsync().catch(() => []);
+          const fallbackRemIds = existingScheduled
+            .filter((item) => item.identifier.startsWith('edupi-l4-rem-'))
+            .map((item) => item.identifier);
+          await Promise.all(
+            fallbackRemIds.map((id) =>
+              Notifications.cancelScheduledNotificationAsync(id).catch(() => {}),
+            ),
+          );
         }
       } catch (err) {
         lastApnsError = err instanceof Error ? err.message.slice(0, 120) : '当前环境无法获取 APNs 令牌';
@@ -314,11 +324,12 @@ export async function scheduleTaskReminder(params: {
   }
   scheduledDedupeKeys.add(dedupeKey);
 
+  const dueIsoBeijing = task.due_date ? `${task.due_date}T09:00:00+08:00` : null;
   const serverRes = await recordServerReminder(workspaceId, {
     taskId: task.task_id,
     title: `待办提醒：${task.title}`,
     body: task.note?.trim() || '点击返回对应事项并继续 AI 协作处理。',
-    dueAt: task.due_date ? `${task.due_date}T09:00:00Z` : null,
+    dueAt: dueIsoBeijing,
     dedupeKey,
   }).catch(() => ({ ok: false, deduplicated: false }));
 
@@ -326,11 +337,21 @@ export async function scheduleTaskReminder(params: {
     return { deliveredLocally: false, deduplicated: true };
   }
 
+  // M127 (P4): When APNs is active & server accepted a future scheduled reminder, DO NOT double-buzz locally 5s later!
+  const targetDueMs = dueIsoBeijing ? Date.parse(dueIsoBeijing) : NaN;
+  const isFutureDue = Number.isFinite(targetDueMs) && targetDueMs > Date.now() + 60_000;
+  if (lastRegisteredApnsToken && serverRes.ok && isFutureDue) {
+    return { deliveredLocally: false, deduplicated: false };
+  }
+
   try {
     const permission = await ensureNotificationSetup(workspaceId, { prompt: true });
     if (permission !== 'granted') {
       return { deliveredLocally: false, deduplicated: false };
     }
+    const triggerSeconds = isFutureDue
+      ? Math.max(60, Math.round((targetDueMs - Date.now()) / 1000))
+      : Math.max(1, delaySeconds);
     await Notifications.scheduleNotificationAsync({
       content: {
         title: `待办提醒：${task.title}`,
@@ -345,7 +366,7 @@ export async function scheduleTaskReminder(params: {
       },
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
-        seconds: Math.max(1, delaySeconds),
+        seconds: triggerSeconds,
       },
     });
     return { deliveredLocally: true, deduplicated: false };

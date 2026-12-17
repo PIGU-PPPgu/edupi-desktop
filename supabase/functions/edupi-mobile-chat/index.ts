@@ -142,6 +142,7 @@ import {
   enqueueHeadlessJob,
   listHeadlessJobs,
 } from "./event-bus.ts";
+import { evaluateCentralPushGovernor } from "./notification-governor.ts";
 import {
   CHINA_CONNECTOR_CATALOG,
   DESKTOP_EXTENDED_CONNECTORS,
@@ -2711,9 +2712,13 @@ async function runCloudTurn(params: {
       }),
     );
 
-    // Fire background APNs completion notification for voice-dispatched tasks or newly generated files!
+    // M127 (P4): Route chat completion push through the central notification governor (suppress when teacher is watching foreground chat <45s!)
     const isVoiceBackgroundDispatch = originalLastUserText.includes("[语音后台派单]");
-    if (isVoiceBackgroundDispatch || generatedFileCards.length > 0) {
+    const chatPushGov = evaluateCentralPushGovernor({
+      channel: isVoiceBackgroundDispatch ? "voice_background_done" : "chat_file_generated",
+      turnElapsedMs: Date.now() - turnStartedAt,
+    });
+    if ((isVoiceBackgroundDispatch || generatedFileCards.length > 0) && chatPushGov.allow) {
       const pushTitle = generatedFileCards.length > 0
         ? `文件已做好：${generatedFileCards[0].title.slice(0, 26)}`
         : "后台任务已完成";
@@ -4631,12 +4636,13 @@ async function syncZhixueHomeworkChainsForWorkspace(
     }
   }
 
-  const zhixueQuiet = isProactiveQuietWindow(getProactiveBeijingParts(), {
+  const zhixueGov = evaluateCentralPushGovernor({
+    channel: "zhixue_homework_chain",
+    nowMs: Date.now(),
     quietHoursEnabled: true,
     allowWeekend: false,
-    isSafety: false,
   });
-  if (options?.sendPush && !zhixueQuiet.quiet && newlyCreatedPushes.length > 0) {
+  if (options?.sendPush && zhixueGov.allow && newlyCreatedPushes.length > 0) {
     const top = newlyCreatedPushes[0];
     await sendExpoPushBestEffort(adminDb, workspaceId, top.title, top.body, {
       route: "/homework-action",
@@ -4844,6 +4850,16 @@ async function handleServiceCronDispatchDueReminders(
         extraData,
       );
       pushed += deliveredCount;
+      // M127 (P4): Roll back delivered_at if APNs delivery returned 0 so transient outages can retry cleanly
+      const dueAgeMs = row.due_at ? Date.now() - Date.parse(String(row.due_at)) : 0;
+      if (deliveredCount === 0 && Number.isFinite(dueAgeMs) && dueAgeMs < 2 * 3_600_000) {
+        await adminDb
+          .from("reminder_notifications")
+          .update({ delivered_at: null })
+          .eq("workspace_id", wsId)
+          .eq("reminder_id", remId)
+          .eq("delivered_at", nowIso);
+      }
     }
   }
 
@@ -6545,6 +6561,17 @@ async function handlePost(request: Request): Promise<Response> {
         .eq("workspace_id", context.workspaceId)
         .like("work_case_id", "l4-opp-%")
         .in("current_state", ["act_draft_ready", "escalated", "ask"]);
+      // M127 (P4): Feed bulk-cleared proactive reminders back into the anti-fatigue engine
+      for (const r of rowsAcked.slice(0, 12)) {
+        const dKey = String((r as { dedupe_key?: string }).dedupe_key || "");
+        if (!isExplicitUserScheduledReminder(dKey)) {
+          await recordProactiveFeedbackOutcome(context.adminDb, context.workspaceId, {
+            reminderId: String((r as { reminder_id?: string }).reminder_id || ""),
+            dedupeKey: dKey || undefined,
+            outcome: "acknowledged",
+          }).catch(() => {});
+        }
+      }
     }
     const count = rowsAcked.length;
     return json({ ok: true, count, acknowledged_at: nowIso, external_send: false });

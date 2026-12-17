@@ -13,6 +13,10 @@ import {
   extractFreshProactiveTrendSignals,
   type ProactiveTrendSignal,
 } from "./class-trends-and-brief.ts";
+import {
+  appendCollapsedDecisionLog,
+  resolvePeriodStartMinutes,
+} from "./notification-governor.ts";
 
 export const PROACTIVE_AGENT_STATE_MEMORY_ID = "proactive-agent-state-v1";
 export const PROACTIVE_DAILY_MAX_NOTIFICATIONS = 2;
@@ -265,9 +269,12 @@ export function isExplicitUserScheduledReminder(dedupeKey: string | null | undef
   if (!key) return true;
   if (
     key.startsWith("l4-v2:") ||
+    key.startsWith("l4-hw-followup:") ||
+    key.startsWith("zhixue_hw:") ||
     key.startsWith("agent-proactive:") ||
     key.startsWith("l5-") ||
-    key.startsWith("proactive:")
+    key.startsWith("proactive:") ||
+    key.startsWith("auto:")
   ) {
     return false;
   }
@@ -646,15 +653,16 @@ function isNonTeachingSlot(slot: Record<string, unknown>, memoriesText: string):
   return false;
 }
 
-function nextClassOccurrenceTodayMs(period: number, bj: BeijingTimeParts): number {
-  const periodStartHour =
-    period <= 1 ? 8 : period === 2 ? 9 : period === 3 ? 10 : period === 4 ? 11 : period === 5 ? 14 : period === 6 ? 15 : period === 7 ? 16 : 17;
+function nextClassOccurrenceTodayMs(period: number, bj: BeijingTimeParts, explicitStartTime?: string | null): number {
+  const startMinutes = resolvePeriodStartMinutes(period, explicitStartTime);
+  const startHour = Math.floor(startMinutes / 60);
+  const startMin = startMinutes % 60;
   const targetBjMidnight = Date.UTC(
     Number(bj.isoDate.slice(0, 4)),
     Number(bj.isoDate.slice(5, 7)) - 1,
     Number(bj.isoDate.slice(8, 10)),
-    periodStartHour,
-    0,
+    startHour,
+    startMin,
     0,
   );
   return targetBjMidnight - 8 * 3_600_000;
@@ -1553,7 +1561,7 @@ export async function runAgentProactiveCheckinForWorkspace(params: {
 
   const appendDecisionLog = (entry: ProactiveDecisionLogEntry) => {
     state.last_checkin_at = bj.nowIso;
-    state.recent_decisions = [entry, ...state.recent_decisions].slice(0, 20);
+    state.recent_decisions = appendCollapsedDecisionLog(state.recent_decisions, entry, 20);
   };
 
   // Fast-path #1: Quiet hours / weekend (unless there's a live safety alert or explicit manual test)

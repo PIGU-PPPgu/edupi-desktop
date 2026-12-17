@@ -2916,3 +2916,18 @@
   3. 提速与稳定性：`index.ts` 取消「单轮 >8 秒自动降级到弱模型」误触发（仅在真实 HTTP/网络异常时回退）；同一轮多个独立只读/检索/验算工具改为 `Promise.all` 并行执行。
   4. 扩展聊天无感捕获：`student-graph-fusion.ts` 新增单学生考勤/请假/课堂表现/情绪口语捕获（幂等写入 `interaction`）；`index.ts` 被动捕获成功入库后同步派发 `event-bus` 静默事件。
 - **未验证条件（如实记录）**：本阶段待紧接完成 M127（P4）后合并推送 TestFlight `Build 114` 供真机验收；Windows 构建继续暂停。
+
+### M127（第二阶段 · P4）：唯一通知总闸门、统一作息表与修通时区/双响/APNs 竞态（EduPi 1.0.0 Build 114，2026-12-18）
+
+- **状态**：**唯一中央通知总闸门 + 全端作息表统一 + 5 类通知/时区 Bug 一次性修复（零数据库破坏性迁移）；全量回归测试、`tsc --noEmit`、`eslint --max-warnings 0`、WorkClaw 部署与 TestFlight `Build 114` 推送待验收**。
+- **核心改动**：
+  1. 新建云端 `supabase/functions/edupi-mobile-chat/notification-governor.ts`：
+     - 建立单一标准节次作息表（`CANONICAL_PERIOD_START_MINUTES`，1–8 节与移动端 `dayRhythm.ts` 完全对齐），统一接入 `agent-proactive-engine.ts` 与 `l5-morning-desk.ts`。
+     - 建立唯一中央推送总闸门 `evaluateCentralPushGovernor`：统一拦截 `l5_morning_desk`、`zhixue_homework_chain`、`proactive_agent` 在 `21:30–07:30` 与周末静默期发推，抑制前台活跃对话 `<45s` 的文件卡片弹窗打扰，同时保留显式闹钟、紧急来电与安全预警直通。
+     - 新增 `appendCollapsedDecisionLog`，合并连续相同静默原因条目，防止夜间 30 分钟巡检把 20 条决策透明日志全部刷满。
+  2. 修复 5 类底层通知缺陷：
+     - `l5-morning-desk.ts` 默认推送时间由 `07:20`（撞静默窗）调整为 `07:35`，并经由总闸门校验周末/静默期。
+     - `agent-proactive-engine.ts` 将 `l4-hw-followup:`、`zhixue_hw:`、`auto:` 纳入后台提醒分类，禁止周末/夜间误触。
+     - `index.ts` 到期提醒派发在 `deliveredCount === 0` 时回滚 `delivered_at: null`（2 小时内可重试），不再因瞬时 APNs 波动永久吃掉提醒；`ack_all_reminders` 批量已读同步回写 `recordProactiveFeedbackOutcome`。
+     - `mobile/src/utils/notifications.ts` 修复 `scheduleTaskReminder` 的 `T09:00:00Z` UTC 时区偏移为 `+08:00`；APNs 在线且为未来日期提醒时不再 5 秒后原地双响；冷启动 APNs 令牌注册成功后自动清理 `edupi-l4-rem-*` 本地兜底副本。
+- **未验证条件（如实记录）**：真机推送与静默实测待 TestFlight `Build 114` 安装后验收；Windows 构建继续暂停。
