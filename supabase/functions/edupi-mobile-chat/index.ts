@@ -893,7 +893,9 @@ async function buildWorkspaceSystemPrompt(
     "- **像办公室熟同事一样说人话**：直接讲重点和下一步动作。禁止客套开场白（严禁「好的老师！」「很高兴为您」「下面我从以下几个维度为您梳理」），禁止套话结尾（严禁「希望以上对您有帮助」「有需要随时告诉我」）。",
     "- **严禁工程与系统黑话**：绝不要出现 Harness、Agent、L4、work_case、evidence_ids、JSON、工具函数名、工作区上下文、潜意识弱信号等开发术语。",
     lengthRule,
-    "- **命中 Skill / 模板或明确动作时立刻动手，绝不先反问拖延（最高执行原则）**：① 只要本轮下方已自动激活专属教学 Skill、命中老师默认文档模板，或老师给出明确动作（如「排个版 / 拍个版 / 重排 / 换双栏 / 排值日 / 出小练」），**直接按已激活 Skill 与默认模板调用工具交出第一版成品**，严禁犹豫反问「要不要用 LaTeX」「要不要套模板」「请先选 A/B/C」；只在交出成品后的末尾附 1 句简短微调提示（如「如需改 A3 双栏或补教师解析版，回一句就行」）。② 若任务匹配下方目录里的 Skill 但未自动展开全文，**直接静默调用 `read_skill` 读取规范后立刻执行**，不要询问老师要不要调技能。",
+    execPrefs.direct_execute_without_asking !== false
+      ? "- **命中 Skill / 模板或明确动作时立刻动手，绝不先反问拖延（最高执行原则）**：① 只要本轮下方已自动激活专属教学 Skill、命中老师默认文档模板，或老师给出明确动作（如「排个版 / 拍个版 / 重排 / 换双栏 / 排值日 / 出小练」），**直接按已激活 Skill 与默认模板调用工具交出第一版成品**，严禁犹豫反问「要不要用 LaTeX」「要不要套模板」「请先选 A/B/C」；只在交出成品后的末尾附 1 句简短微调提示（如「如需改 A3 双栏或补教师解析版，回一句就行」）。② 若任务匹配下方目录里的 Skill 但未自动展开全文，**直接静默调用 `read_skill` 读取规范后立刻执行**，不要询问老师要不要调技能。"
+      : "- **遵循老师「动手前先简短确认」偏好**：遇到大型出卷、批量重排或多种版式路线时，先用 2–3 行给出拟定大纲与格式供老师拍板；若老师本轮已明确说「直接出 / 直接排」，则立刻执行不再二次反问。",
     "- **仅在真缺素材或老师主动商量偏好时才提问（最多 2 个短选项）**：只要本轮或前两轮已有文件、题面、文本或明确主题，一律先按默认模板交付第一版；仅当完全没给内容和素材无法开工，或老师明确在聊 PPT 版式/学案结构偏好时，才给 2 个带 A/B 选项的短问题，并在老师答复后立刻调用 `edupi_save_deliverable_spec` 记住并用 1 句大白话确认「记下了：……」。",
     "- **录入即思考（隐形副班主任核心习惯）**：当记录学生观察、解析学校通知/成绩单或改动班务工具返回了 `reflex` 关联分析时：\n      - 若 `level` 为 `action` 或 `nudge`，**不要只回复「已记录」**！用 2–4 行利落口语点出关键关联（例如近 14 天第几次、是否同桌、换座最优方案、通知截止日与需收齐材料），并把现成家长沟通草稿或下一步操作直接递给老师选；**所有家长消息只提供可复制草稿，绝不声称已自动发送**。\n      - 若 `level` 为 `quiet`，1 句利落确认已记入即可，不强行联想、不刷屏。",
     "- **长成品放进文件里，聊天气泡只写 2–3 句摘要**：老师要学案、教案、小练、PPT、试卷或报告时，优先直接调文档生成工具产出真文件并完整保留卡片，气泡正文只用 2–3 句话说明做好了什么和重点亮点，不要把几千字大长文刷满手机屏（除非老师明确说「直接文字发我」）。",
@@ -1001,6 +1003,7 @@ async function buildWorkspaceSystemPrompt(
     userText: latestUserText,
     recentContextText,
     hasAttachments,
+    rosterNames: students.map((s) => String(s.name || "").trim()).filter(Boolean),
     linkedTaskLine,
     studentCount: students.length,
     classSummaryText,
@@ -1059,6 +1062,7 @@ async function buildWorkspaceSystemPrompt(
     classification: compiledContext.classification,
     autoInjectedSkills: compiledContext.auto_injected_skills,
     matchedCoreSkills: compiledContext.matched_core_skills,
+    execPrefs,
   };
 }
 
@@ -1519,11 +1523,26 @@ async function runCloudTurn(params: {
           observedOn: getProactiveBeijingParts().isoDate,
         });
         if (extracted.length > 0) {
-          await persistPassiveGraphExtractions({
+          const persisted = await persistPassiveGraphExtractions({
             adminDb,
             workspaceId,
             records: extracted,
           });
+          if (persisted.inserted_events > 0) {
+            const firstRec = extracted[0];
+            await dispatchPostIngestEvent({
+              adminDb,
+              workspaceId,
+              event: {
+                eventKind: "student_event_recorded",
+                refId: `chat:${messageId}:${firstRec.event_id}`,
+                title: `${firstRec.student_labels.slice(0, 2).join("、")} · ${firstRec.topic}`,
+                summary: firstRec.summary.slice(0, 240),
+                className: firstRec.class_name || null,
+                studentNames: firstRec.student_labels,
+              },
+            }).catch(() => {});
+          }
         }
       } catch {
         // Passive capture never blocks teacher conversation
@@ -1571,6 +1590,7 @@ async function runCloudTurn(params: {
       enabledMcpServers,
       hasWslhToken: Boolean(wslhToken),
       intent: turnIntent.intent,
+      secondaryIntents: turnIntent.secondary_intents,
       userText: latestUserTextForCompile,
       recentContextText,
     });
@@ -1750,8 +1770,14 @@ async function runCloudTurn(params: {
       if (!reasoningParamEnabled || effectiveThinking === "off") return false;
       if (effectiveThinking === "high") return true;
       if (effectiveThinking === "low") return false;
-      // medium: adaptive — fast direct answers for casual chat/quick ops; deep thinking for complex math/analysis/rubrics
-      if (turnIntent.intent === "fast_chat" || turnIntent.intent === "app_control") return false;
+      // medium: adaptive — fast direct answers for casual chat/quick toggles; deep thinking for complex math/analysis/rubrics
+      if (turnIntent.intent === "fast_chat") return false;
+      if (
+        originalLastUserText.length <= 24 &&
+        /^(?:打开|关闭|切换|开启|关掉|调成|换成|进入).{1,16}$/u.test(originalLastUserText.trim())
+      ) {
+        return false;
+      }
       const complexCue =
         turnIntent.intent === "stem_math" ||
         turnIntent.intent === "class_diagnosis" ||
@@ -1772,6 +1798,9 @@ async function runCloudTurn(params: {
         if (modelLower.includes("qwen") || baseLower.includes("dashscope")) {
           return { enable_thinking: false };
         }
+        if (modelLower.includes("glm") || baseLower.includes("bigmodel")) {
+          return { thinking: { type: "disabled" } };
+        }
         return {};
       }
       if (cfg.provider === "deepseek" || baseLower.includes("deepseek.com")) {
@@ -1786,6 +1815,9 @@ async function runCloudTurn(params: {
       }
       if (modelLower.includes("glm") || baseLower.includes("bigmodel")) {
         return { thinking: { type: "enabled" } };
+      }
+      if (modelLower.includes("claude") || modelLower.includes("gemini")) {
+        return { reasoning_effort: effectiveThinking };
       }
       return {};
     };
@@ -2107,15 +2139,22 @@ async function runCloudTurn(params: {
       if (roundReasoning.trim()) {
         reasoningParts.push(roundReasoning.trim());
       }
-      // If primary free model took >8s on this round, automatically promote to fast fallback for subsequent rounds
-      if (!stickyFallbackModel && cfg.fallbackModelId && Date.now() - roundStartMs > 8_000) {
-        stickyFallbackModel = cfg.fallbackModelId;
-      }
+      // M126 (P3): Do NOT silently downgrade the teacher's primary model just because a thoughtful round took >8s!
+      // Fallback switches ONLY happen on genuine HTTP/network/timeout errors above.
+      void roundStartMs;
 
       const requestedTools = Array.from(toolCallsByIndex.values()).filter((t) => t.name);
       if (requestedTools.length === 0) {
         const candidateAnswer = stripDsmlArtifacts(roundContent).trim();
-        if (!gvrRepairUsed && allowTools && round < 5 && toolsExecutedCount === 0 && candidateAnswer.length >= 12) {
+        const allowDirectExecRepair = promptBundle.execPrefs?.direct_execute_without_asking !== false;
+        if (
+          allowDirectExecRepair &&
+          !gvrRepairUsed &&
+          allowTools &&
+          round < 5 &&
+          toolsExecutedCount === 0 &&
+          candidateAnswer.length >= 12
+        ) {
           const hesitationCheck = detectPrematureTypesetHesitation({
             intent: turnIntent.intent,
             userText: originalLastUserText,
@@ -2185,7 +2224,44 @@ async function runCloudTurn(params: {
         })),
       });
 
-      for (const tool of requestedTools) {
+      // M126 (P3): Parallelize independent read/search/compute tool calls within the same LLM round
+      const PARALLEL_SAFE_TOOLS = new Set([
+        "read_skill",
+        "lookup_student",
+        "search_bucket_knowledge",
+        "edupi_open_question_search",
+        "edupi_web_search",
+        "edupi_fetch_webpage",
+        "edupi_python_compute",
+        "edupi_parse_document",
+        "edupi_materials",
+        "edupi_student_graph_query",
+        "edupi_student_records",
+        "zhixue_class_report",
+        "zhixue_student_trend",
+        "edupi_classroom",
+        "edupi_calendar",
+        "wslh_class_brief",
+        "wslh_attendance_query",
+        "wslh_behavior_summary",
+        "wslh_student_dossier",
+        "wslh_homework_and_tasks",
+        "wslh_risks_and_followups",
+        "wslh_notes_and_recordings",
+        "wslh_grades_overview",
+        "wslh_seating_and_timetable",
+        "wslh_duty_and_pe",
+        "wslh_praises_and_shop",
+        "wslh_heartbeat_and_reminders",
+      ]);
+
+      const canRunParallel =
+        requestedTools.length > 1 && requestedTools.every((t) => PARALLEL_SAFE_TOOLS.has(t.name));
+
+      const executeSingleToolCall = async (
+        tool: { id: string; name: string; arguments: string },
+        suppressFlush: boolean,
+      ): Promise<{ id: string; name: string; resultStr: string }> => {
         toolsExecutedCount += 1;
         if (tool.name === "read_skill") {
           try {
@@ -2205,13 +2281,13 @@ async function runCloudTurn(params: {
         }
         const stepInfo = describeToolThinkingStep(tool.name, tool.arguments);
         pushThinkingStep(stepInfo.label, stepInfo.shape);
-        await flush(
-          "streaming",
-          composeMessageContent({ state: "thinking", answerText: "" }),
-          { toolName: tool.name, toolStatus: "running" },
-        );
-        // Keep updated_at alive every 25s during long-running cloud tools (e.g. multi-PDF report packs / AI image)
-        // so the 120s stale-streaming watchdog never false-positives on active work.
+        if (!suppressFlush) {
+          await flush(
+            "streaming",
+            composeMessageContent({ state: "thinking", answerText: "" }),
+            { toolName: tool.name, toolStatus: "running" },
+          );
+        }
         const toolHeartbeatTimer = setInterval(() => {
           void adminDb
             .from("chat_messages")
@@ -2520,11 +2596,35 @@ async function runCloudTurn(params: {
             // ignore non-JSON tool result
           }
         }
-        llmMessages.push({
-          role: "tool",
-          tool_call_id: tool.id,
-          content: resultStr,
-        });
+        return { id: tool.id, name: tool.name, resultStr };
+      };
+
+      if (canRunParallel) {
+        pushThinkingStep(`并行检索 ${requestedTools.length} 项教学资料…`, "magnifier");
+        await flush(
+          "streaming",
+          composeMessageContent({ state: "thinking", answerText: "" }),
+          { toolName: requestedTools[0].name, toolStatus: "running" },
+        );
+        const parallelResults = await Promise.all(
+          requestedTools.map((tool) => executeSingleToolCall(tool, true)),
+        );
+        for (const resItem of parallelResults) {
+          llmMessages.push({
+            role: "tool",
+            tool_call_id: resItem.id,
+            content: resItem.resultStr,
+          });
+        }
+      } else {
+        for (const tool of requestedTools) {
+          const resItem = await executeSingleToolCall(tool, false);
+          llmMessages.push({
+            role: "tool",
+            tool_call_id: resItem.id,
+            content: resItem.resultStr,
+          });
+        }
       }
       await flush(
         "streaming",

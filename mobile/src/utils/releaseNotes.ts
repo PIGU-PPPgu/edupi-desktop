@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 112;
+  return 113;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 113,
+    version: '1.0.0',
+    date: '2026-12-18',
+    title: '底层重构 P3：AI 对话瘦身提智、并行工具提速与聊天随口无感入账',
+    summary:
+      '系统性重构第二阶段第一里程碑（M126）：彻底清除工具说明书中残留的旧题库偏置与冲突规则，尊重老师「动手前是否先确认」的执行偏好；升级复合意图识别与内置教学 Skill 自动注入，短句日常留痕（请假/发烧/调课/学生名）不再误落入空上下文通道；移除 8 秒误降级并支持独立检索工具并行执行，同时扩展聊天无感捕获，随口一句学生请假或课堂表现即可自动沉淀档案与信号。',
+    highlights: [
+      {
+        icon: 'cpu.fill',
+        title: '不再 8 秒偷偷降级弱模型 + 独立检索工具并行提速',
+        desc: '保留老师选定的主模型完成深度思考，多路只读工具并行执行大幅缩短首字等待，高分内置 Skill 自动激活生效。',
+      },
+      {
+        icon: 'waveform.badge.plus',
+        title: '随口一句话自动入档案与图谱，复合需求不丢工具',
+        desc: '说一句「某某今天发烧请假」或「走神严重」自动静默写入学生动态并喂给事件总线；复合指令自动合并全套上下文与工具。',
+      },
+    ],
+  },
   {
     build_number: 112,
     version: '1.0.0',

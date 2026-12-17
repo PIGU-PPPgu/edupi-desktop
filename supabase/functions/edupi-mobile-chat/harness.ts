@@ -53,6 +53,7 @@ import {
   AGENT_EXECUTION_PREFS_MEMORY_ID,
   appendExecutionPrefsToDocPrompt,
   extractAgentExecutionPrefsFromRows,
+  normalizeMemoryCategoryForDb,
   resolveTeachingDocOutputFormat,
   type AgentExecutionPrefs,
 } from "./agent-memory-governance.ts";
@@ -1283,6 +1284,7 @@ export function buildCloudToolsForTurn(params: {
   enabledMcpServers: WorkspaceMcpServerRow[];
   hasWslhToken?: boolean;
   intent?: MobileCoreV2Intent;
+  secondaryIntents?: readonly MobileCoreV2Intent[];
   userText?: string;
   recentContextText?: string;
 }): {
@@ -1980,7 +1982,7 @@ export function buildCloudToolsForTurn(params: {
               },
               reference_material: {
                 type: "string",
-                description: "可选参考素材：如刚从菁优网/21世纪教育题库搜到的真实原题、智学网薄弱知识点或老师粘贴的例题素材，供 Agent 1 直接吸收改编。",
+                description: "可选参考素材：如刚通过免登录全网公开搜题或工作区历史材料拿到的真题、智学网薄弱知识点或老师粘贴的例题素材，供 Agent 1 直接吸收改编。",
               },
               content_markdown: {
                 type: "string",
@@ -2860,6 +2862,7 @@ export function buildCloudToolsForTurn(params: {
   if (params.intent) {
     const pruned = selectCloudToolsForIntent(openAiTools, {
       intent: params.intent,
+      secondaryIntents: params.secondaryIntents,
       userText: params.userText || "",
       recentContextText: params.recentContextText,
       hasWslhToken: params.hasWslhToken,
@@ -3494,7 +3497,7 @@ export async function executeHarnessTool(params: {
   // 9. Memory Write & Forget
   if (name === "edupi_memory_write") {
     const content = String(args.content || "").trim().slice(0, 2000);
-    const category = String(args.category || "teaching").trim().slice(0, 60);
+    const category = normalizeMemoryCategoryForDb(args.category);
     if (!content) return JSON.stringify({ ok: false, error: "缺少记忆内容" });
     const memoryId = `mem-ai-${crypto.randomUUID().slice(0, 12)}`;
     const { error } = await adminDb.from("memories").insert({
@@ -4090,8 +4093,8 @@ export async function executeHarnessTool(params: {
       recent_practice_hit_count: recentIssuedCount,
       dedupe_guidance:
         recentIssuedCount > 0
-          ? "命中近期已产出/练习过的题卷。出新作业或新测验时请把这些文件当「已练排除名单」，优先去菁优网/21世纪教育检索新题；仅在做原卷重排、错题重练、讲评或老师明确同意时复用旧题。"
-          : "未命中近期已发练习卷；如出新题仍优先检索菁优网/21世纪教育。",
+          ? "命中近期已产出/练习过的题卷。出新作业或新测验时请把这些文件当「已练排除名单」，优先通过 edupi_open_question_search 全网免登录公开检索新题（严禁要求老师跳转外部登录；仅老师明确点名自有题库时才调绑定题库）；仅在做原卷重排、错题重练、讲评或老师明确同意时复用旧题。"
+          : "未命中近期已发练习卷；出新题请优先调用 edupi_open_question_search 全网免登录公开检索真题与变式题。",
       hits: enrichedHits,
       external_send: false,
     });
