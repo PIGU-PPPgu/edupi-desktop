@@ -20,6 +20,7 @@ import { triggerHeadlessJob } from '@/api/headlessJobs';
 import { wslhApi } from '@/api/wslh';
 import { useWslhStudentProfileQuery } from '@/api/wslh/queries';
 import { CoreCapabilitiesSheet } from '@/components/CoreCapabilitiesSheet';
+import { CorrectionLedgerSheet } from '@/components/CorrectionLedgerSheet';
 import { HeadlessJobsBanner } from '@/components/HeadlessJobsBanner';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import { ParentTalkBriefSheet } from '@/components/ParentTalkBriefSheet';
@@ -173,6 +174,7 @@ export default function StudentDossierScreen() {
   const [parentBriefOpen, setParentBriefOpen] = useState(false);
   const [moreActionsOpen, setMoreActionsOpen] = useState(false);
   const [snapHomeworkOpen, setSnapHomeworkOpen] = useState(false);
+  const [correctionLedgerOpen, setCorrectionLedgerOpen] = useState(false);
   const [eventFilter, setEventFilter] = useState<'all' | 'learning' | 'interaction' | 'wslh'>('all');
   const [quickTagsOpen, setQuickTagsOpen] = useState(false);
   const [togglingTrait, setTogglingTrait] = useState<string | null>(null);
@@ -1125,6 +1127,12 @@ export default function StudentDossierScreen() {
                             subtitle={risk.reason}
                             icon="exclamationmark.shield"
                             iconTone="accent"
+                            chevron
+                            onPress={() => {
+                              triggerLightHaptic();
+                              setComposeOpen(true);
+                              showToast(`已打开观察记录，可登记「${risk.title}」最新跟进进展`, 'info');
+                            }}
                             trailing={
                               <Pill
                                 label={risk.status === 'closed' ? '已结案' : '关注中'}
@@ -1139,6 +1147,12 @@ export default function StudentDossierScreen() {
                             title="待跟进事项"
                             subtitle={fu.reason}
                             icon="phone.badge.checkmark"
+                            chevron
+                            onPress={() => {
+                              triggerLightHaptic();
+                              setComposeOpen(true);
+                              showToast('已打开观察记录，可登记本次家校/跟进结果', 'info');
+                            }}
                             trailing={
                               <Pill
                                 label={fu.status === 'open' ? '进行中' : '已关闭'}
@@ -1403,6 +1417,18 @@ export default function StudentDossierScreen() {
 
                 <HeadlessJobsBanner workspaceId={workspaceId} />
 
+                <Button
+                  title="查看待订正错题本与考前专练"
+                  icon="checklist"
+                  variant="secondary"
+                  size="sm"
+                  fullWidth
+                  onPress={() => {
+                    triggerLightHaptic();
+                    setCorrectionLedgerOpen(true);
+                  }}
+                />
+
                 <StudentGraphView
                   events={graphEvents}
                   students={students}
@@ -1663,13 +1689,13 @@ export default function StudentDossierScreen() {
                       </View>
                     ))}
                   </View>
-                ) : !hasWslh ? (
-                  <EmptyState icon="person.2.wave.2" title="暂无家校备注" />
+                ) : trajectory.length === 0 ? (
+                  <EmptyState icon="person.2.wave.2" title="暂无家校备注与成长轨迹" />
                 ) : null}
 
-                {hasWslh && trajectory.length > 0 ? (
+                {trajectory.length > 0 ? (
                   <View>
-                    <SectionHeader title="成长轨迹" />
+                    <SectionHeader title="成长轨迹与测验记录" />
                     {trajectory.map((item, idx) => (
                       <View
                         key={`${item?.date || 'tr'}-${idx}`}
@@ -2207,6 +2233,15 @@ export default function StudentDossierScreen() {
         initialScene="homework"
         initialStudentId={edupiStudentId || null}
         students={students}
+      />
+
+      <CorrectionLedgerSheet
+        visible={correctionLedgerOpen}
+        onClose={() => setCorrectionLedgerOpen(false)}
+        className={displayClass || undefined}
+        onOpenChatWithPrompt={(prompt) => {
+          router.push({ pathname: '/chat', params: { prompt, autoSend: '1' } } as unknown as Href);
+        }}
       />
     </View>
   );

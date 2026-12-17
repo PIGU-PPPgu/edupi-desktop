@@ -3333,6 +3333,30 @@ async function handleGet(request: Request): Promise<Response> {
     if (listErr) {
       throw new ApiError(500, "db_error", `加载课堂录音历史失败：${listErr.message}`);
     }
+    // M129 (P6): Auto-reap stale `processing` recordings stuck >20 minutes so teachers can retry cleanly
+    const staleThresholdMs = Date.now() - 20 * 60_000;
+    const staleIds: string[] = [];
+    for (const r of (rows || []) as Array<Record<string, unknown>>) {
+      if (String(r.review_status || "") === "processing") {
+        const updatedMs = Date.parse(String(r.updated_at || r.recorded_at || ""));
+        if (Number.isFinite(updatedMs) && updatedMs < staleThresholdMs) {
+          staleIds.push(String(r.recording_id || ""));
+          r.review_status = "failed";
+          r.review_error = "云端转写处理超时，原声已安全保留，点击可一键重试";
+        }
+      }
+    }
+    if (staleIds.length > 0) {
+      await context.adminDb
+        .from("classroom_recordings")
+        .update({
+          review_status: "failed",
+          review_error: "云端转写处理超时，原声已安全保留，点击可一键重试",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("workspace_id", context.workspaceId)
+        .in("recording_id", staleIds);
+    }
     const items = (rows || []).map((r: Record<string, unknown>) => {
       const tr = typeof r.transcript === "string" ? r.transcript : "";
       const polished = typeof r.polished_transcript === "string" ? r.polished_transcript : "";

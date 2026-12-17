@@ -28,6 +28,7 @@ import {
   type MobileStudent,
   type MobileTimetableItem,
 } from '@/api';
+import { triggerHeadlessJob } from '@/api/headlessJobs';
 import {
   useGradePhotoToGraphMutation,
   useUploadMaterialMutation,
@@ -174,17 +175,27 @@ export function QuickSnapSheet({
   const [submitting, setSubmitting] = useState(false);
   const [gradingToGraph, setGradingToGraph] = useState(false);
   const [graphSnapResult, setGraphSnapResult] = useState<GradePhotoToGraphResponse | null>(null);
+  const [studentSearch, setStudentSearch] = useState('');
 
   const scene = sceneOverride ?? initialScene;
   const selectedStudentId =
     selectedStudentOverride === undefined ? initialStudentId : selectedStudentOverride;
 
+  // M129 (P6): Full-class searchable student list (no more 20-student cap!)
   const orderedStudents = useMemo(() => {
-    if (!selectedStudentId) return students.slice(0, 20);
+    const q = studentSearch.trim().toLowerCase();
+    const filtered = q
+      ? students.filter(
+          (s) =>
+            s.name.toLowerCase().includes(q) ||
+            String(s.class_name || '').toLowerCase().includes(q),
+        )
+      : students;
+    if (!selectedStudentId) return filtered;
     const chosen = students.find((s) => s.student_id === selectedStudentId);
-    if (!chosen) return students.slice(0, 20);
-    return [chosen, ...students.filter((s) => s.student_id !== selectedStudentId).slice(0, 19)];
-  }, [selectedStudentId, students]);
+    if (!chosen) return filtered;
+    return [chosen, ...filtered.filter((s) => s.student_id !== selectedStudentId)];
+  }, [selectedStudentId, studentSearch, students]);
 
   const activeSpec = SNAP_SCENES.find((s) => s.id === scene) ?? SNAP_SCENES[0];
   const assetIsImage = assetUri ? isImageAsset(assetName, assetMime) : false;
@@ -198,6 +209,7 @@ export function QuickSnapSheet({
     setAssetSize(null);
     setExtraImages([]);
     setNote('');
+    setStudentSearch('');
     setGraphSnapResult(null);
     onClose();
   };
@@ -244,6 +256,8 @@ export function QuickSnapSheet({
           quality: 0.82,
           allowsMultipleSelection: true,
           selectionLimit: 4,
+          preferredAssetRepresentationMode:
+            ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
         });
         if (!res.canceled && res.assets.length > 0 && res.assets[0]?.uri) {
           const normalized = res.assets.slice(0, 4).map((asset, idx) => {
@@ -372,6 +386,7 @@ export function QuickSnapSheet({
       const targetUri = assetUri;
       const targetName = assetName;
       const targetMime = assetMime;
+      const extraUrisJson = extraImages.length > 0 ? JSON.stringify(extraImages.map((e) => e.uri)) : '';
       triggerSuccessHaptic();
       resetAndClose();
       router.push({
@@ -380,6 +395,7 @@ export function QuickSnapSheet({
           sharedUri: targetUri,
           sharedName: targetName,
           sharedMime: targetMime,
+          ...(extraUrisJson ? { extraImageUris: extraUrisJson } : {}),
           prompt: promptByScene[scene],
         },
       } as unknown as Href);
@@ -744,12 +760,32 @@ export function QuickSnapSheet({
           </View>
         ) : null}
 
-        {/* Contextual Student Picker for Homework / Wrong-Answer Snap */}
+        {/* Contextual Student Picker for Homework / Wrong-Answer Snap (Full-Class Searchable) */}
         {scene === 'homework' && students.length > 0 ? (
           <View style={{ gap: 6 }}>
             <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
-              关联学生档案（可选）
+              关联学生档案（全班 {students.length} 人可选）
             </Text>
+            {students.length > 8 ? (
+              <TextInput
+                value={studentSearch}
+                onChangeText={setStudentSearch}
+                placeholder="输入姓名或班级快速定位学生…"
+                placeholderTextColor={colors.textDim}
+                style={[
+                  typography.footnote,
+                  {
+                    color: colors.text,
+                    backgroundColor: colors.surfaceSoft,
+                    borderColor: colors.border,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderRadius: radii.sm,
+                    paddingHorizontal: 10,
+                    paddingVertical: 7,
+                  },
+                ]}
+              />
+            ) : null}
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
               {orderedStudents.map((st) => {
                 const active = selectedStudentId === st.student_id;
@@ -843,15 +879,35 @@ export function QuickSnapSheet({
                 fullWidth
                 onPress={() => {
                   const selectedStudent = students.find((s) => s.student_id === selectedStudentId) ?? null;
+                  const studentLabel = graphSnapResult.matched_student?.name || selectedStudent?.name || null;
                   const variantPrompt = buildHomeworkVariantPdfPrompt({
                     subject: graphSnapResult.diagnosis.subject,
                     topic: graphSnapResult.diagnosis.topic,
                     errorPatterns: graphSnapResult.diagnosis.error_patterns,
-                    studentName: graphSnapResult.matched_student?.name || selectedStudent?.name || null,
+                    studentName: studentLabel,
                     className: selectedStudent?.class_name || null,
                     count: 3,
                   });
                   triggerSuccessHaptic();
+                  if (workspaceId) {
+                    void triggerHeadlessJob({
+                      workspaceId,
+                      jobKind: 'variant_practice',
+                      title: `${studentLabel || '错题'} ${graphSnapResult.diagnosis.topic || '变式'} 巩固卷`,
+                      prompt: variantPrompt,
+                      className: selectedStudent?.class_name || undefined,
+                      subject: graphSnapResult.diagnosis.subject || undefined,
+                      studentName: studentLabel || undefined,
+                    })
+                      .then(() => {
+                        showToast('已在后台生成变式巩固单，做好后顶部横幅一键预览打印', 'success');
+                      })
+                      .catch(() => {
+                        showToast('后台启动失败，请稍后重试');
+                      });
+                    resetAndClose();
+                    return;
+                  }
                   resetAndClose();
                   router.push({
                     pathname: '/chat',

@@ -39,7 +39,9 @@ import {
   type QuestionBankProviderId,
   type QuestionBankProviderStatus,
 } from '@/api';
+import { triggerHeadlessJob } from '@/api/headlessJobs';
 import { triggerDeviceMcpBridgeDrain } from '@/components/GlobalAppControlHost';
+import { HeadlessJobsBanner } from '@/components/HeadlessJobsBanner';
 import { openInAppBrowserGlobal } from '@/state/appControl';
 import {
   exchangeDirectOAuthFromDevice,
@@ -88,15 +90,41 @@ export function buildSelectedQuestionsComposePrompt(
     format === 'word'
       ? '可编辑 Word (.docx) 试卷（含班级姓名得分栏、原生公式与独立分页参考答案）'
       : '适合 A4 打印的印刷级 PDF (.pdf) 试卷（含班级姓名栏与独立分页参考答案解析）';
+  // M129 (P6): Preserve complete question stems & answers (no 750-char silent truncation!)
   const bodyLines = selected.map((q, i) => {
-    const ansBlock = q.answer ? `\n参考解析要点：${q.answer.slice(0, 500)}` : '';
-    return `【第 ${i + 1} 题 · ${q.question_type} · ${q.difficulty}】\n${q.stem.slice(0, 750)}${ansBlock}`;
+    const ansBlock = q.answer ? `\n参考解析要点：${q.answer}` : '';
+    return `【第 ${i + 1} 题 · ${q.question_type} · ${q.difficulty}】\n${q.stem}${ansBlock}`;
   });
   return [
     `请基于我在公开搜题台选好的以下 ${selected.length} 道真题（主题：${titleHint}），先用 Python 精确验算所有数值与答案，再直接排版生成一份${formatDesc}，交出成品文件卡片，聊天气泡只保留 2 句简洁摘要。`,
     '',
     ...bodyLines,
   ].join('\n');
+}
+
+export function buildSelectedQuestionsMarkdown(
+  selected: readonly OpenQuestionItem[],
+  meta: { grade?: string; subject?: string; query?: string },
+): { title: string; contentMarkdown: string; answerKey: string } {
+  const title = [meta.grade && meta.grade !== '不限' ? meta.grade : '', meta.subject || '', meta.query || '专题练习卷']
+    .filter(Boolean)
+    .join(' · ')
+    .slice(0, 60) || '精选真题练习卷';
+  const stemLines = selected.map(
+    (q, i) =>
+      `### ${i + 1}. （${q.question_type} · ${q.difficulty}）\n\n${q.stem.trim()}${q.source_title ? `\n\n*来源：${q.source_title}*` : ''}`,
+  );
+  const answerLines = selected
+    .map((q, i) =>
+      q.answer && q.answer.trim()
+        ? `**第 ${i + 1} 题参考答案与解析**\n\n${q.answer.trim()}`
+        : `**第 ${i + 1} 题**\n\n（请结合课堂讲解核对答案）`,
+    );
+  return {
+    title,
+    contentMarkdown: `# ${title}\n\n${stemLines.join('\n\n')}`,
+    answerKey: answerLines.join('\n\n'),
+  };
 }
 
 const CALLBACK_PREFIX = 'http://127.0.0.1:38421/oauth/callback';
@@ -281,6 +309,9 @@ export default function QuestionBankScreen() {
   const [skippedGatedCount, setSkippedGatedCount] = useState(0);
   const [lastSearchMs, setLastSearchMs] = useState<number | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  // M129 (P6): Persistent multi-query question basket — survives subsequent keyword searches
+  const [basketById, setBasketById] = useState<Record<string, OpenQuestionItem>>({});
+  const [composingFormat, setComposingFormat] = useState<'pdf' | 'word' | null>(null);
   const [expandedAnswerIds, setExpandedAnswerIds] = useState<Record<string, boolean>>({});
   const [searchError, setSearchError] = useState<string | null>(null);
   // M119: Collapsible filter drawer — auto-folds after results arrive to maximize question reading space
@@ -312,11 +343,25 @@ export default function QuestionBankScreen() {
           difficulty: selectedDifficulty,
           count: 5,
         });
-        setOpenResults(res.questions || []);
+        const incoming = res.questions || [];
+        setOpenResults(incoming);
         setOpenCitations(res.open_citations?.length ? res.open_citations : res.citations || []);
         setSkippedGatedCount(res.skipped_gated_domains || 0);
         setLastSearchMs(res.ms ?? null);
-        setSelectedIds((res.questions || []).map((item) => item.id));
+        // Merge incoming questions into persistent basket without wiping previously selected items from earlier searches
+        setBasketById((prev) => {
+          const next = { ...prev };
+          for (const item of incoming) {
+            next[item.id] = item;
+          }
+          return next;
+        });
+        setSelectedIds((prev) => {
+          if (prev.length === 0) return incoming.map((item) => item.id);
+          const merged = new Set(prev);
+          for (const item of incoming) merged.add(item.id);
+          return Array.from(merged);
+        });
         setExpandedAnswerIds({});
         if ((res.questions || []).length > 0) {
           setFiltersExpanded(false);
@@ -343,19 +388,55 @@ export default function QuestionBankScreen() {
   );
 
   const selectedQuestionItems = useMemo(
-    () => openResults.filter((q) => selectedIds.includes(q.id)),
-    [openResults, selectedIds],
+    () =>
+      selectedIds
+        .map((id) => basketById[id] || openResults.find((q) => q.id === id))
+        .filter((q): q is OpenQuestionItem => Boolean(q)),
+    [basketById, openResults, selectedIds],
   );
 
   const toggleSelectQuestion = useCallback((id: string) => {
     triggerSelectionHaptic();
+    const matched = openResults.find((q) => q.id === id);
+    if (matched) {
+      setBasketById((prev) => ({ ...prev, [id]: matched }));
+    }
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  }, []);
+  }, [openResults]);
 
   const handleComposeSelected = useCallback(
     (format: 'pdf' | 'word') => {
-      if (selectedQuestionItems.length === 0) return;
+      if (selectedQuestionItems.length === 0 || composingFormat) return;
       triggerSuccessHaptic();
+      if (workspaceId) {
+        const { title, contentMarkdown, answerKey } = buildSelectedQuestionsMarkdown(
+          selectedQuestionItems,
+          { grade: selectedGrade, subject: selectedSubject, query: searchQuery },
+        );
+        setComposingFormat(format);
+        void triggerHeadlessJob({
+          workspaceId,
+          jobKind: 'compose_paper',
+          title,
+          contentMarkdown,
+          answerKey,
+          subject: selectedSubject,
+          format: format === 'word' ? 'word_docx' : 'latex_pdf',
+          includeExamHeader: true,
+        })
+          .then(() => {
+            showToast(
+              `已直接提交后台直出排版（${selectedQuestionItems.length} 题 · ${format === 'word' ? 'Word' : 'PDF'}），原题零改写，做好后顶部横幅预览打印`,
+              'success',
+            );
+          })
+          .catch((err) => {
+            triggerErrorHaptic();
+            showToast(err instanceof Error ? err.message : '直出排版启动失败，请稍后重试', 'error');
+          })
+          .finally(() => setComposingFormat(null));
+        return;
+      }
       const prompt = buildSelectedQuestionsComposePrompt(selectedQuestionItems, format, {
         grade: selectedGrade,
         subject: selectedSubject,
@@ -369,7 +450,7 @@ export default function QuestionBankScreen() {
         },
       } as Href);
     },
-    [router, searchQuery, selectedGrade, selectedQuestionItems, selectedSubject],
+    [composingFormat, router, searchQuery, selectedGrade, selectedQuestionItems, selectedSubject, showToast, workspaceId],
   );
 
   // In-app OAuth WebView state
@@ -940,6 +1021,7 @@ export default function QuestionBankScreen() {
         }>
         {viewTab === 'open' ? (
           <>
+            <HeadlessJobsBanner workspaceId={workspaceId} />
             <Card>
               <View style={{ gap: 12 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -1494,34 +1576,39 @@ export default function QuestionBankScreen() {
           ]}>
           <View style={styles.basketHeadRow}>
             <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
-              选题篮 · 已选 {selectedQuestionItems.length} 题
+              选题篮 · 已选 {selectedQuestionItems.length} 题（跨次累积）
             </Text>
             <Pressable
               accessibilityRole="button"
               onPress={() => {
                 triggerLightHaptic();
                 setSelectedIds([]);
+                setBasketById({});
               }}>
-              <Text style={[typography.caption1, { color: colors.textMuted }]}>清空</Text>
+              <Text style={[typography.caption1, { color: colors.textMuted }]}>清空题篮</Text>
             </Pressable>
           </View>
           <View style={{ flexDirection: 'row', gap: 10 }}>
             <View style={{ flex: 1 }}>
               <Button
-                title="排印刷 PDF 卷"
+                title={composingFormat === 'pdf' ? '排版中…' : '排印刷 PDF 卷'}
                 icon="doc.richtext"
                 variant="primary"
                 size="md"
+                loading={composingFormat === 'pdf'}
+                disabled={composingFormat !== null}
                 fullWidth
                 onPress={() => handleComposeSelected('pdf')}
               />
             </View>
             <View style={{ flex: 1 }}>
               <Button
-                title="排可编辑 Word"
+                title={composingFormat === 'word' ? '排版中…' : '排可编辑 Word'}
                 icon="doc.text"
                 variant="secondary"
                 size="md"
+                loading={composingFormat === 'word'}
+                disabled={composingFormat !== null}
                 fullWidth
                 onPress={() => handleComposeSelected('word')}
               />
