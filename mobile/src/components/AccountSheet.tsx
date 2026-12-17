@@ -1,3 +1,4 @@
+import { type Href, useRouter } from 'expo-router';
 import React, { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 
@@ -50,6 +51,7 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
     typography,
   } = useTheme();
   const { showToast } = useToast();
+  const router = useRouter();
   const {
     accountLabel,
     session,
@@ -65,6 +67,7 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
   const wslh = useWslhSession();
   const [signingOut, setSigningOut] = useState(false);
   const [wslhSheetOpen, setWslhSheetOpen] = useState(false);
+  const [appearanceExpanded, setAppearanceExpanded] = useState(false);
 
   const executionTarget: ExecutionTarget = harnessQuery.data?.execution_target || 'auto';
   const runtime = harnessQuery.data?.runtime;
@@ -122,6 +125,22 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
           <Pill label="已连接" tone="accent" dot />
         </View>
       </Card>
+
+      {/* M128 (P5): Global 1-tap Settings entry reachable from every tab */}
+      <GroupedList variant="flat">
+        <Row
+          title="应用设置与完整偏好"
+          subtitle="通知提醒 · AI 模型密钥 · 外部副手 · 外观与字号"
+          icon="gearshape.fill"
+          iconTone="accent"
+          chevron
+          onPress={() => {
+            triggerLightHaptic();
+            onClose();
+            router.push('/settings' as Href);
+          }}
+        />
+      </GroupedList>
 
       {/* Cloud Space vs Connected Computer Selector */}
       <View style={{ gap: spacing.xs }}>
@@ -182,14 +201,14 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
       </View>
 
       <View style={{ gap: spacing.xs }}>
-        <SectionHeader title="班务引擎" />
-        <GroupedList footer="绑定万事留痕后，手机端将与微信小程序共享同一份真实班级名单、考勤、积分、作业与风险台账。">
+        <SectionHeader title="可选外部数据副手" />
+        <GroupedList footer="EduPi 原生班务独立可用；仅在需要双向同步微信小程序班务数据时可选绑定万事留痕。">
           <Row
-            title="万事留痕班务引擎"
+            title="万事留痕（可选副手）"
             subtitle={
               wslh.linked
                 ? `${wslh.profile?.teacherName || '已连接'} · ${wslh.activeClassName || '当前班级'}`
-                : '未连接 · 点击一键跳转小程序或 Apple 登录绑定'
+                : '未绑定 · 可选同步微信小程序考勤与积分'
             }
             icon="person.3.sequence"
             iconTone={wslh.linked ? 'accent' : 'neutral'}
@@ -203,7 +222,14 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
       </View>
 
       <View style={{ gap: spacing.xs }}>
-        <SectionHeader title="外观与系统配色" />
+        <SectionHeader
+          title="外观与系统配色"
+          actionLabel={appearanceExpanded ? '收起' : '展开色板与字号'}
+          onAction={() => {
+            triggerLightHaptic();
+            setAppearanceExpanded((v) => !v);
+          }}
+        />
         <Card padding="sm" style={{ gap: spacing.sm }}>
           <SegmentedControl<EduPiAppearancePreference>
             value={appearancePreference}
@@ -217,7 +243,9 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
               { value: 'dark', label: '深色' },
             ]}
           />
-          <View style={{ gap: 6 }}>
+          {appearanceExpanded ? (
+            <>
+              <View style={{ gap: 6 }}>
             <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
               系统主题强调色
             </Text>
@@ -314,6 +342,8 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
               本次小测均分率 86%，重点复习行程问题设元与去分母符号处理，长文批阅清晰不累眼。
             </Text>
           </View>
+            </>
+          ) : null}
         </Card>
       </View>
 

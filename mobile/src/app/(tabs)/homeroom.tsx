@@ -352,8 +352,8 @@ export default function HomeroomScreen() {
         badge: '重点跟进',
         title: `当前有 ${activeRisksCount} 条班级风险待关注`,
         sub: '优先核查近期需要回访或家校沟通的学生记录',
-        cta: '去处理跟进',
-        onPress: () => router.push('/(tabs)/tasks?tab=notices' as Href),
+        cta: '查看关心雷达',
+        onPress: () => setCareRadarOpen(true),
       };
     }
     return {
@@ -537,7 +537,7 @@ export default function HomeroomScreen() {
                       },
                     } as unknown as Href);
                   } else if (id === 'risks') {
-                    router.push('/(tabs)/tasks?tab=notices' as Href);
+                    setCareRadarOpen(true);
                   } else if (id === 'shop') {
                     setShopInitialTab('orders');
                     setShopOpen(true);
@@ -552,11 +552,19 @@ export default function HomeroomScreen() {
                   onOpenRolePicker={() => setRoleSheetOpen(true)}
                   onOpenAttendance={() => setAttendanceOpen(true)}
                   onOpenHomework={() => setHomeworkOpen(true)}
-                  onOpenDuty={() => setDutyOpen(true)}
+                  onOpenDuty={() =>
+                    router.push({
+                      pathname: '/classroom-studio',
+                      params: {
+                        tab: 'duty',
+                        ...(wslh.activeClassName ? { className: wslh.activeClassName } : {}),
+                      },
+                    } as unknown as Href)
+                  }
                   onOpenBehavior={() => setBehaviorOpen(true)}
                   onOpenQuickNote={() => setQuickNoteOpen(true)}
                   onOpenTeachingNotes={() => setTeachingNotesOpen(true)}
-                  onOpenWorkspaceHomeroom={() => router.push('/(tabs)/tasks?tab=notices' as Href)}
+                  onOpenWorkspaceHomeroom={() => setCareRadarOpen(true)}
                   onOpenAiPrompt={(prompt) =>
                     router.push({ pathname: '/chat', params: { prompt } } as unknown as Href)
                   }
@@ -591,7 +599,10 @@ export default function HomeroomScreen() {
                 ) : null}
                 <Pressable
                   accessibilityRole="button"
-                  onPress={() => router.push('/(tabs)/tasks?tab=notices' as Href)}
+                  onPress={() => {
+                    triggerLightHaptic();
+                    setCareRadarOpen(true);
+                  }}
                   style={styles.metricCell}>
                   <RollingNumber
                     value={(dashQuery.data?.openFollowups ?? 0) + activeRisksCount}

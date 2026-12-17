@@ -1913,12 +1913,12 @@ export default function HomeScreen() {
           />
           <Row
             title="上传教学材料"
-            subtitle="拍照或选取讲义试卷存入积累材料库"
+            subtitle="拍照或选取讲义试卷直接入云空间与材料库"
             icon="folder.badge.plus"
             chevron
             onPress={() => {
               setQuickCaptureOpen(false);
-              router.push('/(tabs)/workbench' as Href);
+              setQuickSnapOpen(true);
             }}
           />
         </GroupedList>

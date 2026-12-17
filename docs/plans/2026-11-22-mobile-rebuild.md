@@ -2931,3 +2931,13 @@
      - `index.ts` 到期提醒派发在 `deliveredCount === 0` 时回滚 `delivered_at: null`（2 小时内可重试），不再因瞬时 APNs 波动永久吃掉提醒；`ack_all_reminders` 批量已读同步回写 `recordProactiveFeedbackOutcome`。
      - `mobile/src/utils/notifications.ts` 修复 `scheduleTaskReminder` 的 `T09:00:00Z` UTC 时区偏移为 `+08:00`；APNs 在线且为未来日期提醒时不再 5 秒后原地双响；冷启动 APNs 令牌注册成功后自动清理 `edupi-l4-rem-*` 本地兜底副本。
 - **未验证条件（如实记录）**：真机推送与静默实测待 TestFlight `Build 114` 安装后验收；Windows 构建继续暂停。
+
+### M128（第三阶段 · P5）：5 Tab 归属清晰化、淘汰旧版重复入口与弹窗瘦身（EduPi 1.0.0 Build 115，2026-12-18）
+
+- **状态**：**纯移动端信息架构清理与弹窗瘦身（零云端/数据库破坏性改动）；全量回归测试、`tsc --noEmit` 与 `eslint --max-warnings 0` 待验证并合入 `main`**。
+- **核心改动**：
+  1. `AccountSheet.tsx` 新增顶部「应用设置与完整偏好」直达 `/settings`（全站 5 Tab 均可一步进入），并将外置色板与字号预览区默认折叠瘦身，同步更正外部数据副手文案。
+  2. `classes.tsx` 彻底移除旧版 `SpaceClassroomSheet` 挂载，所有班级工作台入口统一路由至 `/classroom-studio`。
+  3. `homeroom.tsx` 的「风险与跟进」指标卡不再跨 Tab 乱跳至 `tasks?tab=notices`，改为原地拉起跨源关心雷达。
+  4. `cloud-space.tsx` 顶栏新增「+ 上传材料」直接选取并上传至当前工作区云空间；`(tabs)/index.tsx` 速记菜单「上传教学材料」改为直启 `QuickSnapSheet(board)` 而非死跳 `workbench`。
+- **未验证条件（如实记录）**：本阶段待紧接完成 M129（P6）四大高频教学链路修通后合并推送最终 TestFlight `Build 116`；Windows 构建继续暂停。
