@@ -39,6 +39,28 @@ export interface ScoreSheetBucket {
   pct: number;
 }
 
+export interface ScoreSheetTierPacket {
+  tier_id: "foundation" | "steady" | "sprint";
+  label: string;
+  score_band: string;
+  student_count: number;
+  sample_names: string[];
+  goal: string;
+  question_plan: string;
+  headless_prompt: string;
+}
+
+export interface ScoreSheetRemediationCard {
+  student_id: string | null;
+  student_name: string;
+  score: number;
+  score_pct: number;
+  delta_pct: number | null;
+  reason: string;
+  note: string;
+  card_prompt: string;
+}
+
 export interface ScoreSheetSummaryStats {
   recorded_count: number;
   absent_count: number;
@@ -57,6 +79,8 @@ export interface ScoreSheetSummaryStats {
   focus_students: Array<{ name: string; score: number; score_pct: number }>;
   lecture_outline: string[];
   lecture_prompt: string;
+  tiered_packets: ScoreSheetTierPacket[];
+  remediation_cards: ScoreSheetRemediationCard[];
 }
 
 export interface ScoreSheetParseResult {
@@ -402,6 +426,105 @@ export function computeScoreSheetStats(params: {
     .filter(Boolean)
     .join("\n");
 
+  const foundationEntries = scored.filter((s) => (s.score_pct || 0) < 65);
+  const steadyEntries = scored.filter((s) => (s.score_pct || 0) >= 65 && (s.score_pct || 0) < 85);
+  const sprintEntries = scored.filter((s) => (s.score_pct || 0) >= 85);
+  const notesSummary = notesJoined.length > 0 ? `高频卷面错因：${notesJoined.join("；")}。` : "";
+
+  const tieredPackets: ScoreSheetTierPacket[] = [
+    {
+      tier_id: "foundation",
+      label: "A 组 · 基础补漏",
+      score_band: "<65%",
+      student_count: foundationEntries.length,
+      sample_names: foundationEntries.slice(0, 4).map((s) => s.student_name),
+      goal: "先守住基础送分题与核心公式步骤，把失分点一次过清。",
+      question_plan: "3 道原题同构基础题 + 1 道分步提示纠错题",
+      headless_prompt: [
+        `请为${params.className}【${params.subject}】《${params.title}》生成「A 组基础补漏巩固单」（1 页可打印，卷面禁止出现任何学生姓名）。`,
+        notesSummary,
+        `要求：紧扣本测核心基础概念与常见丢分步骤，包含 3 道基础还原题 + 1 道带步骤空缺引导的纠错示范题，文末附简洁核对答案。`,
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    },
+    {
+      tier_id: "steady",
+      label: "B 组 · 中档稳固",
+      score_band: "65–84%",
+      student_count: steadyEntries.length,
+      sample_names: steadyEntries.slice(0, 4).map((s) => s.student_name),
+      goal: "打通中档题易卡壳拐点与审题条件转化，减少非智力失分。",
+      question_plan: "2 道中档变式题 + 1 道易错辨析题",
+      headless_prompt: [
+        `请为${params.className}【${params.subject}】《${params.title}》生成「B 组中档稳固提升单」（1 页可打印，卷面禁止出现任何学生姓名）。`,
+        notesSummary,
+        `要求：针对中档失分点与隐含条件设计 2 道变式强化题 + 1 道易错辨析题，附关键思路提示与参考答案。`,
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    },
+    {
+      tier_id: "sprint",
+      label: "C 组 · 拔高拓展",
+      score_band: "≥85%",
+      student_count: sprintEntries.length,
+      sample_names: sprintEntries.slice(0, 4).map((s) => s.student_name),
+      goal: "训练压轴综合迁移与多解发散，避免高分段粗心失手。",
+      question_plan: "2 道综合压轴迁移题 + 1 道一题多解思考题",
+      headless_prompt: [
+        `请为${params.className}【${params.subject}】《${params.title}》生成「C 组拔高拓展单」（1 页可打印，卷面禁止出现任何学生姓名）。`,
+        notesSummary,
+        `要求：围绕本测重点知识设计 2 道综合压轴变式 + 1 道拓展探究题，附完整规范解答与得分点标注。`,
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    },
+  ];
+
+  const remediationCards: ScoreSheetRemediationCard[] = scored
+    .filter(
+      (s) =>
+        (s.score_pct || 0) < 72 ||
+        (typeof s.delta_pct === "number" && s.delta_pct <= -10),
+    )
+    .sort((a, b) => {
+      const aPri = (a.score_pct || 0) < 65 ? 0 : (a.delta_pct ?? 0) <= -10 ? 1 : 2;
+      const bPri = (b.score_pct || 0) < 65 ? 0 : (b.delta_pct ?? 0) <= -10 ? 1 : 2;
+      if (aPri !== bPri) return aPri - bPri;
+      return (a.score_pct || 0) - (b.score_pct || 0);
+    })
+    .slice(0, 8)
+    .map((s) => {
+      const pct = s.score_pct || 0;
+      const isLow = pct < 72;
+      const isDrop = typeof s.delta_pct === "number" && s.delta_pct <= -10;
+      const reason =
+        isLow && isDrop
+          ? `得分 ${pct}% 且较近期下滑 ${Math.abs(s.delta_pct!)}%`
+          : isDrop
+            ? `较近期下滑 ${Math.abs(s.delta_pct!)}%（本次 ${pct}%）`
+            : `本次得分 ${pct}%（待巩固）`;
+      const cardPrompt = [
+        `请为 ${s.student_name}（${params.className}）针对【${params.subject}】《${params.title}》生成 1 页《个人错题订正与变式巩固卡》。`,
+        `本次实测表现：${s.score}/${params.maxScore}（${pct}%，${reason}）。`,
+        s.note ? `卷面批注错因：${s.note}。` : notesSummary,
+        `要求：1）开头给 2 句温和具体的鼓励与订正提醒；2）安排 3 道由浅入深的同类型变式练习（留答题空白）；3）附家长/课后 5 分钟自检清单与精简答案。`,
+      ]
+        .filter(Boolean)
+        .join("\n");
+      return {
+        student_id: s.student_id,
+        student_name: s.student_name,
+        score: s.score || 0,
+        score_pct: pct,
+        delta_pct: s.delta_pct,
+        reason,
+        note: s.note,
+        card_prompt: cardPrompt,
+      };
+    });
+
   return {
     recorded_count: n,
     absent_count: absentCount,
@@ -420,6 +543,8 @@ export function computeScoreSheetStats(params: {
     focus_students: focusStudents,
     lecture_outline: lectureOutline,
     lecture_prompt: lecturePrompt,
+    tiered_packets: tieredPackets,
+    remediation_cards: remediationCards,
   };
 }
 
@@ -440,6 +565,7 @@ export async function commitScoreSheetToGraph(params: {
   ok: true;
   saved_profiles: number;
   inserted_events: number;
+  correction_enrolled_count: number;
   skipped: number;
   stats: ScoreSheetSummaryStats;
   external_send: false;
@@ -450,6 +576,7 @@ export async function commitScoreSheetToGraph(params: {
 
   let savedProfiles = 0;
   let skipped = 0;
+  let correctionEnrolledCount = 0;
   const graphRecords: PassiveExtractedGraphRecord[] = [];
 
   const targetIds = Array.from(new Set(activeEntries.map((e) => String(e.student_id))));
@@ -547,8 +674,20 @@ export async function commitScoreSheetToGraph(params: {
       .eq("student_id", sid);
     if (!error) savedProfiles += 1;
 
-    if (scorePct < 72 || scorePct >= 90 || entry.note) {
-      const tag = scorePct < 72 ? "待巩固" : scorePct >= 90 ? "表现突出" : "测验记录";
+    const isSharpDrop = typeof entry.delta_pct === "number" && entry.delta_pct <= -10;
+    const needsRemediation = scorePct < 72 || isSharpDrop;
+    if (needsRemediation || scorePct >= 90 || entry.note) {
+      if (needsRemediation) {
+        correctionEnrolledCount += 1;
+      }
+      const tag =
+        scorePct < 72
+          ? "待订正巩固"
+          : isSharpDrop
+            ? `较近期下滑${Math.abs(entry.delta_pct!)}%·待订正`
+            : scorePct >= 90
+              ? "表现突出"
+              : "测验记录";
       graphRecords.push({
         event_id: `ev-sc-${stableGraphHash(`${observedOn}|${title}|${sid}`).slice(0, 12)}`,
         kind: "learning",
@@ -561,7 +700,7 @@ export async function commitScoreSheetToGraph(params: {
         source_kind: "grade_import",
         source_ref: `scoresheet:${observedOn}:${stableGraphHash(title).slice(0, 8)}`,
         score: scorePct,
-        is_weakness: scorePct < 72,
+        is_weakness: needsRemediation,
       });
     }
   }
@@ -589,6 +728,7 @@ export async function commitScoreSheetToGraph(params: {
     ok: true,
     saved_profiles: savedProfiles,
     inserted_events: insertedEvents,
+    correction_enrolled_count: correctionEnrolledCount,
     skipped,
     stats,
     external_send: false,

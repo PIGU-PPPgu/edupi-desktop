@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 119;
+  return 120;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 120,
+    version: '1.0.0',
+    date: '2026-12-19',
+    title: '功能深化 M133：成绩表联动三层分层巩固单、个人巩固卡与 7 天待订正错题本',
+    summary:
+      '把成绩表导入升级为完整的考后讲评与错题订正联动引擎：① 识别或提交成绩表后自动按分档产出 A 补基（<65%）、B 稳固（65–84%）、C 拔高（≥85%）三层零姓名泄漏巩固单，每层均支持原地一键后台直出；② 自动识别低分（<72%）及较近期下滑 ≥10% 的重点学生，提交录分时自动记入 7 天待订正错题本；③ 支持按人一键后台直出 1 页专属个人错题巩固卡。',
+    highlights: [
+      {
+        icon: 'square.stack.3d.up.fill',
+        title: '三层分层巩固单原地直出（零姓名泄漏）',
+        desc: '导入一次成绩表即可分别一键生成 A/B/C 三层巩固单与全班讲评提纲，自动脱敏可直接印发。',
+      },
+      {
+        icon: 'checklist',
+        title: '低分与明显下滑生自动入待订正本 + 一键个人巩固卡',
+        desc: '补齐中游下滑 ≥10% 学生的自动跟踪，提交录分自动同步至 7 天待订正本并支持按人直出巩固卡。',
+      },
+    ],
+  },
   {
     build_number: 119,
     version: '1.0.0',
