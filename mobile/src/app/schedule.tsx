@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { type MobileCalendarItem, type MobileTimetableItem } from '@/api';
+import { triggerHeadlessJob } from '@/api/headlessJobs';
 import { fetchTempScheduleOverrides } from '@/api/l4AndSpace';
 import {
   useWslhAddScheduleItemMutation,
@@ -14,6 +15,7 @@ import {
 import type { WslhScheduleItem } from '@/api/wslh/types';
 import { AccountSheet } from '@/components/AccountSheet';
 import { CalendarImportSheet } from '@/components/CalendarImportSheet';
+import { HeadlessJobsBanner } from '@/components/HeadlessJobsBanner';
 import { ScheduleCoreDrawer } from '@/components/ScheduleCoreDrawer';
 import { TempScheduleOverrideSheet } from '@/components/TempScheduleOverrideSheet';
 import { WeeklyTimetableGrid } from '@/components/WeeklyTimetableGrid';
@@ -200,6 +202,7 @@ export default function ScheduleScreen() {
   const [accountOpen, setAccountOpen] = useState(false);
   const [selectedCalendar, setSelectedCalendar] = useState<MobileCalendarItem | null>(null);
   const [selectedSlot, setSelectedSlot] = useState<MobileTimetableItem | null>(null);
+  const [preppingSlot, setPreppingSlot] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [editingKind, setEditingKind] = useState<'timetable' | 'calendar'>('timetable');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -601,6 +604,8 @@ export default function ScheduleScreen() {
           ) : null}
         </>
       ) : null}
+
+      <HeadlessJobsBanner workspaceId={workspaceId} />
 
       {query.isLoading && activeMode !== 'wslh' ? (
         <View style={{ gap: spacing.sm }}>
@@ -1283,15 +1288,44 @@ export default function ScheduleScreen() {
 
             <View style={{ gap: spacing.sm }}>
               <Button
-                title="AI 备本节课（教案 + 随堂小测）"
+                title={preppingSlot ? '提交后台备课中…' : 'AI 备本节课（教案 + 随堂小测）'}
                 icon="sparkles"
+                loading={preppingSlot}
+                disabled={preppingSlot}
                 onPress={() => {
                   const target = selectedSlot;
+                  if (!target) return;
+                  const prepPrompt = `请帮我为 ${formatWeekdayLabel(target.day_of_week)} ${formatPeriodLabel(target.period)} ${target.class_name || ''} ${target.subject || '本节课程'} 生成完整的 40 分钟课前教案与 3 题随堂小测（含参考答案）。${target.notes ? `备注：${target.notes}` : ''}`;
+                  if (workspaceId) {
+                    setPreppingSlot(true);
+                    void triggerHeadlessJob({
+                      workspaceId,
+                      jobKind: 'lecture_plan',
+                      title: `${target.class_name ? `${target.class_name} ` : ''}${target.subject || '本节课程'} 教案与随堂小测`,
+                      prompt: prepPrompt,
+                      className: target.class_name || undefined,
+                      subject: target.subject || undefined,
+                    })
+                      .then(() => {
+                        triggerSuccessHaptic();
+                        setSelectedSlot(null);
+                        showToast('已在后台生成教案与随堂小测，做好后在顶部横幅直接预览打印', 'success');
+                      })
+                      .catch(() => {
+                        setSelectedSlot(null);
+                        router.push({
+                          pathname: '/chat',
+                          params: { prompt: prepPrompt, autoSend: '1' },
+                        } as unknown as Href);
+                      })
+                      .finally(() => setPreppingSlot(false));
+                    return;
+                  }
                   setSelectedSlot(null);
                   router.push({
                     pathname: '/chat',
                     params: {
-                      prompt: `请帮我为 ${formatWeekdayLabel(target.day_of_week)} ${formatPeriodLabel(target.period)} ${target.class_name || ''} ${target.subject || '本节课程'} 生成完整的 40 分钟课前教案与 3 题随堂小测（含参考答案）。${target.notes ? `备注：${target.notes}` : ''}`,
+                      prompt: prepPrompt,
                       autoSend: '1',
                     },
                   } as unknown as Href);
@@ -1299,6 +1333,24 @@ export default function ScheduleScreen() {
                 fullWidth
                 size="lg"
               />
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  const target = selectedSlot;
+                  if (!target) return;
+                  setSelectedSlot(null);
+                  router.push({
+                    pathname: '/chat',
+                    params: {
+                      prompt: `我想围绕 ${formatWeekdayLabel(target.day_of_week)} ${formatPeriodLabel(target.period)} ${target.class_name || ''} ${target.subject || '本节课程'} 讨论一下教学重难点和课堂导入设计。${target.notes ? `备注：${target.notes}` : ''}`,
+                    },
+                  } as unknown as Href);
+                }}
+                style={{ alignSelf: 'center', paddingVertical: 2 }}>
+                <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                  或进入对话自定义备课思路 →
+                </Text>
+              </Pressable>
               <View style={styles.twoCol}>
                 <View style={{ flex: 1 }}>
                   <Button

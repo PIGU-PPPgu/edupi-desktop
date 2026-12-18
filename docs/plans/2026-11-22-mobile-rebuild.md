@@ -2960,3 +2960,11 @@
   2. **后台自动草稿可见可直出 + 本地 PDF 兜底**：`event-bus.ts` 的 `mapHeadlessRunToJobView` 补齐 `auto:*` 静默草稿（录课复盘、成绩导入、L4 自动备稿）的 `deliverable` 透出；`headlessJobs.ts` 与 `HeadlessJobsBanner.tsx` 上线 36 小时内自动草稿展示、一键正式排 PDF / Word 按钮，并给纯 Markdown 摘要补齐 `exportArtifactPdfAndShare` 本地导出 PDF 兜底。
   3. **QuickSnap 多图接力修复**：`mobile/src/app/chat.tsx` 补齐 `params.extraImageUris` 解析与顺序附加，彻底修复快拍连续拍摄 2–4 张图传给助教时第 2–4 张被丢弃的问题。
 - **未验证条件（如实记录）**：手机端界面与真机交互待本轮 M131 合并后统一推送新版 TestFlight 实测；Windows 构建继续暂停。
+
+### M131（功能完善批次 2）：题库持久化组卷篮（学生/教师版 + A4/A3 切换）与课表/课堂后台直出（EduPi 1.0.0 Build 118，2026-12-18）
+
+- **状态**：**纯移动端增量功能完善（零云端/数据库迁移）；待全量单测、`tsc --noEmit`、`eslint --max-warnings 0` 校验并合入 `main` 后推送 TestFlight `Build 118`**。
+- **核心改动**：
+  1. **持久化选题篮与印刷选项**：新增 `questionBasketCore.ts` + `questionBasketStore.ts` 按 `workspaceId` 持久化选题篮（最多 40 题、7 天保鲜、按工作区严格隔离）；`question-bank.tsx` 底部选题篮新增「教师版 · 含参考答案 / 学生版 · 不含答案」与「A4 单栏卷 / A3 双栏卷」切换并直传 `triggerHeadlessJob(compose_paper)`。
+  2. **课表与课堂复盘无跳转后台直出**：`schedule.tsx` 挂载 `HeadlessJobsBanner` 并将「AI 备本节课（教案 + 随堂小测）」升级为 `lecture_plan` 后台直出（保留可选进入对话细聊入口）；`RecordingHomeworkSyncCard.tsx` 折叠态的「下节 3 题小练」同步升级为 `warmup_pdf` 后台直出。
+- **未验证条件（如实记录）**：真机端到端验收待 TestFlight `Build 118` 安装后实测；Windows 构建继续暂停。
