@@ -9,6 +9,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 
 import { previewLocalFile } from 'edupi-duplex-audio';
 import {
+  retryOrConvertHeadlessJob,
   triggerHeadlessJob,
   useHeadlessJobs,
   type HeadlessJobKind,
@@ -147,6 +148,38 @@ export function HeadlessJobsBanner({ workspaceId }: { workspaceId: string | null
     }
   }
 
+  async function handleRetryOrConvert(
+    job: HeadlessJobView,
+    targetFormat?: 'latex_pdf' | 'word_docx' | null,
+  ) {
+    if (!workspaceId || busyRunId) return;
+    setBusyRunId(job.run_id);
+    try {
+      await retryOrConvertHeadlessJob({
+        workspaceId,
+        runId: job.run_id,
+        targetFormat: targetFormat ?? null,
+      });
+      if (!targetFormat) {
+        dismiss(job.run_id);
+      }
+      triggerSuccessHaptic();
+      showToast(
+        targetFormat === 'word_docx'
+          ? '已按原稿提交转为可编辑 Word，完成后直接预览'
+          : targetFormat === 'latex_pdf'
+            ? '已按原稿提交转为印刷 PDF，完成后直接打印'
+            : '已重新提交后台生成，稍候即可查看成稿',
+        'success',
+      );
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '提交重试失败，请稍后重试', 'error');
+    } finally {
+      setBusyRunId(null);
+    }
+  }
+
   return (
     <View style={{ gap: spacing.xs }}>
       {shown.map((job) => {
@@ -221,9 +254,29 @@ export function HeadlessJobsBanner({ workspaceId }: { workspaceId: string | null
                   正在后台自动成稿并排版，无需进入对话等待，做好后可直接预览或打印。
                 </Text>
               ) : isFailed ? (
-                <Text style={[typography.caption2, { color: colors.danger }]}>
-                  {job.error_message || '云端排版服务波动，请稍后重试'}
-                </Text>
+                <View style={{ gap: 8 }}>
+                  <Text style={[typography.caption2, { color: colors.danger }]}>
+                    {job.error_message || '云端排版服务波动，请稍后重试'}
+                  </Text>
+                  <View style={styles.actionRow}>
+                    <Pressable
+                      disabled={isBusy}
+                      onPress={() => void handleRetryOrConvert(job, null)}
+                      style={[
+                        styles.actionPill,
+                        {
+                          backgroundColor: colors.accentSoft,
+                          borderColor: colors.accent,
+                          borderRadius: radii.sm,
+                        },
+                      ]}>
+                      <SymbolIcon name="arrow.clockwise" size={12} color={colors.accent} />
+                      <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+                        {isBusy ? '提交中…' : '重新生成'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
               ) : isAutoDraft ? (
                 <View style={{ gap: 8 }}>
                   {job.deliverable?.preview_excerpt ? (
@@ -319,6 +372,30 @@ export function HeadlessJobsBanner({ workspaceId }: { workspaceId: string | null
                       <SymbolIcon name="printer" size={12} color={colors.text} />
                       <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
                         隔空打印
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                  {hasRemoteFile &&
+                  (job.deliverable?.format === 'pdf' || job.deliverable?.format === 'docx') ? (
+                    <Pressable
+                      disabled={isBusy}
+                      onPress={() =>
+                        void handleRetryOrConvert(
+                          job,
+                          job.deliverable?.format === 'pdf' ? 'word_docx' : 'latex_pdf',
+                        )
+                      }
+                      style={[
+                        styles.actionPill,
+                        {
+                          backgroundColor: colors.surfaceSoft,
+                          borderColor: colors.border,
+                          borderRadius: radii.sm,
+                        },
+                      ]}>
+                      <SymbolIcon name="arrow.triangle.2.circlepath" size={12} color={colors.text} />
+                      <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                        {job.deliverable?.format === 'pdf' ? '转 Word' : '转 PDF'}
                       </Text>
                     </Pressable>
                   ) : null}

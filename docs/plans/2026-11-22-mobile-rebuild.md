@@ -2968,3 +2968,11 @@
   1. **持久化选题篮与印刷选项**：新增 `questionBasketCore.ts` + `questionBasketStore.ts` 按 `workspaceId` 持久化选题篮（最多 40 题、7 天保鲜、按工作区严格隔离）；`question-bank.tsx` 底部选题篮新增「教师版 · 含参考答案 / 学生版 · 不含答案」与「A4 单栏卷 / A3 双栏卷」切换并直传 `triggerHeadlessJob(compose_paper)`。
   2. **课表与课堂复盘无跳转后台直出**：`schedule.tsx` 挂载 `HeadlessJobsBanner` 并将「AI 备本节课（教案 + 随堂小测）」升级为 `lecture_plan` 后台直出（保留可选进入对话细聊入口）；`RecordingHomeworkSyncCard.tsx` 折叠态的「下节 3 题小练」同步升级为 `warmup_pdf` 后台直出。
 - **未验证条件（如实记录）**：真机端到端验收待 TestFlight `Build 118` 安装后实测；Windows 构建继续暂停。
+
+### M132（功能深化批次 1）：云空间「后台成稿」专区、超时自动回收与 PDF ↔ Word 零改写互转（EduPi 1.0.0 Build 119，2026-12-19）
+
+- **状态**：**零数据库迁移增量升级；待全量回归测试、`tsc --noEmit`、`eslint --max-warnings 0`、WorkClaw 云端部署及合入 `main`**。
+- **核心改动**：
+  1. **云端超时回收与确定性重试/互转**：`event-bus.ts` 在 `core_preparation_runs.input_json` 中留存完整重排上下文；`listHeadlessJobs` 自动将超过 10 分钟卡死的 `queued`/`running` 任务回收为可重试 `failed` 状态；新增 `retryOrConvertHeadlessJob` 与 `index.ts` `headless_job_retry` 路由，优先复用 `artifacts.artifact.content` 与 `answer_key` 实现零改写 PDF ↔ Word 互转。
+  2. **移动端横幅与云空间管理专区**：`headlessJobs.ts` 新增 `retryOrConvertHeadlessJob`；`HeadlessJobsBanner.tsx` 补齐失败一键「重新生成」与完成态「转 Word / 转 PDF」；`cloud-space.tsx` 新增「后台成稿」标签与状态筛选，可集中查阅、预览、打印、重试或转换所有历史后台文档与自动草稿。
+- **未验证条件（如实记录）**：本轮按顺序完成 M132–M134 后统一推送 TestFlight 新版；Windows 构建继续暂停。

@@ -133,7 +133,23 @@ export async function listHeadlessJobsApi(
   return callHeadlessEdge<{ ok: true; jobs: HeadlessJobView[]; external_send: false }>({
     method: 'GET',
     workspaceId,
-    query: `mode=headless_jobs_list&limit=${Math.max(1, Math.min(30, limit))}`,
+    query: `mode=headless_jobs_list&limit=${Math.max(1, Math.min(40, limit))}`,
+  });
+}
+
+export async function retryHeadlessJobApi(params: {
+  workspaceId: string;
+  runId: string;
+  targetFormat?: 'latex_pdf' | 'word_docx' | null;
+}): Promise<{ ok: true; job: HeadlessJobView; external_send: false }> {
+  return callHeadlessEdge<{ ok: true; job: HeadlessJobView; external_send: false }>({
+    method: 'POST',
+    workspaceId: params.workspaceId,
+    body: {
+      action: 'headless_job_retry',
+      run_id: params.runId,
+      ...(params.targetFormat ? { target_format: params.targetFormat } : {}),
+    },
   });
 }
 
@@ -191,10 +207,10 @@ function ensurePolling(workspaceId: string) {
   }, 3200);
 }
 
-export async function refreshHeadlessJobs(workspaceId: string): Promise<HeadlessJobView[]> {
+export async function refreshHeadlessJobs(workspaceId: string, limit = 20): Promise<HeadlessJobView[]> {
   if (!workspaceId) return [];
   try {
-    const res = await listHeadlessJobsApi(workspaceId, 12);
+    const res = await listHeadlessJobsApi(workspaceId, limit);
     store.workspaceId = workspaceId;
     store.jobs = Array.isArray(res.jobs) ? res.jobs : [];
     store.snapshotAtMs = Date.now();
@@ -206,6 +222,24 @@ export async function refreshHeadlessJobs(workspaceId: string): Promise<Headless
   } catch {
     return store.jobs;
   }
+}
+
+export async function retryOrConvertHeadlessJob(params: {
+  workspaceId: string;
+  runId: string;
+  targetFormat?: 'latex_pdf' | 'word_docx' | null;
+}): Promise<HeadlessJobView> {
+  const res = await retryHeadlessJobApi(params);
+  const job = res.job;
+  store.workspaceId = params.workspaceId;
+  store.jobs = [job, ...store.jobs.filter((x) => x.run_id !== job.run_id)].slice(0, 24);
+  store.snapshotAtMs = Date.now();
+  delete store.dismissedRunIds[job.run_id];
+  notifyListeners();
+  if (job.status === 'queued' || job.status === 'running') {
+    ensurePolling(params.workspaceId);
+  }
+  return job;
 }
 
 export async function triggerHeadlessJob(

@@ -141,6 +141,7 @@ import {
   dispatchPostIngestEvent,
   enqueueHeadlessJob,
   listHeadlessJobs,
+  retryOrConvertHeadlessJob,
 } from "./event-bus.ts";
 import { evaluateCentralPushGovernor } from "./notification-governor.ts";
 import {
@@ -6956,6 +6957,38 @@ async function handlePost(request: Request): Promise<Response> {
       cloudCfg,
     });
     return json(res);
+  }
+
+  if (action === "headless_job_retry") {
+    const cloudCfgRaw = await resolveCloudLlmConfig(
+      context.adminDb,
+      context.workspaceId,
+      context.user.email,
+    ).catch(() => null);
+    const cloudCfg = cloudCfgRaw?.apiKey
+      ? {
+          baseUrl: cloudCfgRaw.baseUrl,
+          apiKey: cloudCfgRaw.apiKey,
+          modelId: cloudCfgRaw.modelId,
+        }
+      : null;
+    const rawFmt = text(body.target_format || body.format, 24).toLowerCase();
+    const targetFormat =
+      rawFmt === "word_docx" || rawFmt === "word" || rawFmt === "docx"
+        ? "word_docx"
+        : rawFmt === "latex_pdf" || rawFmt === "pdf"
+          ? "latex_pdf"
+          : null;
+    return json(
+      await retryOrConvertHeadlessJob({
+        adminDb: context.adminDb,
+        workspaceId: context.workspaceId,
+        userId: context.user.id,
+        runId: text(body.run_id, 80),
+        targetFormat,
+        cloudCfg,
+      }),
+    );
   }
 
   if (action === "homeroom_native_record") {

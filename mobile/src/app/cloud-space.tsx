@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as DocumentPicker from 'expo-document-picker';
 import { File as ExpoFile, Paths } from 'expo-file-system';
+import * as Print from 'expo-print';
 import { useRouter } from 'expo-router';
 import * as Sharing from 'expo-sharing';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -25,6 +26,13 @@ import {
   type BucketSearchHit,
   type BucketSpaceResponse,
 } from '@/api';
+import {
+  retryOrConvertHeadlessJob,
+  triggerHeadlessJob,
+  useHeadlessJobs,
+  type HeadlessJobView,
+} from '@/api/headlessJobs';
+import { downloadFileToCacheWithRefresh } from '@/components/ChatFileCard';
 import { useUploadMaterialMutation } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
@@ -44,16 +52,21 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
+import { exportArtifactPdfAndShare } from '@/utils/artifactExport';
 import {
   getFileKindVisual,
   guessMimeTypeFromName,
   normalizeFileKind,
+  type GeneratedFileCardItem,
 } from '@/utils/chatFileBlocks';
 
-const BASE_FOLDERS: readonly { key: BucketFolderFilter; label: string }[] = [
+type CloudSpaceTabKey = BucketFolderFilter | 'headless';
+
+const BASE_FOLDERS: readonly { key: CloudSpaceTabKey; label: string }[] = [
   { key: 'all', label: '全部' },
   { key: 'materials', label: '资料库' },
   { key: 'deliverables', label: '成品文档' },
+  { key: 'headless', label: '后台成稿' },
   { key: 'recordings', label: '录音' },
   { key: 'studios', label: '班务备份' },
   { key: 'zhixue', label: '智学网' },
@@ -64,6 +77,7 @@ const FOLDER_LABEL_MAP: Record<string, string> = {
   all: '全部',
   materials: '资料库',
   deliverables: '成品文档',
+  headless: '后台成稿',
   recordings: '录音',
   studios: '班务备份',
   zhixue: '智学网',
@@ -181,7 +195,10 @@ export default function CloudSpaceScreen() {
   const uploadMutation = useUploadMaterialMutation();
   const [uploadingFile, setUploadingFile] = useState(false);
 
-  const [folder, setFolder] = useState<BucketFolderFilter>('all');
+  const [folder, setFolder] = useState<CloudSpaceTabKey>('all');
+  const [headlessFilter, setHeadlessFilter] = useState<'all' | 'ready' | 'running' | 'failed'>('all');
+  const [busyJobId, setBusyJobId] = useState<string | null>(null);
+  const headlessStore = useHeadlessJobs(workspaceId);
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [previewingId, setPreviewingId] = useState<string | null>(null);
@@ -197,9 +214,11 @@ export default function CloudSpaceScreen() {
     return () => clearTimeout(timer);
   }, [searchInput]);
 
+  const backendFolder: BucketFolderFilter = folder === 'headless' ? 'all' : folder;
+
   const queryKey = useMemo(
-    () => ['bucket-space', workspaceId, folder, debouncedQuery] as const,
-    [workspaceId, folder, debouncedQuery],
+    () => ['bucket-space', workspaceId, backendFolder, debouncedQuery] as const,
+    [workspaceId, backendFolder, debouncedQuery],
   );
 
   const spaceQuery = useQuery({
@@ -207,11 +226,27 @@ export default function CloudSpaceScreen() {
     enabled: Boolean(workspaceId),
     queryFn: () =>
       fetchBucketSpace(workspaceId!, {
-        folder,
+        folder: backendFolder,
         q: debouncedQuery || undefined,
       }),
     staleTime: 25_000,
   });
+
+  const filteredHeadlessJobs = useMemo(() => {
+    const q = debouncedQuery.trim().toLowerCase();
+    return headlessStore.jobs.filter((job) => {
+      if (headlessFilter === 'ready' && job.status !== 'completed') return false;
+      if (headlessFilter === 'running' && job.status !== 'queued' && job.status !== 'running') {
+        return false;
+      }
+      if (headlessFilter === 'failed' && job.status !== 'failed') return false;
+      if (q) {
+        const hay = `${job.title} ${job.class_name} ${job.subject} ${job.deliverable?.preview_excerpt || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [debouncedQuery, headlessFilter, headlessStore.jobs]);
 
   const space = spaceQuery.data?.space ?? null;
   const folderCounts = useMemo(
@@ -240,7 +275,117 @@ export default function CloudSpaceScreen() {
 
   const handleRefresh = useCallback(() => {
     void spaceQuery.refetch();
-  }, [spaceQuery]);
+    void headlessStore.refresh();
+  }, [headlessStore, spaceQuery]);
+
+  const handleOpenHeadlessJob = useCallback(
+    async (job: HeadlessJobView, mode: 'preview' | 'print' | 'share') => {
+      if (!workspaceId || busyJobId) return;
+      const d = job.deliverable;
+      const hasRemote = Boolean(d && (d.storage_path || d.signed_url));
+      setBusyJobId(job.run_id);
+      try {
+        if (!hasRemote) {
+          const mdBody = (d?.preview_excerpt || '').trim();
+          if (!mdBody) {
+            showToast('该草稿暂无可导出摘要，可点「排 PDF」正式生成', 'info');
+            return;
+          }
+          await exportArtifactPdfAndShare({
+            title: job.title,
+            subtitle: [job.class_name, job.subject].filter(Boolean).join(' · ') || '后台成稿摘要',
+            markdown: mdBody,
+          });
+          triggerSuccessHaptic();
+          return;
+        }
+        const fileItem: GeneratedFileCardItem = {
+          id: d!.artifact_id || job.run_id,
+          file_kind: d!.format === 'docx' ? 'word' : d!.format === 'pdf' ? 'pdf' : 'other',
+          mime_type:
+            d!.mime_type ||
+            (d!.format === 'docx'
+              ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+              : 'application/pdf'),
+          title: d!.title || job.title,
+          file_name: d!.file_name || 'document.pdf',
+          storage_path: d!.storage_path || '',
+          signed_url: d!.signed_url || '',
+          size_bytes: d!.size_bytes || 0,
+        };
+        const { localUri } = await downloadFileToCacheWithRefresh(fileItem, workspaceId);
+        if (mode === 'print') {
+          await Print.printAsync({ uri: localUri });
+        } else if (mode === 'share') {
+          await Sharing.shareAsync(localUri);
+        } else {
+          await previewLocalFile(localUri);
+        }
+        triggerSuccessHaptic();
+      } catch (err) {
+        triggerErrorHaptic();
+        showToast(err instanceof Error ? err.message : '打开后台成稿失败，请稍后重试', 'error');
+      } finally {
+        setBusyJobId(null);
+      }
+    },
+    [busyJobId, showToast, workspaceId],
+  );
+
+  const handleRetryOrConvertJob = useCallback(
+    async (job: HeadlessJobView, targetFormat?: 'latex_pdf' | 'word_docx' | null) => {
+      if (!workspaceId || busyJobId) return;
+      setBusyJobId(job.run_id);
+      try {
+        if (job.capability_id.startsWith('auto:') && targetFormat) {
+          const cleanTitle =
+            job.title
+              .replace(/^(?:自动备好：|课后分层作业草稿：|成绩讲评提纲草稿：|材料收齐提醒草稿：)/u, '')
+              .trim() || job.title;
+          await triggerHeadlessJob({
+            workspaceId,
+            jobKind:
+              job.job_kind === 'classroom_recording_reviewed'
+                ? 'layered_homework'
+                : job.job_kind === 'score_sheet_committed'
+                  ? 'lecture_plan'
+                  : 'generate_doc',
+            title: cleanTitle,
+            className: job.class_name || undefined,
+            subject: job.subject || undefined,
+            format: targetFormat,
+            prompt: [
+              `请将后台自动草稿正式排版为${targetFormat === 'word_docx' ? '可编辑 Word' : '印刷 PDF'}：${cleanTitle}`,
+              job.deliverable?.preview_excerpt ? `草稿要点：\n${job.deliverable.preview_excerpt}` : '',
+            ]
+              .filter(Boolean)
+              .join('\n'),
+          });
+        } else {
+          await retryOrConvertHeadlessJob({
+            workspaceId,
+            runId: job.run_id,
+            targetFormat: targetFormat ?? null,
+          });
+        }
+        triggerSuccessHaptic();
+        showToast(
+          targetFormat === 'word_docx'
+            ? '已提交转为 Word，完成后即可预览转发'
+            : targetFormat === 'latex_pdf'
+              ? '已提交转为 PDF，完成后可直接打印'
+              : '已重新提交后台生成',
+          'success',
+        );
+      } catch (err) {
+        triggerErrorHaptic();
+        showToast(err instanceof Error ? err.message : '提交任务失败，请稍后重试', 'error');
+      } finally {
+        setBusyJobId(null);
+      }
+    },
+    [busyJobId, showToast, workspaceId],
+  );
 
   const handlePreviewObject = useCallback(
     async (item: {
@@ -783,9 +928,11 @@ export default function CloudSpaceScreen() {
             const count =
               tab.key === 'all'
                 ? (folderCounts.all ?? space?.active_file_count ?? 0)
-                : tab.key === 'trash'
-                  ? (folderCounts.trash ?? space?.trashed_file_count ?? 0)
-                  : (folderCounts[tab.key] ?? 0);
+                : tab.key === 'headless'
+                  ? headlessStore.jobs.length
+                  : tab.key === 'trash'
+                    ? (folderCounts.trash ?? space?.trashed_file_count ?? 0)
+                    : (folderCounts[tab.key] ?? 0);
             return (
               <Pressable
                 key={tab.key}
@@ -794,6 +941,9 @@ export default function CloudSpaceScreen() {
                 onPress={() => {
                   triggerSelectionHaptic();
                   setFolder(tab.key);
+                  if (tab.key === 'headless') {
+                    void headlessStore.refresh();
+                  }
                 }}
                 style={[
                   styles.folderChip,
@@ -820,7 +970,279 @@ export default function CloudSpaceScreen() {
         </ScrollView>
 
         {/* Main body */}
-        {spaceQuery.isLoading ? (
+        {folder === 'headless' ? (
+          <View style={{ gap: spacing.sm }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              {(
+                [
+                  { key: 'all', label: `全部 ${headlessStore.jobs.length}` },
+                  {
+                    key: 'ready',
+                    label: `已备好 ${headlessStore.jobs.filter((j) => j.status === 'completed').length}`,
+                  },
+                  {
+                    key: 'running',
+                    label: `进行中 ${headlessStore.jobs.filter((j) => j.status === 'queued' || j.status === 'running').length}`,
+                  },
+                  {
+                    key: 'failed',
+                    label: `失败 ${headlessStore.jobs.filter((j) => j.status === 'failed').length}`,
+                  },
+                ] as const
+              ).map((opt) => {
+                const active = headlessFilter === opt.key;
+                return (
+                  <Pressable
+                    key={opt.key}
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      setHeadlessFilter(opt.key);
+                    }}
+                    style={[
+                      styles.folderChip,
+                      {
+                        backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
+                        borderColor: active ? colors.accent : colors.border,
+                        borderRadius: radii.pill,
+                      },
+                    ]}>
+                    <Text
+                      style={[
+                        typography.caption2,
+                        { color: active ? colors.accent : colors.textMuted, fontWeight: active ? '700' : '500' },
+                      ]}>
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {filteredHeadlessJobs.length === 0 ? (
+              <EmptyState
+                icon="doc.richtext"
+                title="暂无后台成稿记录"
+                message="在搜题组卷、课表备课或课堂复盘里点击一键生成后，成稿与自动草稿都会集中保存在这里，支持随时预览、重试或 PDF/Word 互转。"
+              />
+            ) : (
+              <View style={{ gap: spacing.xs }}>
+                {filteredHeadlessJobs.map((job) => {
+                  const isRunning = job.status === 'queued' || job.status === 'running';
+                  const isFailed = job.status === 'failed';
+                  const hasRemote = Boolean(
+                    job.deliverable && (job.deliverable.storage_path || job.deliverable.signed_url),
+                  );
+                  const isAutoDraft =
+                    job.status === 'completed' &&
+                    (job.capability_id.startsWith('auto:') || !hasRemote);
+                  const isBusy = busyJobId === job.run_id;
+                  const fmtBadge =
+                    job.deliverable?.format === 'docx'
+                      ? 'WORD'
+                      : job.deliverable?.format === 'pdf'
+                        ? 'PDF'
+                        : '草稿';
+                  return (
+                    <Card key={job.run_id} variant="surface" padding="sm">
+                      <View style={{ gap: 8 }}>
+                        <View style={styles.hitTopRow}>
+                          <Text
+                            numberOfLines={1}
+                            style={[typography.subheadline, { color: colors.text, fontWeight: '600', flex: 1 }]}>
+                            {job.title}
+                          </Text>
+                          <Pill
+                            label={
+                              isRunning
+                                ? '生成中'
+                                : isFailed
+                                  ? '失败'
+                                  : isAutoDraft
+                                    ? '自动草稿'
+                                    : fmtBadge
+                            }
+                            tone={isFailed ? 'danger' : isRunning ? 'accent' : isAutoDraft ? 'neutral' : 'success'}
+                            size="sm"
+                          />
+                        </View>
+                        <Text style={[typography.caption2, { color: colors.textDim }]}>
+                          {[
+                            job.class_name,
+                            job.subject,
+                            job.deliverable?.size_bytes
+                              ? formatStorageBytes(job.deliverable.size_bytes)
+                              : '',
+                            formatDateTime(job.updated_at),
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </Text>
+                        {isFailed ? (
+                          <Text style={[typography.caption2, { color: colors.danger }]}>
+                            {job.error_message || '云端排版服务波动，可一键重新生成'}
+                          </Text>
+                        ) : job.deliverable?.preview_excerpt ? (
+                          <Text
+                            numberOfLines={2}
+                            style={[typography.caption2, { color: colors.textMuted, lineHeight: 17 }]}>
+                            {job.deliverable.preview_excerpt}
+                          </Text>
+                        ) : null}
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          {isRunning ? (
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                              <ActivityIndicator size="small" color={colors.accent} />
+                              <Text style={[typography.caption2, { color: colors.textMuted }]}>
+                                后台排队生成中…
+                              </Text>
+                            </View>
+                          ) : isFailed ? (
+                            <Pressable
+                              disabled={isBusy}
+                              onPress={() => void handleRetryOrConvertJob(job, null)}
+                              style={[
+                                styles.folderChip,
+                                {
+                                  backgroundColor: colors.accentSoft,
+                                  borderColor: colors.accent,
+                                  borderRadius: radii.sm,
+                                },
+                              ]}>
+                              <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+                                {isBusy ? '提交中…' : '重新生成'}
+                              </Text>
+                            </Pressable>
+                          ) : isAutoDraft ? (
+                            <>
+                              <Pressable
+                                disabled={isBusy}
+                                onPress={() => void handleRetryOrConvertJob(job, 'latex_pdf')}
+                                style={[
+                                  styles.folderChip,
+                                  {
+                                    backgroundColor: colors.accentSoft,
+                                    borderColor: colors.accent,
+                                    borderRadius: radii.sm,
+                                  },
+                                ]}>
+                                <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+                                  {isBusy ? '提交中…' : '排 PDF'}
+                                </Text>
+                              </Pressable>
+                              <Pressable
+                                disabled={isBusy}
+                                onPress={() => void handleRetryOrConvertJob(job, 'word_docx')}
+                                style={[
+                                  styles.folderChip,
+                                  {
+                                    backgroundColor: colors.surfaceSoft,
+                                    borderColor: colors.border,
+                                    borderRadius: radii.sm,
+                                  },
+                                ]}>
+                                <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                                  排 Word
+                                </Text>
+                              </Pressable>
+                              <Pressable
+                                disabled={isBusy}
+                                onPress={() => void handleOpenHeadlessJob(job, 'share')}
+                                style={[
+                                  styles.folderChip,
+                                  {
+                                    backgroundColor: colors.surfaceSoft,
+                                    borderColor: colors.border,
+                                    borderRadius: radii.sm,
+                                  },
+                                ]}>
+                                <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                                  导出摘要
+                                </Text>
+                              </Pressable>
+                            </>
+                          ) : (
+                            <>
+                              <Pressable
+                                disabled={isBusy}
+                                onPress={() => void handleOpenHeadlessJob(job, 'preview')}
+                                style={[
+                                  styles.folderChip,
+                                  {
+                                    backgroundColor: colors.accentSoft,
+                                    borderColor: colors.accent,
+                                    borderRadius: radii.sm,
+                                  },
+                                ]}>
+                                <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+                                  {isBusy ? '加载中…' : '预览'}
+                                </Text>
+                              </Pressable>
+                              {job.deliverable?.format === 'pdf' ? (
+                                <Pressable
+                                  disabled={isBusy}
+                                  onPress={() => void handleOpenHeadlessJob(job, 'print')}
+                                  style={[
+                                    styles.folderChip,
+                                    {
+                                      backgroundColor: colors.surfaceSoft,
+                                      borderColor: colors.border,
+                                      borderRadius: radii.sm,
+                                    },
+                                  ]}>
+                                  <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                                    打印
+                                  </Text>
+                                </Pressable>
+                              ) : null}
+                              {job.deliverable?.format === 'pdf' || job.deliverable?.format === 'docx' ? (
+                                <Pressable
+                                  disabled={isBusy}
+                                  onPress={() =>
+                                    void handleRetryOrConvertJob(
+                                      job,
+                                      job.deliverable?.format === 'pdf' ? 'word_docx' : 'latex_pdf',
+                                    )
+                                  }
+                                  style={[
+                                    styles.folderChip,
+                                    {
+                                      backgroundColor: colors.surfaceSoft,
+                                      borderColor: colors.border,
+                                      borderRadius: radii.sm,
+                                    },
+                                  ]}>
+                                  <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                                    {job.deliverable?.format === 'pdf' ? '转 Word' : '转 PDF'}
+                                  </Text>
+                                </Pressable>
+                              ) : null}
+                              <Pressable
+                                disabled={isBusy}
+                                onPress={() => void handleOpenHeadlessJob(job, 'share')}
+                                style={[
+                                  styles.folderChip,
+                                  {
+                                    backgroundColor: colors.surfaceSoft,
+                                    borderColor: colors.border,
+                                    borderRadius: radii.sm,
+                                  },
+                                ]}>
+                                <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                                  转发
+                                </Text>
+                              </Pressable>
+                            </>
+                          )}
+                        </View>
+                      </View>
+                    </Card>
+                  );
+                })}
+              </View>
+            )}
+          </View>
+        ) : spaceQuery.isLoading ? (
           <View style={styles.centerBox}>
             <ActivityIndicator color={colors.textMuted} />
           </View>
