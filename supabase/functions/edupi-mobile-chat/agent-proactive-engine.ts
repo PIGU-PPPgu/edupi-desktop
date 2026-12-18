@@ -17,6 +17,12 @@ import {
   appendCollapsedDecisionLog,
   resolvePeriodStartMinutes,
 } from "./notification-governor.ts";
+import {
+  applyTempScheduleOverrides,
+  extractTimetableSlotsFromEducationRows,
+  loadTempScheduleOverridesFromDb,
+  type TempScheduleOverrideItem,
+} from "./temp-schedule-override.ts";
 
 export const PROACTIVE_AGENT_STATE_MEMORY_ID = "proactive-agent-state-v1";
 export const PROACTIVE_DAILY_MAX_NOTIFICATIONS = 2;
@@ -686,6 +692,7 @@ export function buildProactiveFactSnapshot(params: {
   workCases: Array<{ work_case_id: string; current_state?: string; work_case?: Record<string, unknown> }>;
   trendSignals?: ProactiveTrendSignal[];
   memoriesText?: string;
+  tempScheduleOverrides?: TempScheduleOverrideItem[];
 }): ProactiveFactSnapshot {
   const { nowMs, state, policy } = params;
   const bj = getProactiveBeijingParts(nowMs);
@@ -833,11 +840,27 @@ export function buildProactiveFactSnapshot(params: {
     }
   }
 
-  // 5. Today's upcoming real teaching class (only within next 4 hours, skips supervision/self-study)
+  // 5. Today's upcoming real teaching class (only within next 4 hours, skips supervision/self-study,
+  //    and M130 honors this-week temporary schedule overrides so cancelled/swapped slots never nag)
   if (policy.domains.g1_prep && !bj.isWeekend) {
-    const todaySlots = params.educationInputs
-      .filter((i) => i.input_kind === "timetable")
-      .map((i) => ({ id: String(i.input_id), payload: (i.payload || {}) as Record<string, unknown> }))
+    const baseTimetableSlots = extractTimetableSlotsFromEducationRows(params.educationInputs);
+    const appliedSchedule = applyTempScheduleOverrides(
+      baseTimetableSlots,
+      params.tempScheduleOverrides || [],
+      nowMs,
+    );
+    const todaySlots = appliedSchedule.teaching_slots
+      .map((slot) => ({
+        id: String(slot.input_id),
+        overrideBadge: slot.override_badge || null,
+        payload: {
+          day_of_week: slot.day_of_week,
+          period: slot.period,
+          subject: slot.subject,
+          class_name: slot.class_name,
+          notes: slot.notes || "",
+        } as Record<string, unknown>,
+      }))
       .filter((s) => Number(s.payload.day_of_week) === bj.weekday && !isNonTeachingSlot(s.payload, memoriesText))
       .map((s) => {
         const period = Number(s.payload.period) || 1;
@@ -851,19 +874,22 @@ export function buildProactiveFactSnapshot(params: {
     if (nextSlot) {
       const subject = String(nextSlot.payload.subject || "课程");
       const className = String(nextSlot.payload.class_name || "");
-      const topicKey = `class:${bj.isoDate}:${nextSlot.id}`;
+      const topicKey = `class:${bj.isoDate}:${nextSlot.id}:p${nextSlot.period}`;
       if (!closedCaseKeys.has(topicKey)) {
+        const badgePrefix = nextSlot.overrideBadge ? `[${nextSlot.overrideBadge}] ` : "";
         freshItems.push({
           id: nextSlot.id,
           kind: "class",
           topic_key: topicKey,
           domain: "g1_prep",
-          title: `今日第${nextSlot.period}节 ${className} ${subject}`.trim(),
+          title: `${badgePrefix}今日第${nextSlot.period}节 ${className} ${subject}`.trim(),
           summary: String(nextSlot.payload.notes || "即将上课"),
           time_hint: `约 ${Math.max(1, Math.round(nextSlot.hoursUntil))} 小时后上课`,
           entity_keys: className ? [className] : [],
           evidence_ids: [nextSlot.id],
-          evidence_fingerprint: stableProactiveHash(`${topicKey}|${String(nextSlot.payload.notes || "")}`),
+          evidence_fingerprint: stableProactiveHash(
+            `${topicKey}|${subject}|${className}|${String(nextSlot.payload.notes || "")}`,
+          ),
           observed_or_updated_at: bj.isoDate,
         });
       }
@@ -1446,6 +1472,7 @@ export async function runAgentProactiveCheckinForWorkspace(params: {
     subState,
     studentsRes,
     zhixueRes,
+    tempOverridesState,
   ] = await Promise.all([
     adminDb
       .from("tasks")
@@ -1509,6 +1536,7 @@ export async function runAgentProactiveCheckinForWorkspace(params: {
       .eq("workspace_id", workspaceId)
       .order("updated_at", { ascending: false })
       .limit(6),
+    loadTempScheduleOverridesFromDb(adminDb, workspaceId, nowMs),
   ]);
 
   const recentReminders = Array.isArray(remindersRes.data) ? remindersRes.data : [];
@@ -1557,6 +1585,7 @@ export async function runAgentProactiveCheckinForWorkspace(params: {
     workCases: Array.isArray(workCasesRes.data) ? workCasesRes.data : [],
     trendSignals,
     memoriesText,
+    tempScheduleOverrides: tempOverridesState.overrides,
   });
 
   const appendDecisionLog = (entry: ProactiveDecisionLogEntry) => {

@@ -9,7 +9,9 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 
 import { previewLocalFile } from 'edupi-duplex-audio';
 import {
+  triggerHeadlessJob,
   useHeadlessJobs,
+  type HeadlessJobKind,
   type HeadlessJobView,
 } from '@/api/headlessJobs';
 import { downloadFileToCacheWithRefresh } from '@/components/ChatFileCard';
@@ -23,7 +25,14 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
+import { exportArtifactPdfAndShare } from '@/utils/artifactExport';
 import type { GeneratedFileCardItem } from '@/utils/chatFileBlocks';
+
+function inferRenderKindForAutoDraft(job: HeadlessJobView): HeadlessJobKind {
+  if (job.job_kind === 'classroom_recording_reviewed') return 'layered_homework';
+  if (job.job_kind === 'score_sheet_committed') return 'lecture_plan';
+  return 'generate_doc';
+}
 
 function toFileCardItem(job: HeadlessJobView): GeneratedFileCardItem | null {
   const d = job.deliverable;
@@ -58,7 +67,25 @@ export function HeadlessJobsBanner({ workspaceId }: { workspaceId: string | null
   async function handleOpen(job: HeadlessJobView, mode: 'preview' | 'print' | 'share') {
     const fileItem = toFileCardItem(job);
     if (!fileItem || (!fileItem.storage_path && !fileItem.signed_url)) {
-      showToast('文档摘要已保存至材料区，暂未生成独立可打印附件');
+      const mdBody = (job.deliverable?.preview_excerpt || '').trim();
+      if (!mdBody) {
+        showToast('草稿摘要为空，请点击「一键排版」生成完整文档');
+        return;
+      }
+      setBusyRunId(job.run_id);
+      try {
+        await exportArtifactPdfAndShare({
+          title: job.title,
+          subtitle: [job.class_name, job.subject].filter(Boolean).join(' · ') || '后台自动备稿',
+          markdown: mdBody,
+        });
+        triggerSuccessHaptic();
+      } catch (err) {
+        triggerErrorHaptic();
+        showToast(err instanceof Error ? err.message : '本地导出 PDF 失败，请稍后重试');
+      } finally {
+        setBusyRunId(null);
+      }
       return;
     }
     setBusyRunId(job.run_id);
@@ -80,12 +107,60 @@ export function HeadlessJobsBanner({ workspaceId }: { workspaceId: string | null
     }
   }
 
+  async function handlePromoteAutoDraft(
+    job: HeadlessJobView,
+    format: 'latex_pdf' | 'word_docx',
+  ) {
+    if (!workspaceId || busyRunId) return;
+    setBusyRunId(job.run_id);
+    try {
+      const cleanTitle = job.title.replace(/^(?:自动备好：|课后分层作业草稿：|成绩讲评提纲草稿：|材料收齐提醒草稿：)/u, '').trim() || job.title;
+      const excerpt = (job.deliverable?.preview_excerpt || '').trim();
+      await triggerHeadlessJob({
+        workspaceId,
+        jobKind: inferRenderKindForAutoDraft(job),
+        title: cleanTitle,
+        className: job.class_name || undefined,
+        subject: job.subject || undefined,
+        format,
+        prompt: [
+          `请将后台自动准备好的教学草稿整理并正式排版为可打印的${format === 'word_docx' ? ' Word 文档' : ' PDF 文档'}：`,
+          `主题：${cleanTitle}`,
+          job.class_name ? `班级：${job.class_name}` : '',
+          job.subject ? `学科：${job.subject}` : '',
+          excerpt ? `自动摘录要点：\n${excerpt}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      });
+      dismiss(job.run_id);
+      triggerSuccessHaptic();
+      showToast(
+        `已提交后台正式排版（${format === 'word_docx' ? 'Word' : 'PDF'}），完成后可直接预览打印`,
+        'success',
+      );
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '提交排版失败，请稍后重试', 'error');
+    } finally {
+      setBusyRunId(null);
+    }
+  }
+
   return (
     <View style={{ gap: spacing.xs }}>
       {shown.map((job) => {
         const isRunning = job.status === 'queued' || job.status === 'running';
         const isFailed = job.status === 'failed';
-        const isReady = job.status === 'completed' && Boolean(job.deliverable);
+        const hasRemoteFile = Boolean(
+          job.deliverable && (job.deliverable.storage_path || job.deliverable.signed_url),
+        );
+        const isAutoDraft =
+          job.status === 'completed' &&
+          Boolean(job.deliverable) &&
+          (job.capability_id.startsWith('auto:') ||
+            (!hasRemoteFile && job.deliverable?.ready_for_one_tap_render === true));
+        const isReady = job.status === 'completed' && Boolean(job.deliverable) && !isAutoDraft;
         const isBusy = busyRunId === job.run_id;
         return (
           <Card key={job.run_id} variant="elevated" padding="sm">
@@ -96,7 +171,13 @@ export function HeadlessJobsBanner({ workspaceId }: { workspaceId: string | null
                     <ActivityIndicator size="small" color={colors.accent} />
                   ) : (
                     <SymbolIcon
-                      name={isFailed ? 'exclamationmark.triangle.fill' : 'doc.richtext'}
+                      name={
+                        isFailed
+                          ? 'exclamationmark.triangle.fill'
+                          : isAutoDraft
+                            ? 'sparkles'
+                            : 'doc.richtext'
+                      }
                       size={16}
                       color={isFailed ? colors.danger : colors.accent}
                     />
@@ -109,7 +190,15 @@ export function HeadlessJobsBanner({ workspaceId }: { workspaceId: string | null
                 </View>
                 <View style={styles.rightWrap}>
                   <Pill
-                    label={isRunning ? '后台生成中' : isFailed ? '生成失败' : '已备好'}
+                    label={
+                      isRunning
+                        ? '后台生成中'
+                        : isFailed
+                          ? '生成失败'
+                          : isAutoDraft
+                            ? '自动草稿'
+                            : '已备好'
+                    }
                     tone={isFailed ? 'danger' : isReady ? 'success' : 'accent'}
                     size="sm"
                   />
@@ -135,6 +224,68 @@ export function HeadlessJobsBanner({ workspaceId }: { workspaceId: string | null
                 <Text style={[typography.caption2, { color: colors.danger }]}>
                   {job.error_message || '云端排版服务波动，请稍后重试'}
                 </Text>
+              ) : isAutoDraft ? (
+                <View style={{ gap: 8 }}>
+                  {job.deliverable?.preview_excerpt ? (
+                    <Text
+                      numberOfLines={2}
+                      style={[typography.caption2, { color: colors.textMuted, lineHeight: 16 }]}>
+                      {job.deliverable.preview_excerpt}
+                    </Text>
+                  ) : null}
+                  <View style={styles.actionRow}>
+                    <Pressable
+                      disabled={isBusy}
+                      onPress={() => void handlePromoteAutoDraft(job, 'latex_pdf')}
+                      style={[
+                        styles.actionPill,
+                        {
+                          backgroundColor: colors.accentSoft,
+                          borderColor: colors.accent,
+                          borderRadius: radii.sm,
+                        },
+                      ]}>
+                      <SymbolIcon name="doc.richtext" size={12} color={colors.accent} />
+                      <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+                        {isBusy ? '提交中…' : '一键排 PDF'}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      disabled={isBusy}
+                      onPress={() => void handlePromoteAutoDraft(job, 'word_docx')}
+                      style={[
+                        styles.actionPill,
+                        {
+                          backgroundColor: colors.surfaceSoft,
+                          borderColor: colors.border,
+                          borderRadius: radii.sm,
+                        },
+                      ]}>
+                      <SymbolIcon name="doc.text" size={12} color={colors.text} />
+                      <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                        排 Word
+                      </Text>
+                    </Pressable>
+                    {job.deliverable?.preview_excerpt ? (
+                      <Pressable
+                        disabled={isBusy}
+                        onPress={() => void handleOpen(job, 'share')}
+                        style={[
+                          styles.actionPill,
+                          {
+                            backgroundColor: colors.surfaceSoft,
+                            borderColor: colors.border,
+                            borderRadius: radii.sm,
+                          },
+                        ]}>
+                        <SymbolIcon name="square.and.arrow.up" size={12} color={colors.text} />
+                        <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                          导出摘要
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                </View>
               ) : isReady ? (
                 <View style={styles.actionRow}>
                   <Pressable
@@ -150,10 +301,10 @@ export function HeadlessJobsBanner({ workspaceId }: { workspaceId: string | null
                     ]}>
                     <SymbolIcon name="eye" size={12} color={colors.accent} />
                     <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
-                      {isBusy ? '加载中…' : '预览文件'}
+                      {isBusy ? '加载中…' : hasRemoteFile ? '预览文件' : '导出 PDF'}
                     </Text>
                   </Pressable>
-                  {job.deliverable?.format === 'pdf' ? (
+                  {hasRemoteFile && job.deliverable?.format === 'pdf' ? (
                     <Pressable
                       disabled={isBusy}
                       onPress={() => void handleOpen(job, 'print')}
@@ -171,22 +322,24 @@ export function HeadlessJobsBanner({ workspaceId }: { workspaceId: string | null
                       </Text>
                     </Pressable>
                   ) : null}
-                  <Pressable
-                    disabled={isBusy}
-                    onPress={() => void handleOpen(job, 'share')}
-                    style={[
-                      styles.actionPill,
-                      {
-                        backgroundColor: colors.surfaceSoft,
-                        borderColor: colors.border,
-                        borderRadius: radii.sm,
-                      },
-                    ]}>
-                    <SymbolIcon name="square.and.arrow.up" size={12} color={colors.text} />
-                    <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
-                      转发
-                    </Text>
-                  </Pressable>
+                  {hasRemoteFile ? (
+                    <Pressable
+                      disabled={isBusy}
+                      onPress={() => void handleOpen(job, 'share')}
+                      style={[
+                        styles.actionPill,
+                        {
+                          backgroundColor: colors.surfaceSoft,
+                          borderColor: colors.border,
+                          borderRadius: radii.sm,
+                        },
+                      ]}>
+                      <SymbolIcon name="square.and.arrow.up" size={12} color={colors.text} />
+                      <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                        转发
+                      </Text>
+                    </Pressable>
+                  ) : null}
                 </View>
               ) : null}
             </View>

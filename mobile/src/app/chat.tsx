@@ -360,6 +360,7 @@ export default function ChatModalScreen() {
     sharedUri?: string;
     sharedName?: string;
     sharedMime?: string;
+    extraImageUris?: string;
   }>();
 
   const linkedTaskId =
@@ -889,10 +890,13 @@ export default function ChatModalScreen() {
   );
 
   // Auto-attach incoming image/file shared from WeChat/Files via iOS Share Extension
+  // and M130: also attach extra photos (pages #2..#4) forwarded from QuickSnapSheet.
   useEffect(() => {
     const uri = typeof params.sharedUri === 'string' ? params.sharedUri.trim() : '';
-    if (!uri || !workspaceId || handledSharedUriRef.current === uri) return;
-    handledSharedUriRef.current = uri;
+    const extraRaw = typeof params.extraImageUris === 'string' ? params.extraImageUris.trim() : '';
+    const dedupeKey = `${uri}|${extraRaw}`;
+    if (!uri || !workspaceId || handledSharedUriRef.current === dedupeKey) return;
+    handledSharedUriRef.current = dedupeKey;
     const fileName =
       typeof params.sharedName === 'string' && params.sharedName.trim()
         ? params.sharedName.trim()
@@ -902,8 +906,49 @@ export default function ChatModalScreen() {
         ? params.sharedMime.trim()
         : 'application/octet-stream';
 
-    void ingestIncomingLocalFile({ uri, fileName, mime, sourceLabel: '分享' });
-  }, [ingestIncomingLocalFile, params.sharedMime, params.sharedName, params.sharedUri, workspaceId]);
+    let extraUris: string[] = [];
+    if (extraRaw) {
+      try {
+        const parsed = JSON.parse(extraRaw);
+        if (Array.isArray(parsed)) {
+          extraUris = parsed
+            .filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+            .map((item) => item.trim())
+            .filter((item) => item !== uri)
+            .slice(0, 3);
+        }
+      } catch {
+        extraUris = [];
+      }
+    }
+
+    void (async () => {
+      await ingestIncomingLocalFile({ uri, fileName, mime, sourceLabel: '分享' });
+      for (let i = 0; i < extraUris.length; i += 1) {
+        const nextUri = extraUris[i];
+        const lower = nextUri.toLowerCase();
+        const nextMime = lower.endsWith('.png')
+          ? 'image/png'
+          : lower.endsWith('.webp')
+            ? 'image/webp'
+            : 'image/jpeg';
+        const nextExt = nextMime === 'image/png' ? 'png' : nextMime === 'image/webp' ? 'webp' : 'jpg';
+        await ingestIncomingLocalFile({
+          uri: nextUri,
+          fileName: `附页_${i + 2}.${nextExt}`,
+          mime: nextMime,
+          sourceLabel: '续拍',
+        });
+      }
+    })();
+  }, [
+    ingestIncomingLocalFile,
+    params.extraImageUris,
+    params.sharedMime,
+    params.sharedName,
+    params.sharedUri,
+    workspaceId,
+  ]);
 
   // M62: Receive downloaded paper/resource files sent back from InAppBrowserSheet
   useEffect(() => {
