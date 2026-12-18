@@ -6,7 +6,7 @@
 import { stableProactiveHash } from "./agent-proactive-engine.ts";
 
 // deno-lint-ignore no-explicit-any
-type AdminDb = { from: (table: string) => any };
+type AdminDb = { from: (table: string) => any }; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 export const NATIVE_HOMEROOM_LEDGER_MEMORY_ID = "edupi_native_homeroom_ledger_v1";
 export const CONNECTOR_SYNC_SUMMARY_MEMORY_ID = "edupi_connector_sync_summary_v1";

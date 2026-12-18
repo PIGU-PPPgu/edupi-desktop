@@ -6,7 +6,7 @@
     "pi_durable": "1.0.2"
   },
   "core_runtime": {
-    "core_commit": "98b814234c73c8545088968793a1022d460e969d",
+    "core_commit": "af62178199c74a55a02e4e1e8c4fadd356d81c84",
     "component_manifest_path": "contracts/edupi-desktop-component-manifest.json",
     "component_manifest_hash": "sha256:debcd1ef5873febd7ddf2bc67eefab752da2160f7b1a93f5dce4367632cff522",
     "runtime_component_manifest_hash": "sha256:2e7593ef8f13fc75e01b47b840a99ef07d3a69ffa6da3a8fc9cf27ca90fddaad",
@@ -309,7 +309,9 @@
     "https://github.com/PIGU-PPPgu/edupi/pull/505",
     "https://github.com/PIGU-PPPgu/edupi/pull/509",
     "https://github.com/PIGU-PPPgu/edupi/pull/510",
-    "https://github.com/PIGU-PPPgu/edupi/pull/511"
+    "https://github.com/PIGU-PPPgu/edupi/pull/511",
+    "https://github.com/PIGU-PPPgu/edupi/pull/512",
+    "https://github.com/PIGU-PPPgu/edupi-desktop/pull/628"
   ],
-  "change_note": "Pins merged Core main 98b81423 (PR #510 + PR #511, tree 13a13d32): ships Phase 7 + Phase 8 Core L5 Engine upgrades — Phase 7 (PR #510) parallelized Step-1.5/Step-3/Critic pipeline, fast deterministic path for high-confidence routine tasks, and normalized candidate/tool schemas cutting end-to-end L4 cycle latency; Phase 8 (PR #511) closes the two remaining L4 blind-bench gaps by distinguishing genuine math mismatches from 0-mismatch all_unverifiable drafts in GVR/Critic (preserving fail-closed verifyDraftMathAndStats ok:false contract), expanding pure-JS exact BigInt radical & conversion-proof SI physics unit verification, and deferring weekend (Sat/Sun) cross-week affair-chain follow-ups to Monday morning (including legacy persisted SQLite stages). desktop_bridge_port.mjs frozen unchanged (c6039eba), runtime_schema_hash unchanged (7160b2be), desktop (debcd1ef) and core-runtime (2e7593ef) component manifests unchanged, C3 writer matrix unchanged (679 findings)."
+  "change_note": "Pins merged Core main af621781 (PR #512, tree 0c01c9fa, paired with Desktop PR #628): ships Phase 9 full Layer-1 sensory overhaul & 3-round GPT/Codex hardening — new sensory_fusion.ts unifying Chinese/relative/rescheduling deadline extraction, statutory holidays & makeup workdays, canonical class/subject matching, asymmetric deleted-student label scrubbing, Zhixue multi-homework longitudinal slide/streak/breakthrough analysis, undated high-signal rescue, and cross-source schedule conflict detection; read-only fusion of 7 previously unread Core stores (classroom_objects, on-disk hash-verified g1_confirmed_excerpts, open task_board_state, teaching_priorities, school.json, in-class active-observation education_facts_v1, and safety_alert); per-source Shanghai TTL, ADR-038 safety_decision=allow web-intel gate, oversize/ordered perception-offline-spool drain, and persistent SQLite full-requestId feedback dedupe. desktop_bridge_port.mjs frozen unchanged (c6039eba), runtime_schema_hash unchanged (7160b2be), desktop (debcd1ef) and core-runtime (2e7593ef) component manifests unchanged, C3 writer matrix unchanged (679 findings)."
 }

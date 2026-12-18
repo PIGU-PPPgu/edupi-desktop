@@ -28,7 +28,7 @@ const mobileAPI = await readFile(new URL("../mobile/src/api/contracts.ts", impor
 const config = await readFile(new URL("./config.toml", import.meta.url), "utf8");
 
 const cloudCoreCommit = "3ce22b1e08804aa36dccf59d76a8e61b15f2c462";
-const localCoreCommit = "98b814234c73c8545088968793a1022d460e969d";
+const localCoreCommit = "af62178199c74a55a02e4e1e8c4fadd356d81c84";
 const cloudBridgeSchema = "sha256:2749b1208b47bf475bd30d266b5ca1b213aa78c6c8b4dcd53059c524400565c8";
 const localBridgeSchema = "sha256:4d406ea05466f525d68e9a5c2e8f21b05a1013346fff5962a3ccc0ea61398b1d";
 const occurrenceIdentity = {
