@@ -95,6 +95,7 @@ export interface HeadlessJobDeliverable {
   size_bytes: number;
   preview_excerpt: string;
   applied_template?: string | null;
+  ready_for_one_tap_render?: boolean;
 }
 
 export interface HeadlessJobView {
@@ -342,21 +343,53 @@ export function mapHeadlessRunToJobView(row: Record<string, unknown>): HeadlessJ
   const deliverables = Array.isArray(row.deliverables_json)
     ? (row.deliverables_json as Array<Record<string, unknown>>)
     : [];
-  const primary = deliverables.find((d) => d && typeof d === "object" && (d.storage_path || d.artifact_id)) || null;
+  const primary =
+    deliverables.find((d) => d && typeof d === "object" && (d.storage_path || d.artifact_id)) ||
+    deliverables.find(
+      (d) =>
+        d &&
+        typeof d === "object" &&
+        (d.ready_for_one_tap_render === true ||
+          typeof d.preview_excerpt === "string" ||
+          typeof d.title === "string"),
+    ) ||
+    null;
+  const resolvedFmt: "pdf" | "docx" | "md" = primary
+    ? primary.format === "docx"
+      ? "docx"
+      : primary.format === "md" || (!primary.storage_path && !primary.signed_url && primary.ready_for_one_tap_render === true)
+        ? "md"
+        : "pdf"
+    : "pdf";
   const deliverable: HeadlessJobDeliverable | null = primary
     ? {
         artifact_id: String(primary.artifact_id || ""),
         title: String(primary.title || row.title || "教学文档"),
-        file_name: String(primary.file_name || "document.pdf"),
-        format: primary.format === "docx" ? "docx" : primary.format === "md" ? "md" : "pdf",
-        mime_type: String(primary.mime_type || (primary.format === "docx"
-          ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-          : "application/pdf")),
+        file_name: String(
+          primary.file_name ||
+            (resolvedFmt === "md"
+              ? `${String(primary.title || row.title || "draft").replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 48)}.md`
+              : resolvedFmt === "docx"
+                ? "document.docx"
+                : "document.pdf"),
+        ),
+        format: resolvedFmt,
+        mime_type: String(
+          primary.mime_type ||
+            (resolvedFmt === "docx"
+              ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+              : resolvedFmt === "md"
+                ? "text/markdown"
+                : "application/pdf"),
+        ),
         storage_path: String(primary.storage_path || ""),
         signed_url: String(primary.signed_url || primary.download_url || ""),
         size_bytes: Number(primary.size_bytes || 0) || 0,
-        preview_excerpt: String(primary.preview_excerpt || "").slice(0, 240),
+        preview_excerpt: String(primary.preview_excerpt || "").slice(0, 600),
         applied_template: typeof primary.applied_template === "string" ? primary.applied_template : null,
+        ready_for_one_tap_render:
+          primary.ready_for_one_tap_render === true ||
+          (!primary.storage_path && !primary.signed_url && resolvedFmt === "md"),
       }
     : null;
 
@@ -368,7 +401,7 @@ export function mapHeadlessRunToJobView(row: Record<string, unknown>): HeadlessJ
 
   return {
     run_id: String(row.run_id || ""),
-    job_kind: capId.replace(/^headless:/u, ""),
+    job_kind: capId.replace(/^(?:headless|auto):/u, ""),
     capability_id: capId,
     title: String(row.title || "后台任务"),
     class_name: String(row.class_name || ""),
@@ -747,8 +780,12 @@ export async function executeHeadlessJobRun(params: {
       storage_path: storagePath,
       signed_url: signedUrl,
       size_bytes: sizeBytes,
-      preview_excerpt: markdown.replace(/[#*_`$>]/g, "").replace(/\s+/g, " ").trim().slice(0, 200),
+      preview_excerpt:
+        actualFmt === "md"
+          ? markdown.trim().slice(0, 600)
+          : markdown.replace(/[#*_`$>]/g, "").replace(/\s+/g, " ").trim().slice(0, 200),
       applied_template: appliedTemplateName,
+      ready_for_one_tap_render: actualFmt === "md",
     };
 
     await adminDb

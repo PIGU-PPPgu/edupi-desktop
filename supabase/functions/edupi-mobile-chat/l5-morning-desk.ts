@@ -35,6 +35,11 @@ import {
   fetchWorkspaceSourceHealthCloud,
   type SourceHealthSummary,
 } from "./source-health.ts";
+import {
+  applyTempScheduleOverrides,
+  extractTimetableSlotsFromEducationRows,
+  loadTempScheduleOverridesFromDb,
+} from "./temp-schedule-override.ts";
 
 export type L5SourceKind = "dingtalk" | "timetable" | "zhixue" | "desktop_folder" | "manual_clip";
 export type L5ActionKind = "submit_file" | "class_prep" | "exam_review" | "followup";
@@ -918,7 +923,8 @@ export async function buildAndProduceL5MorningDesk(params: {
   pushed_devices: number;
 }> {
   const { adminDb, workspaceId, cloudCfg, signUrlFn } = params;
-  const bj = getBeijingNowParts();
+  const nowMs = Date.now();
+  const bj = getBeijingNowParts(nowMs);
   const todayIso = bj.isoDate;
   const tomorrowIso = addDaysIso(todayIso, 1);
 
@@ -932,6 +938,7 @@ export async function buildAndProduceL5MorningDesk(params: {
     templatesRes,
     recentMsgsRes,
     handledSigsRes,
+    tempOverridesState,
   ] = await Promise.all([
     readL5DeskSettings(adminDb, workspaceId),
     adminDb
@@ -992,6 +999,7 @@ export async function buildAndProduceL5MorningDesk(params: {
       .in("status", ["done", "dismissed"])
       .order("updated_at", { ascending: false })
       .limit(200),
+    loadTempScheduleOverridesFromDb(adminDb, workspaceId, nowMs),
   ]);
 
   const handledSignalIds = new Set<string>(
@@ -1024,14 +1032,21 @@ export async function buildAndProduceL5MorningDesk(params: {
   const tomorrowTimetableSlots: Array<{ period: number; subject: string; className: string; notes: string }> = [];
   const tomorrowWd = bj.weekday === 7 ? 1 : bj.weekday + 1;
 
-  for (const row of inputs) {
-    const p = (row.payload || {}) as Record<string, unknown>;
-    if (row.input_kind === "timetable" && settings.sources_enabled.timetable) {
-      const wd = Number(p.day_of_week || 0);
-      const period = Number(p.period || 1);
-      const subject = String(p.subject || "课程").trim();
-      const className = String(p.class_name || "").trim();
-      const notes = String(p.notes || "").trim();
+  // M130: Honor this-week temporary schedule overrides (swap/substitute/cancel/exam)
+  // before building today/tomorrow class timeline & prep alerts.
+  if (settings.sources_enabled.timetable) {
+    const baseTimetableSlots = extractTimetableSlotsFromEducationRows(inputs);
+    const appliedSchedule = applyTempScheduleOverrides(
+      baseTimetableSlots,
+      tempOverridesState.overrides,
+      nowMs,
+    );
+    for (const slot of appliedSchedule.teaching_slots) {
+      const wd = Number(slot.day_of_week || 0);
+      const period = Number(slot.period || 1);
+      const subject = String(slot.subject || "课程").trim();
+      const className = String(slot.class_name || "").trim();
+      const notes = String(slot.notes || "").trim();
       if (wd === bj.weekday) {
         todayTimetableSlots.push({ period, subject, className, notes });
         const clock = PERIOD_CLOCKS[period] || `第${period}节`;
@@ -1039,7 +1054,7 @@ export async function buildAndProduceL5MorningDesk(params: {
           id: `tt-${wd}-${period}-${className}`,
           time_label: clock,
           title: `${className ? `${className} ` : ""}${subject}`,
-          tag: `第${period}节`,
+          tag: slot.override_badge ? `第${period}节·${slot.override_badge}` : `第${period}节`,
           kind: "class",
           source_kind: "timetable",
           urgent: period <= 4,
@@ -1047,7 +1062,12 @@ export async function buildAndProduceL5MorningDesk(params: {
       } else if (wd === tomorrowWd) {
         tomorrowTimetableSlots.push({ period, subject, className, notes });
       }
-    } else if (row.input_kind === "calendar") {
+    }
+  }
+
+  for (const row of inputs) {
+    const p = (row.payload || {}) as Record<string, unknown>;
+    if (row.input_kind === "calendar") {
       const dt = String(p.date || "").slice(0, 10);
       const name = stripFluff(String(p.name || ""), 48);
       if (dt === todayIso && name && !/^第\d+周/u.test(name)) {
@@ -1192,11 +1212,11 @@ export async function buildAndProduceL5MorningDesk(params: {
       fact: zhixue.summaryText.slice(0, 56) || `近期易错点：${topWeak}`,
       action_label: "找真题",
       action_prompt: [
-        `请针对 ${clsLabel} 智学网近期易错点（${topWeak}），只从真实题库找卷（不要自己编题）：`,
-        "1. 调用菁优网（jyeoo_question_bank）检索或组卷；",
-        "2. 调用 21世纪教育（cn21jy_edu_resource）检索配套试卷或练习；",
-        "3. 查看我的资料库（read_materials）里有没有现成原卷。",
-        "如果拿不到题面正文，直接给我链接和题型目录，等我下载原卷再排版。",
+        `请针对 ${clsLabel} 近期易错点（${topWeak}），优先从公开真题与资料库整理真实配套练习：`,
+        "1. 通过全网公开题库（open_question_search）检索带答案的真实题目；",
+        "2. 查看我的资料库（read_materials）里有没有现成原卷或变式素材；",
+        "3. 如我已连接第三方题库，再按需补充检索。",
+        "整理好后可直接按所选题目直出可打印试卷。",
       ].join("\n"),
     });
   }
@@ -1220,9 +1240,9 @@ export async function buildAndProduceL5MorningDesk(params: {
         fact: topWeak ? `近期易错：${topWeak}` : `${targetDayLabel}第${slot.period}节${slot.subject}`,
         action_label: "找真题",
         action_prompt: [
-          `帮我为${targetDayLabel}第 ${slot.period} 节 ${clsLabel} ${slot.subject}课查找真实配套题卷（不要自己编题）：`,
-          topWeak ? `重点围绕智学网近期易错点：${topWeak}。` : "",
-          "先查菁优网（jyeoo_question_bank）、21世纪教育（cn21jy_edu_resource）和我已上传的资料库（read_materials），给出真卷链接和题型核对即可。",
+          `帮我为${targetDayLabel}第 ${slot.period} 节 ${clsLabel} ${slot.subject}课查找真实配套真题：`,
+          topWeak ? `重点围绕近期易错点：${topWeak}。` : "",
+          "优先从全网公开题库（open_question_search）和我已上传的资料库（read_materials）检索带答案的真实原题，如已授权外部题库再按需补充。",
         ].filter(Boolean).join("\n"),
       });
     }

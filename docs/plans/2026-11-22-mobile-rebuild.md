@@ -2951,3 +2951,12 @@
   3. **链路 C（录课直启 → AI 信号回写学生档案 → 卡死自动回收）**：`homeroom.tsx` 与 `schedule.tsx` 启动录课统一携带 `autoStart: '1'`；`classroom-live.tsx` 每个 AI 课堂观察信号卡新增「写入学生档案」一键回写按钮；云端 `index.ts` 读取录音列表时自动回收卡死超过 20 分钟的 `processing` 任务以便一键重试。
   4. **链路 D（学生全貌页无死角）**：`student/[id].tsx` 移除 `!hasWslh` 隐藏 `trajectory` 成长轨迹的错误条件、给风险与跟进行补齐可点击 `onPress` 快速记录进展，并在图谱区直连 `CorrectionLedgerSheet` 待订正错题本。
 - **未验证条件（如实记录）**：真机端到端交互待 TestFlight `Build 116` 安装后验收；Windows 构建继续暂停。
+
+### M130（功能完善批次 1）：调课全链路一致、后台自动草稿一键排版与续拍多图接力（EduPi 1.0.0 Build 117，2026-12-18）
+
+- **状态**：**零数据库迁移增量功能加固；108/108 单测、`tsc --noEmit` 与 `eslint --max-warnings 0` 全绿，待部署 WorkClaw 并合入 `main`**。
+- **核心改动**：
+  1. **临时调课覆写全链路贯通**：`agent-proactive-engine.ts` 与 `l5-morning-desk.ts` 统一接入 `loadTempScheduleOverridesFromDb` / `extractTimetableSlotsFromEducationRows` / `applyTempScheduleOverrides`，本周停课不再发出过时课前提醒，对调/代课在主动提醒与晨间时间线按实际节次与标签呈现；同步清理晨间简报中残余的菁优网/21世纪硬编码提醒文案。
+  2. **后台自动草稿可见可直出 + 本地 PDF 兜底**：`event-bus.ts` 的 `mapHeadlessRunToJobView` 补齐 `auto:*` 静默草稿（录课复盘、成绩导入、L4 自动备稿）的 `deliverable` 透出；`headlessJobs.ts` 与 `HeadlessJobsBanner.tsx` 上线 36 小时内自动草稿展示、一键正式排 PDF / Word 按钮，并给纯 Markdown 摘要补齐 `exportArtifactPdfAndShare` 本地导出 PDF 兜底。
+  3. **QuickSnap 多图接力修复**：`mobile/src/app/chat.tsx` 补齐 `params.extraImageUris` 解析与顺序附加，彻底修复快拍连续拍摄 2–4 张图传给助教时第 2–4 张被丢弃的问题。
+- **未验证条件（如实记录）**：手机端界面与真机交互待本轮 M131 合并后统一推送新版 TestFlight 实测；Windows 构建继续暂停。

@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 116;
+  return 117;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 117,
+    version: '1.0.0',
+    date: '2026-12-18',
+    title: '功能完善 M130：调课全链路一致、静默草稿一键排版与续拍多图接力',
+    summary:
+      '补齐三处高频真实断点：① 主动提醒引擎与晨间简报全面接入本周临时调课/停课覆写，停课或对调后不再发出过时课前提醒，并清理晨间简报中残余的旧题库硬编码文案；② 录课复盘、成绩导入等自动产生的后台静默草稿现已直接呈现在顶部后台横幅中，支持一键排版为正式 PDF / Word，纯摘要也补齐本地 PDF 导出兜底；③ 修复快拍多图（2–4 张）传给助教对话时第 2–4 张被忽略的问题。',
+    highlights: [
+      {
+        icon: 'calendar.badge.clock',
+        title: '临时调课 / 停课全链路生效',
+        desc: '本周对调、代课与停课记录现已同步约束主动提醒和晨间时间线，不再提醒已取消的原课节。',
+      },
+      {
+        icon: 'sparkles',
+        title: '后台自动草稿可见可直出 + 多图完整接力',
+        desc: '自动备好的草稿在横幅里一键排成 PDF/Word 或本地导出摘要；快拍续拍的 2–4 张照片完整送入助教上下文。',
+      },
+    ],
+  },
   {
     build_number: 116,
     version: '1.0.0',

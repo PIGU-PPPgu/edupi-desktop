@@ -26,6 +26,7 @@ export interface HeadlessJobDeliverable {
   size_bytes: number;
   preview_excerpt: string;
   applied_template?: string | null;
+  ready_for_one_tap_render?: boolean;
 }
 
 export interface HeadlessJobView {
@@ -144,12 +145,14 @@ interface HeadlessStoreState {
   workspaceId: string | null;
   jobs: HeadlessJobView[];
   dismissedRunIds: Record<string, true>;
+  snapshotAtMs: number;
 }
 
 const store: HeadlessStoreState = {
   workspaceId: null,
   jobs: [],
   dismissedRunIds: {},
+  snapshotAtMs: Date.now(),
 };
 
 const listeners = new Set<() => void>();
@@ -194,6 +197,7 @@ export async function refreshHeadlessJobs(workspaceId: string): Promise<Headless
     const res = await listHeadlessJobsApi(workspaceId, 12);
     store.workspaceId = workspaceId;
     store.jobs = Array.isArray(res.jobs) ? res.jobs : [];
+    store.snapshotAtMs = Date.now();
     notifyListeners();
     if (hasActiveJobs(store.jobs)) {
       ensurePolling(workspaceId);
@@ -211,6 +215,7 @@ export async function triggerHeadlessJob(
   const job = res.job;
   store.workspaceId = params.workspaceId;
   store.jobs = [job, ...store.jobs.filter((x) => x.run_id !== job.run_id)].slice(0, 16);
+  store.snapshotAtMs = Date.now();
   delete store.dismissedRunIds[job.run_id];
   notifyListeners();
   if (job.status === 'queued' || job.status === 'running') {
@@ -238,15 +243,38 @@ export function useHeadlessJobs(workspaceId: string | null) {
     };
   }, [workspaceId]);
 
-  const visibleJobs = store.jobs.filter(
-    (j) =>
-      !store.dismissedRunIds[j.run_id] &&
-      j.capability_id.startsWith('headless:') &&
-      (j.status === 'queued' ||
-        j.status === 'running' ||
-        j.status === 'failed' ||
-        (j.status === 'completed' && Boolean(j.deliverable))),
-  );
+  const refNowMs = store.snapshotAtMs;
+  const visibleJobs = store.jobs
+    .filter((j) => {
+      if (store.dismissedRunIds[j.run_id]) return false;
+      if (j.capability_id.startsWith('headless:')) {
+        return (
+          j.status === 'queued' ||
+          j.status === 'running' ||
+          j.status === 'failed' ||
+          (j.status === 'completed' && Boolean(j.deliverable))
+        );
+      }
+      // M130: Surface fresh silent background drafts (`auto:*`) created by event-bus
+      // so teachers can 1-tap render them into PDF/Word or export directly.
+      if (j.capability_id.startsWith('auto:') && j.status === 'completed' && Boolean(j.deliverable)) {
+        const updatedMs = Date.parse(j.updated_at || '');
+        if (!Number.isFinite(updatedMs)) return true;
+        return refNowMs - updatedMs <= 36 * 3_600_000;
+      }
+      return false;
+    })
+    .sort((a, b) => {
+      const rank = (j: HeadlessJobView) =>
+        j.status === 'queued' || j.status === 'running'
+          ? 0
+          : j.capability_id.startsWith('headless:')
+            ? 1
+            : 2;
+      const diff = rank(a) - rank(b);
+      if (diff !== 0) return diff;
+      return (Date.parse(b.updated_at || '') || 0) - (Date.parse(a.updated_at || '') || 0);
+    });
 
   return {
     jobs: store.jobs,
