@@ -65,7 +65,7 @@ export function ClassGraphSheet({
   initialClass = 'ALL',
   initialKind = 'learning',
 }: ClassGraphSheetProps) {
-  const { colors, radii, spacing, typography } = useTheme();
+  const { chartPalette, colors, isDark, radii, shadows, spacing, typography } = useTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { showToast } = useToast();
@@ -86,6 +86,8 @@ export function ClassGraphSheet({
 
   const [blindspotModalOpen, setBlindspotModalOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'graph' | 'heatmap'>('graph');
+  const [heatmapDensity, setHeatmapDensity] = useState<'matrix' | 'cards'>('matrix');
+  const [focusedTopicKey, setFocusedTopicKey] = useState<string | null>(null);
   const [digestModalOpen, setDigestModalOpen] = useState(false);
   const [selectedTagsByStudent, setSelectedTagsByStudent] = useState<Record<string, string[]>>({});
   const [noteByStudent, setNoteByStudent] = useState<Record<string, string>>({});
@@ -148,6 +150,35 @@ export function ClassGraphSheet({
       return ra - rb;
     });
   }, [fusedGraph]);
+
+  const focusedTopic = useMemo(() => {
+    if (sortedHeatmapTopics.length === 0) return null;
+    if (!focusedTopicKey) return sortedHeatmapTopics[0];
+    return (
+      sortedHeatmapTopics.find((t) => `${t.subject}-${t.topic}` === focusedTopicKey) ??
+      sortedHeatmapTopics[0]
+    );
+  }, [focusedTopicKey, sortedHeatmapTopics]);
+
+  const resolveHeatLevel = (topic: (typeof sortedHeatmapTopics)[number]): number => {
+    const weakCnt = topic.weak_students.length;
+    const totalCnt = Math.max(
+      1,
+      weakCnt + topic.developing_students.length + topic.solid_students.length,
+    );
+    const weakRatio = weakCnt / totalCnt;
+    const avgPct =
+      typeof topic.avg_score_rate === 'number'
+        ? topic.avg_score_rate <= 1
+          ? topic.avg_score_rate * 100
+          : topic.avg_score_rate
+        : null;
+    if (weakRatio >= 0.45 || (avgPct !== null && avgPct < 60)) return 5;
+    if (weakRatio >= 0.28 || (avgPct !== null && avgPct < 72)) return 4;
+    if (weakRatio >= 0.14 || (avgPct !== null && avgPct < 82)) return 3;
+    if (weakCnt > 0 || topic.developing_students.length > 0) return 2;
+    return 1;
+  };
 
   const handleOpenStudentByName = (name: string) => {
     const sid = studentIdByName.get(name.trim());
@@ -339,46 +370,98 @@ export function ClassGraphSheet({
           </View>
         ) : null}
 
-        {/* M90 Coverage Radar & 15s Quiet-Student Blindspot Entry */}
+        {/* M90 Visual 3-Axis Coverage Radar Strip & 15s Quiet-Student Blindspot Entry */}
         {radar && radar.total_students > 0 ? (
           <View style={{ paddingHorizontal: spacing.md, paddingTop: spacing.xs + 2 }}>
             <View
               style={[
                 styles.radarCard,
+                shadows.sm,
                 {
                   backgroundColor: colors.surfaceElevated,
                   borderColor: colors.border,
                   borderRadius: radii.md,
                 },
               ]}>
-              <View style={{ flex: 1, gap: 2 }}>
-                <Text style={[typography.caption2, { color: colors.textDim, fontWeight: '600' }]}>
-                  全班覆盖度雷达（智学网 + 排座/结对 + 观察自动融合）
+              <View style={styles.radarTopRow}>
+                <Text
+                  numberOfLines={1}
+                  style={[typography.caption2, { color: colors.textDim, fontWeight: '600', flex: 1 }]}>
+                  全班图谱覆盖度（智学 + 排座 + 观察）
                 </Text>
-                <Text numberOfLines={1} style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                  知识 {radar.knowledge_covered}/{radar.total_students} · 关系 {radar.relation_covered}/
-                  {radar.total_students} · 观察 {radar.observation_covered}/{radar.total_students}
-                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    triggerLightHaptic();
+                    setBlindspotModalOpen(true);
+                  }}
+                  style={({ pressed }) => [
+                    styles.blindspotBtn,
+                    {
+                      backgroundColor: colors.accentSoft,
+                      borderRadius: radii.pill,
+                      opacity: pressed ? 0.72 : 1,
+                    },
+                  ]}>
+                  <SymbolIcon name="sparkles" size={11} color={colors.accent} weight="semibold" />
+                  <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+                    {radar.blindspot_count > 0 ? `${radar.blindspot_count} 位安静生补一句` : '批量快记 / 导成绩'}
+                  </Text>
+                </Pressable>
               </View>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  triggerLightHaptic();
-                  setBlindspotModalOpen(true);
-                }}
-                style={({ pressed }) => [
-                  styles.blindspotBtn,
-                  {
-                    backgroundColor: colors.accentSoft,
-                    borderRadius: radii.pill,
-                    opacity: pressed ? 0.72 : 1,
-                  },
-                ]}>
-                <SymbolIcon name="sparkles" size={12} color={colors.accent} weight="semibold" />
-                <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
-                  {radar.blindspot_count > 0 ? `${radar.blindspot_count} 位安静生补一句` : '批量快记 / 导成绩'}
-                </Text>
-              </Pressable>
+
+              <View style={styles.radarMeterRow}>
+                {(
+                  [
+                    {
+                      key: 'knowledge',
+                      label: '知识',
+                      val: radar.knowledge_covered,
+                      color: chartPalette.slate,
+                    },
+                    {
+                      key: 'relation',
+                      label: '关系',
+                      val: radar.relation_covered,
+                      color: chartPalette.pine,
+                    },
+                    {
+                      key: 'observation',
+                      label: '观察',
+                      val: radar.observation_covered,
+                      color: chartPalette.terracotta,
+                    },
+                  ] as const
+                ).map((axis) => {
+                  const pct = Math.min(100, Math.round((axis.val / Math.max(1, radar.total_students)) * 100));
+                  return (
+                    <View key={axis.key} style={styles.radarMeterCol}>
+                      <View style={styles.radarMeterLabelRow}>
+                        <Text style={[typography.caption2, { color: colors.textMuted, fontWeight: '600' }]}>
+                          {axis.label}
+                        </Text>
+                        <Text
+                          style={[
+                            typography.caption2,
+                            { color: colors.text, fontWeight: '700', fontVariant: ['tabular-nums'] },
+                          ]}>
+                          {axis.val}/{radar.total_students}
+                        </Text>
+                      </View>
+                      <View style={[styles.radarBarTrack, { backgroundColor: colors.track }]}>
+                        <View
+                          style={{
+                            width: `${Math.max(axis.val > 0 ? 6 : 0, pct)}%`,
+                            height: '100%',
+                            borderRadius: 2,
+                            backgroundColor: axis.color,
+                          }}
+                        />
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
             </View>
           </View>
         ) : null}
@@ -446,22 +529,67 @@ export function ClassGraphSheet({
               showsVerticalScrollIndicator={false}
               contentContainerStyle={{ gap: spacing.sm, paddingBottom: 24 }}>
               <View style={styles.heatmapLegendRow}>
-                <View style={styles.legendItem}>
-                  <View style={[styles.legendDot, { backgroundColor: colors.danger }]} />
-                  <Text style={[typography.caption2, { color: colors.textMuted }]}>薄弱待补</Text>
-                </View>
-                <View style={styles.legendItem}>
-                  <View style={[styles.legendDot, { backgroundColor: colors.warning }]} />
-                  <Text style={[typography.caption2, { color: colors.textMuted }]}>巩固中</Text>
-                </View>
-                <View style={styles.legendItem}>
-                  <View style={[styles.legendDot, { backgroundColor: colors.success }]} />
-                  <Text style={[typography.caption2, { color: colors.textMuted }]}>掌握稳固</Text>
-                </View>
+                {heatmapDensity === 'matrix' ? (
+                  <View style={styles.heatScaleRow}>
+                    <Text style={[typography.caption2, { color: colors.textDim }]}>稳固</Text>
+                    {[1, 2, 3, 4, 5].map((lvl) => (
+                      <View
+                        key={`hl-${lvl}`}
+                        style={[
+                          styles.heatScaleSwatch,
+                          {
+                            backgroundColor: chartPalette.heatmapScale[lvl],
+                            borderColor: colors.separator,
+                          },
+                        ]}
+                      />
+                    ))}
+                    <Text style={[typography.caption2, { color: colors.textDim }]}>待补强</Text>
+                  </View>
+                ) : (
+                  <>
+                    <View style={styles.legendItem}>
+                      <View style={[styles.legendDot, { backgroundColor: colors.danger }]} />
+                      <Text style={[typography.caption2, { color: colors.textMuted }]}>薄弱待补</Text>
+                    </View>
+                    <View style={styles.legendItem}>
+                      <View style={[styles.legendDot, { backgroundColor: colors.warning }]} />
+                      <Text style={[typography.caption2, { color: colors.textMuted }]}>巩固中</Text>
+                    </View>
+                    <View style={styles.legendItem}>
+                      <View style={[styles.legendDot, { backgroundColor: colors.success }]} />
+                      <Text style={[typography.caption2, { color: colors.textMuted }]}>掌握稳固</Text>
+                    </View>
+                  </>
+                )}
                 <View style={{ flex: 1 }} />
-                <Text style={[typography.caption2, { color: colors.textDim }]}>
-                  点击姓名直达档案
-                </Text>
+                {sortedHeatmapTopics.length > 0 ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      setHeatmapDensity((prev) => (prev === 'matrix' ? 'cards' : 'matrix'));
+                    }}
+                    style={({ pressed }) => [
+                      styles.densityTogglePill,
+                      {
+                        backgroundColor: colors.surfaceSoft,
+                        borderColor: colors.separator,
+                        borderRadius: radii.pill,
+                        opacity: pressed ? 0.72 : 1,
+                      },
+                    ]}>
+                    <SymbolIcon
+                      name={heatmapDensity === 'matrix' ? 'list.bullet' : 'square.grid.3x3'}
+                      size={11}
+                      color={colors.accent}
+                      weight="semibold"
+                    />
+                    <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+                      {heatmapDensity === 'matrix' ? '展开明细' : '方阵总览'}
+                    </Text>
+                  </Pressable>
+                ) : null}
               </View>
 
               {sortedHeatmapTopics.length === 0 ? (
@@ -470,8 +598,8 @@ export function ClassGraphSheet({
                   title="暂无知识点热力数据"
                   message="同步智学网作业、粘贴成绩单或拍一张错题照片写入图谱后，全班热力矩阵会自动生成。"
                 />
-              ) : (
-                sortedHeatmapTopics.map((topic) => {
+              ) : (() => {
+                const renderTopicCard = (topic: (typeof sortedHeatmapTopics)[number]) => {
                   const weakCnt = topic.weak_students.length;
                   const devCnt = topic.developing_students.length;
                   const solidCnt = topic.solid_students.length;
@@ -507,7 +635,7 @@ export function ClassGraphSheet({
                         <View
                           style={[
                             styles.heatmapBarTrack,
-                            { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
+                            { backgroundColor: colors.track, borderRadius: radii.pill },
                           ]}>
                           {weakCnt > 0 ? (
                             <View
@@ -538,7 +666,11 @@ export function ClassGraphSheet({
                           ) : null}
                         </View>
 
-                        <Text style={[typography.caption2, { color: colors.textMuted }]}>
+                        <Text
+                          style={[
+                            typography.caption2,
+                            { color: colors.textMuted, fontVariant: ['tabular-nums'] },
+                          ]}>
                           待补弱 {weakCnt} 人 · 巩固中 {devCnt} 人 · 掌握稳固 {solidCnt} 人
                         </Text>
 
@@ -659,8 +791,91 @@ export function ClassGraphSheet({
                       </View>
                     </Card>
                   );
-                })
-              )}
+                };
+
+                if (heatmapDensity === 'cards') {
+                  return sortedHeatmapTopics.map((topic) => renderTopicCard(topic));
+                }
+
+                return (
+                  <View style={{ gap: spacing.sm }}>
+                    {/* Pigou Activity-Heatmap Inspired 5-Level Matrix Grid */}
+                    <View style={styles.matrixGrid}>
+                      {sortedHeatmapTopics.map((topic) => {
+                        const key = `${topic.subject}-${topic.topic}`;
+                        const active = focusedTopic
+                          ? `${focusedTopic.subject}-${focusedTopic.topic}` === key
+                          : false;
+                        const level = resolveHeatLevel(topic);
+                        const tileBg = chartPalette.heatmapScale[level];
+                        const isHighHeat = level >= 4;
+                        const textCol = isHighHeat ? (isDark ? '#141413' : '#FFFFFF') : colors.text;
+                        const subCol = isHighHeat
+                          ? isDark
+                            ? 'rgba(20,20,19,0.78)'
+                            : 'rgba(255,255,255,0.86)'
+                          : colors.textMuted;
+                        const avgPct =
+                          typeof topic.avg_score_rate === 'number'
+                            ? topic.avg_score_rate <= 1
+                              ? Math.round(topic.avg_score_rate * 100)
+                              : Math.round(topic.avg_score_rate)
+                            : null;
+
+                        return (
+                          <Pressable
+                            key={key}
+                            accessibilityRole="button"
+                            accessibilityState={{ selected: active }}
+                            onPress={() => {
+                              triggerSelectionHaptic();
+                              setFocusedTopicKey(key);
+                            }}
+                            style={({ pressed }) => [
+                              styles.matrixTile,
+                              {
+                                backgroundColor: tileBg,
+                                borderColor: active ? colors.text : colors.separator,
+                                borderWidth: active ? 1.6 : StyleSheet.hairlineWidth,
+                                borderRadius: radii.md,
+                                opacity: pressed ? 0.85 : 1,
+                              },
+                            ]}>
+                            <Text
+                              numberOfLines={2}
+                              style={[typography.caption1, { color: textCol, fontWeight: '700', lineHeight: 16 }]}>
+                              {topic.topic}
+                            </Text>
+                            <View style={styles.matrixMetaRow}>
+                              <Text
+                                numberOfLines={1}
+                                style={[
+                                  typography.caption2,
+                                  { color: subCol, fontWeight: '600', fontVariant: ['tabular-nums'] },
+                                ]}>
+                                {topic.weak_students.length > 0
+                                  ? `待补 ${topic.weak_students.length}人`
+                                  : avgPct !== null
+                                    ? `均分 ${avgPct}%`
+                                    : '掌握良好'}
+                              </Text>
+                            </View>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+
+                    {focusedTopic ? (
+                      <View style={{ gap: 6 }}>
+                        <Text style={[typography.caption2, { color: colors.textDim, fontWeight: '600' }]}>
+                          当前选中知识点明细（点学生姓名直达档案）
+                        </Text>
+                        {renderTopicCard(focusedTopic)}
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })()}
             </ScrollView>
           )}
         </View>
@@ -1025,12 +1240,34 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   radarCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
+    gap: 8,
     paddingHorizontal: 12,
     paddingVertical: 9,
     borderWidth: StyleSheet.hairlineWidth,
+  },
+  radarTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  radarMeterRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  radarMeterCol: {
+    flex: 1,
+    gap: 4,
+  },
+  radarMeterLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 4,
+  },
+  radarBarTrack: {
+    height: 4,
+    borderRadius: 2,
+    overflow: 'hidden',
   },
   blindspotBtn: {
     flexDirection: 'row',
@@ -1087,8 +1324,46 @@ const styles = StyleSheet.create({
   heatmapLegendRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
     paddingVertical: 2,
+  },
+  heatScaleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  heatScaleSwatch: {
+    width: 11,
+    height: 11,
+    borderRadius: 3,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  densityTogglePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  matrixGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 7,
+  },
+  matrixTile: {
+    width: '31.5%',
+    flexGrow: 1,
+    minHeight: 62,
+    paddingHorizontal: 9,
+    paddingVertical: 8,
+    justifyContent: 'space-between',
+    gap: 4,
+  },
+  matrixMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
   legendItem: {
     flexDirection: 'row',

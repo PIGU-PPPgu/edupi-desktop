@@ -1,6 +1,7 @@
 import { BlurView } from 'expo-blur';
 import React, { useRef } from 'react';
 import {
+  ActivityIndicator,
   Modal,
   Pressable,
   ScrollView,
@@ -12,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useTheme } from '@/theme';
 
+import { EmptyState } from './EmptyState';
 import { triggerLightHaptic } from './haptics';
 import { SymbolIcon } from './SymbolIcon';
 import { SheetToastOverlay } from './Toast';
@@ -27,6 +29,12 @@ interface SheetProps {
   onTrailingPress?: () => void;
   trailingDisabled?: boolean;
   scrollable?: boolean;
+  /** Pigou `detail-drawer` contract: explicit loading / error / retry / sticky footer states */
+  loading?: boolean;
+  loadingLabel?: string;
+  error?: string | null;
+  onRetry?: () => void;
+  footer?: React.ReactNode;
 }
 
 export function Sheet({
@@ -39,6 +47,11 @@ export function Sheet({
   onTrailingPress,
   trailingDisabled = false,
   scrollable = true,
+  loading = false,
+  loadingLabel = '正在加载详情…',
+  error = null,
+  onRetry,
+  footer,
 }: SheetProps) {
   const { colors, isDark, spacing, typography } = useTheme();
   const insets = useSafeAreaInsets();
@@ -91,6 +104,7 @@ export function Sheet({
                 styles.closePill,
                 {
                   backgroundColor: colors.surfaceSoft,
+                  borderColor: colors.border,
                   opacity: pressed ? 0.72 : 1,
                 },
               ]}>
@@ -137,13 +151,31 @@ export function Sheet({
           </View>
         </View>
 
-        {scrollable ? (
+        {loading ? (
+          <View style={styles.stateCenter}>
+            <ActivityIndicator size="small" color={colors.accent} />
+            <Text style={[typography.footnote, { color: colors.textMuted }]}>{loadingLabel}</Text>
+          </View>
+        ) : error ? (
+          <View style={[styles.stateCenter, { paddingHorizontal: spacing.lg }]}>
+            <EmptyState
+              icon="exclamationmark.triangle"
+              title="加载失败"
+              message={error}
+              actionLabel={onRetry ? '重试' : undefined}
+              onAction={onRetry}
+              style={{ width: '100%' }}
+            />
+          </View>
+        ) : scrollable ? (
           <ScrollView
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="interactive"
             contentContainerStyle={{
               padding: spacing.lg,
-              paddingBottom: Math.max(insets.bottom, spacing.lg) + spacing.lg,
+              paddingBottom: footer
+                ? spacing.lg
+                : Math.max(insets.bottom, spacing.lg) + spacing.lg,
               gap: spacing.lg,
             }}>
             {children}
@@ -154,12 +186,28 @@ export function Sheet({
               styles.body,
               {
                 padding: spacing.lg,
-                paddingBottom: Math.max(insets.bottom, spacing.lg),
+                paddingBottom: footer ? spacing.md : Math.max(insets.bottom, spacing.lg),
               },
             ]}>
             {children}
           </View>
         )}
+
+        {footer && !loading && !error ? (
+          <View
+            style={[
+              styles.footer,
+              {
+                backgroundColor: colors.surface,
+                borderTopColor: colors.separator,
+                paddingHorizontal: spacing.lg,
+                paddingTop: spacing.sm,
+                paddingBottom: Math.max(insets.bottom, spacing.md),
+              },
+            ]}>
+            {footer}
+          </View>
+        ) : null}
       </View>
     </Modal>
   );
@@ -194,6 +242,7 @@ const styles = StyleSheet.create({
     width: 32,
     height: 32,
     borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -212,5 +261,15 @@ const styles = StyleSheet.create({
   },
   body: {
     flex: 1,
+  },
+  stateCenter: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    minHeight: 200,
+  },
+  footer: {
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
 });

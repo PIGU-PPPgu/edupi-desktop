@@ -41,6 +41,7 @@ import {
   Row,
   Screen,
   SectionHeader,
+  StatStrip,
   SymbolIcon,
   triggerLightHaptic,
 } from '@/ui';
@@ -224,7 +225,7 @@ export default function ArchiveScreen() {
         />
       }>
       {/* #1 Focal Hero Card: EduPi Native Teaching Asset Vault (M124: External connectors demoted to helpers!) */}
-      <Card variant="elevated" padding="lg">
+      <Card variant="elevated" padding="lg" radius="xl">
         <View style={{ gap: spacing.md }}>
           <View style={{ gap: spacing.sm }}>
             <View style={styles.heroTopRow}>
@@ -242,7 +243,7 @@ export default function ArchiveScreen() {
               <Text numberOfLines={1} style={[typography.footnote, { color: colors.textMuted }]}>
                 {latestZhixueSnap
                   ? `含已同步学情：${latestZhixueSnap.class_name} ${latestZhixueSnap.subject_name}${typeof latestZhixueSnap.avg_score_rate === 'number' ? `（均分率 ${latestZhixueSnap.avg_score_rate}%）` : ''}`
-                  : `${students.length} 名学生图谱 · ${templatesCount} 套启用版式 · 随时检索复用`}
+                  : `${students.length} 名学生图谱 · ${templatesCount} 套启用版式`}
               </Text>
             </View>
             <Button
@@ -258,37 +259,16 @@ export default function ArchiveScreen() {
             />
           </View>
 
-          {/* Crisp 3-Metric Vault Strip */}
-          <View style={[styles.metricRow, { borderTopColor: colors.separator }]}>
-            {metrics.map((m, idx) => (
-              <React.Fragment key={m.key}>
-                {idx > 0 ? (
-                  <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
-                ) : null}
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={m.onPress}
-                  style={({ pressed }) => [styles.metricCell, { opacity: pressed ? 0.65 : 1 }]}>
-                  <Text
-                    style={[
-                      typography.title3,
-                      {
-                        color: m.accent ? colors.accent : colors.text,
-                        fontWeight: '700',
-                        fontVariant: ['tabular-nums'],
-                      },
-                    ]}>
-                    {m.value}
-                  </Text>
-                  <Text
-                    numberOfLines={1}
-                    style={[typography.caption2, { color: colors.textMuted, fontWeight: '500' }]}>
-                    {m.label}
-                  </Text>
-                </Pressable>
-              </React.Fragment>
-            ))}
-          </View>
+          {/* Unified StatStrip Vault Bar */}
+          <StatStrip
+            items={metrics.map((m) => ({
+              key: m.key,
+              label: m.label,
+              numericValue: m.value,
+              accent: m.accent,
+              onPress: m.onPress,
+            }))}
+          />
         </View>
       </Card>
 

@@ -59,6 +59,7 @@ import { useTheme } from '@/theme';
 import {
   Button,
   Card,
+  FilterSummaryBar,
   MarkdownText,
   Pill,
   SymbolIcon,
@@ -1117,53 +1118,23 @@ export default function QuestionBankScreen() {
                   ) : null}
                 </View>
 
-                {/* M119: Collapsible Filter Summary & Toggle Bar */}
-                <View style={styles.filterSummaryRow}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1 }}>
-                    <SymbolIcon name="line.3.horizontal.decrease.circle" size={13} color={colors.accent} />
-                    <Text
-                      numberOfLines={1}
-                      style={[typography.caption1, { color: colors.textMuted, flex: 1 }]}>
-                      筛选条件：{selectedGrade} · {selectedSubject} · {selectedType} · {selectedDifficulty}
-                    </Text>
-                  </View>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={filtersExpanded ? '收起筛选条件' : '展开筛选条件'}
-                    onPress={() => {
-                      triggerSelectionHaptic();
-                      setFiltersExpanded((prev) => !prev);
-                    }}
-                    style={({ pressed }) => [
-                      styles.filterTogglePill,
-                      {
-                        backgroundColor: filtersExpanded ? colors.surfaceSoft : colors.accentSoft,
-                        borderColor: filtersExpanded ? colors.separator : colors.accentBorder,
-                        borderRadius: radii.pill,
-                        opacity: pressed ? 0.72 : 1,
-                      },
-                    ]}>
-                    <Text
-                      style={[
-                        typography.caption2,
-                        {
-                          color: filtersExpanded ? colors.textMuted : colors.accent,
-                          fontWeight: '600',
-                        },
-                      ]}>
-                      {filtersExpanded ? '收起筛选' : '调整筛选'}
-                    </Text>
-                    <SymbolIcon
-                      name={filtersExpanded ? 'chevron.up' : 'chevron.down'}
-                      size={10}
-                      color={filtersExpanded ? colors.textMuted : colors.accent}
-                      weight="semibold"
-                    />
-                  </Pressable>
-                </View>
-
-                {/* 4 Compact Filter Chip Rows (collapsible once results load) */}
-                {filtersExpanded ? (
+                {/* Pigou FilterSummaryBar: Collapsible 4-Dimension Question Filter Bar */}
+                <FilterSummaryBar
+                  summary={`${selectedGrade} · ${selectedSubject} · ${selectedType} · ${selectedDifficulty}`}
+                  activeCount={
+                    (selectedGrade !== '八年级' ? 1 : 0) +
+                    (selectedType !== '综合' ? 1 : 0) +
+                    (selectedDifficulty !== '中档' ? 1 : 0)
+                  }
+                  expanded={filtersExpanded}
+                  onToggleExpand={() => setFiltersExpanded((prev) => !prev)}
+                  collapsedLabel="调整筛选"
+                  toggleLabel="收起筛选"
+                  onReset={() => {
+                    setSelectedGrade('八年级');
+                    setSelectedType('综合');
+                    setSelectedDifficulty('中档');
+                  }}>
                   <View style={{ gap: 8 }}>
                     {(
                       [
@@ -1216,7 +1187,7 @@ export default function QuestionBankScreen() {
                       </View>
                     ))}
                   </View>
-                ) : null}
+                </FilterSummaryBar>
 
                 <Button
                   title={searchingOpen ? '正在全网提取公开真题…' : '免登录全网找真题'}

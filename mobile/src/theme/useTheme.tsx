@@ -3,16 +3,21 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { Appearance, useColorScheme } from 'react-native';
 
 import {
+  darkChartPalette,
   darkPalette,
   type EduPiAccentPreset,
   type EduPiAppearancePreference,
+  type EduPiChartPalette,
   type EduPiPalette,
+  type EduPiShadows,
   fontFamilies,
   isValidAccentPreset,
+  lightChartPalette,
   lightPalette,
   motion,
   radii,
   resolvePaletteWithAccent,
+  resolveShadows,
   spacing,
   typography,
 } from './tokens';
@@ -131,6 +136,8 @@ export function setFontScalePresetGlobal(next: EduPiFontScalePreset): void {
 
 export interface EduPiTheme {
   colors: EduPiPalette;
+  chartPalette: EduPiChartPalette;
+  shadows: EduPiShadows;
   isDark: boolean;
   appearancePreference: EduPiAppearancePreference;
   setAppearancePreference: (next: EduPiAppearancePreference) => void;
@@ -250,6 +257,13 @@ export function useTheme(): EduPiTheme {
     [accentPreset, isDark],
   );
 
+  const chartPalette = isDark ? darkChartPalette : lightChartPalette;
+
+  const shadows = useMemo(
+    () => resolveShadows(isDark, colors.shadowColor),
+    [colors.shadowColor, isDark],
+  );
+
   const scaledTypography = useMemo(
     () => resolveScaledTypography(typography, fontScalePreset),
     [fontScalePreset],
@@ -258,6 +272,8 @@ export function useTheme(): EduPiTheme {
   return useMemo(
     () => ({
       colors,
+      chartPalette,
+      shadows,
       isDark,
       appearancePreference,
       setAppearancePreference,
@@ -274,6 +290,7 @@ export function useTheme(): EduPiTheme {
     [
       accentPreset,
       appearancePreference,
+      chartPalette,
       colors,
       fontScalePreset,
       isDark,
@@ -281,6 +298,7 @@ export function useTheme(): EduPiTheme {
       setAccentPreset,
       setAppearancePreference,
       setFontScalePreset,
+      shadows,
     ],
   );
 }

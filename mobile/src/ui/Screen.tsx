@@ -182,6 +182,11 @@ interface ScreenProps {
   /** Hide redundant large/compact page title (ideal for bottom-tab root screens). */
   hideTitle?: boolean;
   eyebrow?: string;
+  /**
+   * Pigou UI design contract omits decorative eyebrow subtitles on bottom-tab screens by default.
+   * Set true only when an explicit contextual strip is required above the first card.
+   */
+  showEyebrowWhenTitleHidden?: boolean;
   headerLeft?: React.ReactNode;
   headerRight?: React.ReactNode;
   largeTitleTrailing?: React.ReactNode;
@@ -200,6 +205,7 @@ export function Screen({
   title = '',
   hideTitle = false,
   eyebrow,
+  showEyebrowWhenTitleHidden = false,
   headerLeft,
   headerRight,
   largeTitleTrailing,
@@ -261,9 +267,9 @@ export function Screen({
           contentStyle,
         ]}>
         {hideTitle ? (
-          eyebrow || largeTitleTrailing ? (
+          (showEyebrowWhenTitleHidden && eyebrow) || largeTitleTrailing ? (
             <View style={styles.compactContextRow}>
-              {eyebrow ? (
+              {showEyebrowWhenTitleHidden && eyebrow ? (
                 <Text
                   numberOfLines={1}
                   style={[typography.footnote, { color: colors.textMuted, flexShrink: 1 }]}>

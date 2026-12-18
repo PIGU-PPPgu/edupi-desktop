@@ -1,6 +1,6 @@
 import { type Href, useRouter } from 'expo-router';
 import React, { useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 
 import { SUPABASE_URL, type ExecutionTarget } from '@/api';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
@@ -10,9 +10,7 @@ import { useWslhSession } from '@/state/wslhSession';
 import {
   ACCENT_PRESET_OPTIONS,
   FONT_SCALE_OPTIONS,
-  type EduPiAccentPreset,
   type EduPiAppearancePreference,
-  type EduPiFontScalePreset,
   useTheme,
 } from '@/theme';
 import {
@@ -39,14 +37,10 @@ interface AccountSheetProps {
 export function AccountSheet({ visible, onClose }: AccountSheetProps) {
   const {
     colors,
-    isDark,
     appearancePreference,
     setAppearancePreference,
     accentPreset,
-    setAccentPreset,
     fontScalePreset,
-    setFontScalePreset,
-    radii,
     spacing,
     typography,
   } = useTheme();
@@ -67,7 +61,6 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
   const wslh = useWslhSession();
   const [signingOut, setSigningOut] = useState(false);
   const [wslhSheetOpen, setWslhSheetOpen] = useState(false);
-  const [appearanceExpanded, setAppearanceExpanded] = useState(false);
 
   const executionTarget: ExecutionTarget = harnessQuery.data?.execution_target || 'auto';
   const runtime = harnessQuery.data?.runtime;
@@ -223,14 +216,15 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
 
       <View style={{ gap: spacing.xs }}>
         <SectionHeader
-          title="外观与系统配色"
-          actionLabel={appearanceExpanded ? '收起' : '展开色板与字号'}
+          title="外观模式"
+          actionLabel="色板与字号"
           onAction={() => {
             triggerLightHaptic();
-            setAppearanceExpanded((v) => !v);
+            onClose();
+            router.push('/settings' as Href);
           }}
         />
-        <Card padding="sm" style={{ gap: spacing.sm }}>
+        <Card padding="sm" style={{ gap: spacing.xs }}>
           <SegmentedControl<EduPiAppearancePreference>
             value={appearancePreference}
             onChange={(next) => {
@@ -243,107 +237,9 @@ export function AccountSheet({ visible, onClose }: AccountSheetProps) {
               { value: 'dark', label: '深色' },
             ]}
           />
-          {appearanceExpanded ? (
-            <>
-              <View style={{ gap: 6 }}>
-            <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-              系统主题强调色
-            </Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-              {ACCENT_PRESET_OPTIONS.map((opt) => {
-                const selected = accentPreset === opt.id;
-                const swatch = isDark ? opt.swatchDark : opt.swatchLight;
-                return (
-                  <Pressable
-                    key={opt.id}
-                    accessibilityRole="button"
-                    onPress={() => {
-                      triggerLightHaptic();
-                      setAccentPreset(opt.id as EduPiAccentPreset);
-                      showToast(`已切换系统主题色：${opt.label}`, 'success');
-                    }}
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 6,
-                      paddingHorizontal: 10,
-                      paddingVertical: 6,
-                      borderRadius: 999,
-                      borderWidth: 1,
-                      borderColor: selected ? swatch : colors.separator,
-                      backgroundColor: selected ? colors.accentSoft : colors.surfaceSoft,
-                    }}>
-                    <View
-                      style={{
-                        width: 12,
-                        height: 12,
-                        borderRadius: 6,
-                        backgroundColor: swatch,
-                      }}
-                    />
-                    <Text
-                      style={[
-                        typography.caption1,
-                        {
-                          color: selected ? colors.text : colors.textMuted,
-                          fontWeight: selected ? '700' : '500',
-                        },
-                      ]}>
-                      {opt.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
-
-          {/* M111: Global Reading Font Size Scale */}
-          <View style={{ gap: 6 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-              <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-                全局阅读字号
-              </Text>
-              <Text style={[typography.caption2, { color: colors.textDim }]}>
-                {FONT_SCALE_OPTIONS.find((o) => o.id === fontScalePreset)?.desc}
-              </Text>
-            </View>
-            <SegmentedControl<EduPiFontScalePreset>
-              value={fontScalePreset}
-              onChange={(next) => {
-                triggerLightHaptic();
-                setFontScalePreset(next);
-                const opt = FONT_SCALE_OPTIONS.find((o) => o.id === next);
-                showToast(`已切换为「${opt?.label || '标准'}」阅读字号`, 'success');
-              }}
-              options={FONT_SCALE_OPTIONS.map((o) => ({ value: o.id, label: o.label }))}
-            />
-          </View>
-
-          {/* M111: Live Editorial Theme & Typography Preview Card */}
-          <View
-            style={{
-              backgroundColor: colors.canvas,
-              borderColor: colors.border,
-              borderWidth: 1,
-              borderRadius: radii.md,
-              padding: spacing.sm,
-              gap: 6,
-            }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-              <Text style={[typography.caption2, { color: colors.textDim, fontWeight: '600' }]}>
-                实时外观预览
-              </Text>
-              <Pill label="重点关注" tone="accent" size="sm" />
-            </View>
-            <Text style={[typography.headline, { color: colors.text }]}>
-              七年级(3)班 · 一元一次方程应用题
-            </Text>
-            <Text style={[typography.footnote, { color: colors.textMuted }]}>
-              本次小测均分率 86%，重点复习行程问题设元与去分母符号处理，长文批阅清晰不累眼。
-            </Text>
-          </View>
-            </>
-          ) : null}
+          <Text style={[typography.caption2, { color: colors.textDim, paddingHorizontal: 2 }]}>
+            {`当前配色：${ACCENT_PRESET_OPTIONS.find((o) => o.id === accentPreset)?.label || '默认'} · 字号：${FONT_SCALE_OPTIONS.find((o) => o.id === fontScalePreset)?.label || '标准'}（完整外观调节位于设置页）`}
+          </Text>
         </Card>
       </View>
 

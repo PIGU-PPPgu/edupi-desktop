@@ -12,15 +12,15 @@ import {
 import { motion, SPRING_CONFIGS } from '@/theme/tokens';
 
 /**
- * Astryx / Apple easing curves:
- * - standard / entrance / move: cubic-bezier(0.24, 1, 0.4, 1)
- * - exit: cubic-bezier(0.3, 0, 0.6, 0.6)
+ * Pigou / Apple-aligned deceleration easing curves:
+ * - standard / entrance / move: cubic-bezier(0.22, 1, 0.36, 1) (crisp ease-out, zero tail drag)
+ * - exit: cubic-bezier(0.4, 0, 1, 1)
  */
 export const ASTRYX_EASING = {
-  standard: Easing.bezier(0.24, 1, 0.4, 1),
-  entrance: Easing.bezier(0.24, 1, 0.4, 1),
-  move: Easing.bezier(0.24, 1, 0.4, 1),
-  exit: Easing.bezier(0.3, 0, 0.6, 0.6),
+  standard: Easing.bezier(0.22, 1, 0.36, 1),
+  entrance: Easing.bezier(0.22, 1, 0.36, 1),
+  move: Easing.bezier(0.22, 1, 0.36, 1),
+  exit: Easing.bezier(0.4, 0, 1, 1),
 };
 
 export { SPRING_CONFIGS };
@@ -51,7 +51,7 @@ export function useReducedMotion(): boolean {
  * Native iOS LayoutAnimation helper for smooth expand/collapse panels (composer trays,
  * thinking cards, phase switches) while respecting Reduce Motion.
  */
-export function configureSpringLayout(reduced = false, duration = 240) {
+export function configureSpringLayout(reduced = false, duration = 220) {
   if (reduced || Platform.OS === 'web') return;
   try {
     LayoutAnimation.configureNext(
@@ -151,7 +151,7 @@ export function ContentReveal({
     hasRevealedRef.current = true;
     const anim = RNAnimated.timing(progress, {
       toValue: 1,
-      duration: reduced ? 120 : 230,
+      duration: reduced ? 110 : 200,
       delay: reduced ? 0 : delay,
       easing: ASTRYX_EASING.entrance,
       useNativeDriver: true,
@@ -203,5 +203,36 @@ export function usePressFeedback(options?: { scale?: number; disabled?: boolean 
   return {
     animatedStyle: { transform: [{ scale }] },
     pressHandlers: { onPressIn, onPressOut },
+  };
+}
+
+/**
+ * Lightweight tactile micro-bounce for badge/count bumps and threshold confirmations
+ * (pure RN core Animated, zero worklets, respects Reduce Motion).
+ */
+export function useMicroBounce(peakScale = 1.08) {
+  const reduced = useReducedMotion();
+  const [scale] = useState(() => new RNAnimated.Value(1));
+
+  const trigger = () => {
+    if (reduced) return;
+    scale.stopAnimation();
+    RNAnimated.sequence([
+      RNAnimated.timing(scale, {
+        toValue: peakScale,
+        duration: 95,
+        easing: ASTRYX_EASING.entrance,
+        useNativeDriver: true,
+      }),
+      RNAnimated.spring(scale, {
+        toValue: 1,
+        ...SPRING_CONFIGS.pressOut,
+      }),
+    ]).start();
+  };
+
+  return {
+    animatedStyle: { transform: [{ scale }] },
+    trigger,
   };
 }

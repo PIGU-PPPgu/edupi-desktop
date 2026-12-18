@@ -35,6 +35,7 @@ import { useTheme } from '@/theme';
 import {
   Button,
   Card,
+  configureSpringLayout,
   IconButton,
   Pill,
   Sheet,
@@ -42,6 +43,7 @@ import {
   triggerErrorHaptic,
   triggerLightHaptic,
   triggerSuccessHaptic,
+  useReducedMotion,
   useToast,
 } from '@/ui';
 import type { GeneratedFileCardItem } from '@/utils/chatFileBlocks';
@@ -108,6 +110,7 @@ export function L5MorningDeskSection({
   pendingSignalCount,
   pendingSignals,
   loading,
+  compactByDefault = false,
   onRefresh,
   onOpenChatWithPrompt,
   onOpenZhixue,
@@ -119,13 +122,17 @@ export function L5MorningDeskSection({
   pendingSignalCount: number;
   pendingSignals?: L5PendingSignalItem[];
   loading: boolean;
+  /** Progressive disclosure: starts collapsed to 1-row summary when no ready files/alerts exist */
+  compactByDefault?: boolean;
   onRefresh: () => Promise<void> | void;
   onOpenChatWithPrompt: (prompt: string) => void;
   onOpenZhixue?: () => void;
 }) {
   const { colors, radii, spacing, typography } = useTheme();
+  const reducedMotion = useReducedMotion();
   const { showToast } = useToast();
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [deskExpandedOverride, setDeskExpandedOverride] = useState<boolean | null>(null);
   const [dismissedZhixueWeek, setDismissedZhixueWeek] = useState<string | null>(null);
 
   useEffect(() => {
@@ -565,6 +572,16 @@ export function L5MorningDeskSection({
     ? visiblePendingSignals.length
     : Math.max(0, pendingSignalCount - hiddenSignalIds.length);
   const sources = brief?.sources;
+  const hasUrgentContent =
+    deliverables.length > 0 ||
+    alerts.length > 0 ||
+    Boolean(
+      sourceHealth?.zhixue_needs_reauth &&
+        dismissedZhixueWeek !== sourceHealth.weekly_dedupe_ref &&
+        onOpenZhixue,
+    );
+  const deskExpanded =
+    deskExpandedOverride !== null ? deskExpandedOverride : !compactByDefault || hasUrgentContent;
 
   return (
     <View style={{ gap: spacing.sm }}>
@@ -613,13 +630,21 @@ export function L5MorningDeskSection({
         </View>
       ) : null}
 
-      {/* Main L5 Morning Ready Desk Card (Symmetric Hairline Border — Zero Left Color Stripes!) */}
-      <Card variant="elevated" padding="md">
+      {/* Main L5 Morning Ready Desk Card (Progressive Disclosure: 1-row summary when idle) */}
+      <Card variant={deskExpanded ? 'elevated' : 'surface'} padding={deskExpanded ? 'md' : 'sm'}>
         <View style={{ gap: spacing.sm }}>
           <View style={styles.topHeader}>
-            <View style={{ flex: 1, gap: 3 }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={deskExpanded ? '收起早间就绪台' : '展开早间就绪台'}
+              onPress={() => {
+                triggerLightHaptic();
+                configureSpringLayout(reducedMotion, 220);
+                setDeskExpandedOverride(!deskExpanded);
+              }}
+              style={{ flex: 1, gap: 3 }}>
               <View style={styles.kickerRow}>
-                <Pill label="今日安排" tone="accent" />
+                <Pill label="今日安排" tone={hasUrgentContent ? 'accent' : 'neutral'} />
                 {visiblePendingCount > 0 ? (
                   visiblePendingSignals.length > 0 ? (
                     <Pressable
@@ -638,11 +663,14 @@ export function L5MorningDeskSection({
                 ) : null}
               </View>
               <Text
-                numberOfLines={2}
-                style={[typography.headline, { color: colors.text, fontWeight: '700' }]}>
+                numberOfLines={deskExpanded ? 2 : 1}
+                style={[
+                  deskExpanded ? typography.headline : typography.subheadline,
+                  { color: colors.text, fontWeight: '700' },
+                ]}>
                 {brief?.headline || (loading ? '加载中…' : '今日无待交')}
               </Text>
-            </View>
+            </Pressable>
             <View style={styles.headerIcons}>
               <IconButton
                 icon="doc.on.clipboard"
@@ -664,8 +692,22 @@ export function L5MorningDeskSection({
                   setSettingsOpen(true);
                 }}
               />
+              <IconButton
+                icon={deskExpanded ? 'chevron.up' : 'chevron.down'}
+                accessibilityLabel={deskExpanded ? '收起早间安排' : '展开早间安排'}
+                variant="ghost"
+                size={28}
+                onPress={() => {
+                  triggerLightHaptic();
+                  configureSpringLayout(reducedMotion, 220);
+                  setDeskExpandedOverride(!deskExpanded);
+                }}
+              />
             </View>
           </View>
+
+          {deskExpanded ? (
+            <>
 
           {/* 4-Source Live Strip (Pure Facts, Zero Fluff) */}
           <View style={styles.sourceRow}>
@@ -1164,6 +1206,8 @@ export function L5MorningDeskSection({
               </Text>
             </Pressable>
           </View>
+            </>
+          ) : null}
         </View>
       </Card>
 
