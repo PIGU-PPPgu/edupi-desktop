@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 118;
+  return 119;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 119,
+    version: '1.0.0',
+    date: '2026-12-19',
+    title: '功能深化 M132：云空间「后台成稿」管理、一键重试与 PDF ↔ Word 零改写互转',
+    summary:
+      '补全无头后台成稿的全生命周期管理：① 云空间新增「后台成稿」专区，支持按全部/已备好/进行中/失败筛选查看所有历史直出文档与自动草稿；② 后台任务超过 10 分钟无响应自动回收为可重试状态，横幅与云空间均支持失败一键「重新生成」；③ 已生成的 PDF 与 Word 支持基于原成稿正文一键互转（PDF ↔ Word），不走大模型重改写，题面与公式保持一致。',
+    highlights: [
+      {
+        icon: 'arrow.triangle.2.circlepath',
+        title: 'PDF ↔ Word 一键零改写互转',
+        desc: '排好 PDF 后想改字可直接一键转可编辑 Word，Word 也可一键转印刷 PDF，复用原稿内容不跑偏。',
+      },
+      {
+        icon: 'folder.badge.gearshape',
+        title: '云空间「后台成稿」专区 + 超时自动可重试',
+        desc: '集中查阅所有历史直出文档与静默草稿，超时或失败任务一键重排不再白等。',
+      },
+    ],
+  },
   {
     build_number: 118,
     version: '1.0.0',
