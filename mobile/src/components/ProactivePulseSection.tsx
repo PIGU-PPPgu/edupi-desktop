@@ -26,18 +26,22 @@ import { useTheme } from '@/theme';
 import type { NotificationDiagnostics } from '@/utils/notifications';
 import type { NotificationSoundMode } from '@/utils/notificationScheduler';
 import {
+  ASTRYX_EASING,
   Button,
   Card,
+  configureSpringLayout,
   GroupedList,
   Pill,
   Row,
   SectionHeader,
   SegmentedControl,
   Sheet,
+  SPRING_CONFIGS,
   SymbolIcon,
   triggerLightHaptic,
   triggerSelectionHaptic,
   useAstryxEntry,
+  useReducedMotion,
 } from '@/ui';
 
 const SOURCE_LABEL: Record<ProactivePulseItem['source'], string> = {
@@ -131,7 +135,7 @@ function PulseCardSurface({
   onSnooze?: (item: ProactivePulseItem) => void;
   onDismiss: (item: ProactivePulseItem) => void;
 }) {
-  const { colors, isDark, radii, typography } = useTheme();
+  const { colors, isDark, radii, shadows, typography } = useTheme();
   const isHighlight = item.urgency === 'high' || Boolean(item.l4DraftReady);
   const isCloudL4 = item.source === 'edupi_l4_cloud' && Boolean(item.workCaseId);
   const showDeckCounter = typeof stackIndex === 'number' && typeof totalCount === 'number' && totalCount > 1;
@@ -276,12 +280,11 @@ function PulseCardSurface({
       <View
         style={[
           styles.editorialHighlightCard,
+          shadows.md,
           {
             backgroundColor: isDark ? colors.surfaceElevated : colors.surface,
             borderColor: colors.accentBorder,
             borderRadius: 16,
-            shadowColor: colors.shadowColor,
-            shadowOpacity: isDark ? 0.26 : 0.08,
           },
         ]}>
         <View
@@ -297,6 +300,7 @@ function PulseCardSurface({
     <View
       style={[
         styles.plainDeckCard,
+        shadows.sm,
         {
           backgroundColor: isDark ? colors.surfaceElevated : colors.surface,
           borderColor: colors.border,
@@ -324,6 +328,7 @@ function ProactivePulseDeck({
   onDismiss: (item: ProactivePulseItem) => void;
 }) {
   const { colors, isDark } = useTheme();
+  const reduced = useReducedMotion();
   const [cursor, setCursor] = useState(0);
   const [dragX] = useState(() => new RNAnimated.Value(0));
   const [deckAnim] = useState(() => new RNAnimated.Value(1));
@@ -333,23 +338,28 @@ function ProactivePulseDeck({
   const cycleToNext = useCallback(
     (direction: -1 | 1 = -1) => {
       if (itemCount <= 1) return;
+      if (reduced) {
+        dragX.setValue(0);
+        deckAnim.setValue(1);
+        setCursor((prev) => (prev + 1) % Math.max(1, itemCount));
+        return;
+      }
       RNAnimated.timing(dragX, {
         toValue: direction * 260,
-        duration: 165,
+        duration: 150,
+        easing: ASTRYX_EASING.standard,
         useNativeDriver: true,
       }).start(() => {
         setCursor((prev) => (prev + 1) % Math.max(1, itemCount));
         dragX.setValue(0);
-        deckAnim.setValue(0.95);
+        deckAnim.setValue(0.96);
         RNAnimated.spring(deckAnim, {
           toValue: 1,
-          useNativeDriver: true,
-          tension: 210,
-          friction: 22,
+          ...SPRING_CONFIGS.gentle,
         }).start();
       });
     },
-    [deckAnim, dragX, itemCount],
+    [deckAnim, dragX, itemCount, reduced],
   );
 
   const panResponder = useMemo(
@@ -358,38 +368,45 @@ function ProactivePulseDeck({
         onMoveShouldSetPanResponder: (_evt, gs) =>
           itemCount > 1 && Math.abs(gs.dx) > 10 && Math.abs(gs.dx) > Math.abs(gs.dy) * 1.25,
         onPanResponderMove: (_evt, gs) => {
-          // LeiBox card-swap rubber-band curve: 160 * tanh(delta / 160)
+          // Pigou card-deck rubber-band curve: 160 * tanh(delta / 160)
           const damped = 160 * Math.tanh(gs.dx / 160);
           dragX.setValue(damped);
         },
         onPanResponderRelease: (_evt, gs) => {
-          if (itemCount > 1 && (Math.abs(gs.dx) > 58 || Math.abs(gs.vx) > 0.48)) {
+          if (itemCount > 1 && (Math.abs(gs.dx) > 55 || Math.abs(gs.vx) > 0.42)) {
             triggerSelectionHaptic();
             cycleToNext(gs.dx >= 0 ? 1 : -1);
+          } else if (reduced) {
+            dragX.setValue(0);
           } else {
             RNAnimated.spring(dragX, {
               toValue: 0,
-              useNativeDriver: true,
-              tension: 220,
-              friction: 22,
+              ...SPRING_CONFIGS.gentle,
             }).start();
           }
         },
         onPanResponderTerminate: () => {
-          RNAnimated.spring(dragX, {
-            toValue: 0,
-            useNativeDriver: true,
-            tension: 220,
-            friction: 22,
-          }).start();
+          if (reduced) {
+            dragX.setValue(0);
+          } else {
+            RNAnimated.spring(dragX, {
+              toValue: 0,
+              ...SPRING_CONFIGS.gentle,
+            }).start();
+          }
         },
       }),
-    [cycleToNext, dragX, itemCount],
+    [cycleToNext, dragX, itemCount, reduced],
   );
 
   const rotate = dragX.interpolate({
     inputRange: [-180, 0, 180],
     outputRange: ['-4.5deg', '0deg', '4.5deg'],
+    extrapolate: 'clamp',
+  });
+  const frontOpacity = dragX.interpolate({
+    inputRange: [-260, -140, 0, 140, 260],
+    outputRange: [0.16, 0.92, 1, 0.92, 0.16],
     extrapolate: 'clamp',
   });
   const back1Scale = dragX.interpolate({
@@ -455,6 +472,7 @@ function ProactivePulseDeck({
       <RNAnimated.View
         {...panResponder.panHandlers}
         style={{
+          opacity: frontOpacity,
           transform: [{ translateX: dragX }, { rotate }, { scale: deckAnim }],
         }}>
         <PulseCardSurface
@@ -524,6 +542,7 @@ export function ProactivePulseSection({
   onInsightFeedback?: (memoryId: string, feedback: 'accept' | 'dismiss') => void;
 }) {
   const { colors, radii, spacing, typography } = useTheme();
+  const reduced = useReducedMotion();
   const [expandedAll, setExpandedAll] = useState(false);
   const insights = surfacedInsights ?? [];
 
@@ -548,6 +567,7 @@ export function ProactivePulseSection({
                 hitSlop={8}
                 onPress={() => {
                   triggerSelectionHaptic();
+                  configureSpringLayout(reduced);
                   setExpandedAll((prev) => !prev);
                 }}>
                 <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '500' }]}>

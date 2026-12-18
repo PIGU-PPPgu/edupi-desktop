@@ -17,6 +17,7 @@ interface CardProps {
   children: React.ReactNode;
   variant?: 'surface' | 'elevated' | 'soft' | 'tinted';
   padding?: 'none' | 'sm' | 'md' | 'lg';
+  radius?: 'md' | 'lg' | 'xl';
   accentStripeColor?: string;
   enteringDelay?: number;
   onPress?: () => void;
@@ -28,13 +29,14 @@ export function Card({
   children,
   variant = 'surface',
   padding = 'md',
+  radius = 'lg',
   accentStripeColor,
   enteringDelay,
   onPress,
   accessibilityLabel,
   style,
 }: CardProps) {
-  const { colors, isDark, radii, spacing } = useTheme();
+  const { colors, isDark, radii, shadows, spacing } = useTheme();
   const { animatedStyle: pressStyle, pressHandlers } = usePressFeedback({
     scale: 0.985,
     disabled: !onPress,
@@ -71,29 +73,21 @@ export function Card({
           ? spacing.lg
           : spacing.md;
 
+  const cardRadius = radii[radius];
+
   const shadowStyle: ViewStyle =
-    !isDark && variant === 'elevated'
-      ? {
-          shadowColor: colors.shadowColor,
-          shadowOffset: { width: 0, height: 3 },
-          shadowOpacity: 0.065,
-          shadowRadius: 10,
-        }
-      : isDark && variant === 'elevated'
-        ? {
-            shadowColor: '#000000',
-            shadowOffset: { width: 0, height: 4 },
-            shadowOpacity: 0.28,
-            shadowRadius: 10,
-          }
-        : {};
+    variant === 'elevated'
+      ? shadows.md
+      : variant === 'surface' && !isDark
+        ? shadows.sm
+        : shadows.none;
 
   const containerStyle: StyleProp<ViewStyle> = [
     styles.base,
     {
       backgroundColor,
       borderColor,
-      borderRadius: radii.lg,
+      borderRadius: cardRadius,
       padding: padValue,
     },
     shadowStyle,
@@ -108,8 +102,8 @@ export function Card({
             styles.stripe,
             {
               backgroundColor: accentStripeColor,
-              borderTopLeftRadius: radii.lg,
-              borderTopRightRadius: radii.lg,
+              borderTopLeftRadius: cardRadius,
+              borderTopRightRadius: cardRadius,
             },
           ]}
         />

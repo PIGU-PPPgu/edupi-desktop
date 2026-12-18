@@ -2377,21 +2377,18 @@ export default function ChatModalScreen() {
             <DissolveOrb variant="pi" state="thinking" size={116} dots={80} />
           </View>
         ) : messages.length === 0 ? (
-          <View style={{ gap: spacing.xl, marginTop: 4 }}>
+          <View style={{ gap: spacing.lg, marginTop: 4 }}>
             <View style={styles.heroCentered}>
               <DissolveOrb
                 variant="pi"
                 state={runtime.desktop_online || runtime.cloud_online ? 'idle' : 'searching'}
-                size={120}
-                dots={84}
+                size={96}
+                dots={72}
                 interactive
               />
               <View style={styles.heroTextCentered}>
                 <Text style={[typography.title2, { color: colors.text, textAlign: 'center' }]}>
                   有什么教学或班务需要帮忙？
-                </Text>
-                <Text style={[typography.caption1, { color: colors.textMuted, textAlign: 'center' }]}>
-                  点下方卡片直接起手，或直接语音/打字告诉我
                 </Text>
               </View>
             </View>
@@ -2477,7 +2474,7 @@ export default function ChatModalScreen() {
             <View style={{ gap: spacing.xs }}>
               <SectionHeader title="常用指令" />
               <GroupedList variant="flat">
-                {(wslh.linked ? [...WSLH_STARTER_PROMPTS, ...STARTER_PROMPTS.slice(0, 1)] : STARTER_PROMPTS).map(
+                {(wslh.linked ? WSLH_STARTER_PROMPTS.slice(0, 2) : STARTER_PROMPTS.slice(0, 2)).map(
                   (prompt) => (
                     <Row
                       key={prompt}
@@ -2657,7 +2654,7 @@ export default function ChatModalScreen() {
           </ScrollView>
         ) : null}
 
-        {/* Collapsible LeiBox Reasoning Effort Slider */}
+        {/* Collapsible LeiBox Reasoning Effort Slider + Thinking Visibility Toggle */}
         {thinkingSliderOpen ? (
           <View
             style={[
@@ -2666,12 +2663,33 @@ export default function ChatModalScreen() {
                 backgroundColor: colors.surface,
                 borderColor: colors.separator,
                 borderRadius: radii.md,
+                gap: 8,
               },
             ]}>
             <ReasoningEffortSlider
               value={thinkingLevel}
               onChange={(next) => void handleSelectThinking(next)}
             />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="切换思考过程显示或隐藏"
+              onPress={handleToggleThinkingDisplay}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                paddingTop: 6,
+                borderTopWidth: StyleSheet.hairlineWidth,
+                borderTopColor: colors.separator,
+              }}>
+              <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '500' }]}>
+                回复中展示思考过程条
+              </Text>
+              <Pill
+                label={thinkingDisplayMode === 'show' ? '已展示' : '已隐藏'}
+                tone={thinkingDisplayMode === 'show' ? 'accent' : 'neutral'}
+              />
+            </Pressable>
           </View>
         ) : null}
 
@@ -2778,36 +2796,6 @@ export default function ChatModalScreen() {
               />
             </Pressable>
           </View>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="切换思考过程显示或隐藏"
-            onPress={handleToggleThinkingDisplay}
-            style={[
-              styles.metaChip,
-              {
-                backgroundColor:
-                  thinkingDisplayMode === 'hide' ? colors.surfaceSoft : colors.surface,
-                borderColor:
-                  thinkingDisplayMode === 'hide' ? colors.border : colors.borderStrong,
-              },
-            ]}>
-            <SymbolIcon
-              name={thinkingDisplayMode === 'show' ? 'eye' : 'eye.slash'}
-              size={11}
-              color={thinkingDisplayMode === 'show' ? colors.text : colors.textDim}
-            />
-            <Text
-              style={[
-                typography.caption1,
-                {
-                  color: thinkingDisplayMode === 'show' ? colors.text : colors.textDim,
-                  fontWeight: '500',
-                },
-              ]}>
-              {thinkingDisplayMode === 'show' ? '思考条' : '已藏'}
-            </Text>
-          </Pressable>
 
           <Pressable
             accessibilityRole="button"

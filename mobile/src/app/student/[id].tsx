@@ -48,6 +48,7 @@ import {
   Button,
   Card,
   COMPACT_NAV_HEIGHT,
+  DescriptionList,
   EmptyState,
   GroupedList,
   IconButton,
@@ -58,6 +59,7 @@ import {
   SegmentedControl,
   Sheet,
   SkeletonCard,
+  StatStrip,
   SymbolIcon,
   triggerErrorHaptic,
   triggerLightHaptic,
@@ -843,106 +845,55 @@ export default function StudentDossierScreen() {
                 </Pressable>
               </View>
 
-              {/* 3-Second Multi-Source Overview Strip (EduPi + Wslh + Zhixue) */}
-              <View
-                style={[
-                  styles.overviewStrip,
+              {/* 3-Second Multi-Source Overview Strip (Unified Pigou StatStrip) */}
+              <StatStrip
+                items={[
                   {
-                    backgroundColor: colors.surfaceSoft,
-                    borderColor: colors.separator,
-                    borderRadius: radii.md,
+                    key: 'events',
+                    label: '观察与留痕',
+                    value: edupiEvents.length + wslhMoments.length + wslhPraises.length,
+                    onPress: () => setSection('events'),
                   },
-                ]}>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    triggerLightHaptic();
-                    setSection('events');
-                  }}
-                  style={styles.overviewCell}>
-                  <Text
-                    style={[
-                      typography.headline,
-                      { color: colors.text, fontWeight: '700', fontVariant: ['tabular-nums'] },
-                    ]}>
-                    {edupiEvents.length + wslhMoments.length + wslhPraises.length}
-                  </Text>
-                  <Text style={[typography.caption2, { color: colors.textMuted }]}>观察与留痕</Text>
-                </Pressable>
-                <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    triggerLightHaptic();
-                    setSection(hasWslh ? 'homeroom' : 'trajectory');
-                  }}
-                  style={styles.overviewCell}>
-                  <Text
-                    style={[
-                      typography.headline,
-                      {
-                        color:
-                          hasWslh && ((wslhBundle?.summary?.activeRisks ?? 0) > 0 || wslhBehaviorPoints < 0)
-                            ? colors.accent
-                            : colors.text,
-                        fontWeight: '700',
-                        fontVariant: ['tabular-nums'],
-                      },
-                    ]}>
-                    {hasWslh
-                      ? `${wslhBehaviorPoints > 0 ? `+${wslhBehaviorPoints}` : wslhBehaviorPoints}分`
-                      : `${trajectory.length}条`}
-                  </Text>
-                  <Text style={[typography.caption2, { color: colors.textMuted }]}>
-                    {hasWslh
+                  {
+                    key: 'homeroom',
+                    label: hasWslh
                       ? (wslhBundle?.summary?.activeRisks ?? 0) > 0
                         ? `班务 · ${wslhBundle?.summary?.activeRisks} 风险`
                         : '行为积分'
-                      : '成长轨迹'}
-                  </Text>
-                </Pressable>
-                <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    triggerLightHaptic();
-                    setSection('graph');
-                  }}
-                  style={styles.overviewCell}>
-                  <Text
-                    numberOfLines={1}
-                    style={[
-                      typography.headline,
-                      {
-                        color:
-                          zhixueSignal.state === 'focus' || zhixueSignal.state === 'weak'
-                            ? colors.accent
-                            : colors.text,
-                        fontWeight: '700',
-                        fontVariant: ['tabular-nums'],
-                      },
-                    ]}>
-                    {zhixueSignal.state === 'focus' || zhixueSignal.state === 'top'
-                      ? `${zhixueSignal.pct}%`
-                      : zhixueSignal.state === 'weak'
-                        ? `${zhixueSignal.weakCount}项`
-                        : trajectory.length > 0
-                          ? `${trajectory.length}次`
-                          : '看图谱'}
-                  </Text>
-                  <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
-                    {zhixueSignal.state === 'focus'
-                      ? '学情 · 重点关注'
-                      : zhixueSignal.state === 'top'
-                        ? '学情 · 表现优秀'
+                      : '成长轨迹',
+                    value: hasWslh
+                      ? `${wslhBehaviorPoints > 0 ? `+${wslhBehaviorPoints}` : wslhBehaviorPoints}分`
+                      : `${trajectory.length}条`,
+                    accent:
+                      hasWslh &&
+                      ((wslhBundle?.summary?.activeRisks ?? 0) > 0 || wslhBehaviorPoints < 0),
+                    onPress: () => setSection(hasWslh ? 'homeroom' : 'trajectory'),
+                  },
+                  {
+                    key: 'study',
+                    label:
+                      zhixueSignal.state === 'focus'
+                        ? '学情 · 重点关注'
+                        : zhixueSignal.state === 'top'
+                          ? '学情 · 表现优秀'
+                          : zhixueSignal.state === 'weak'
+                            ? '学情 · 薄弱项'
+                            : '学情与测验',
+                    value:
+                      zhixueSignal.state === 'focus' || zhixueSignal.state === 'top'
+                        ? `${zhixueSignal.pct}%`
                         : zhixueSignal.state === 'weak'
-                          ? '学情 · 薄弱项'
-                          : '学情与测验'}
-                  </Text>
-                </Pressable>
-              </View>
+                          ? `${zhixueSignal.weakCount}项`
+                          : trajectory.length > 0
+                            ? `${trajectory.length}次`
+                            : '看图谱',
+                    accent: zhixueSignal.state === 'focus' || zhixueSignal.state === 'weak',
+                    onPress: () => setSection('graph'),
+                  },
+                ]}
+              />
 
-              {/* M109: 30-Second Teacher Quick Brief + Single-Student AI Action */}
+              {/* M109: 30-Second Teacher Quick Brief (Pigou DescriptionList key-value clarity) */}
               <View
                 style={[
                   styles.quickBriefBox,
@@ -994,18 +945,13 @@ export default function StudentDossierScreen() {
                     </Text>
                   </Pressable>
                 </View>
-                <View style={{ gap: 4 }}>
-                  <Text
-                    numberOfLines={2}
-                    style={[typography.caption1, { color: colors.text, lineHeight: 17 }]}>
-                    {`亮点：${quickBrief.strengthLine}`}
-                  </Text>
-                  <Text
-                    numberOfLines={2}
-                    style={[typography.caption1, { color: colors.textMuted, lineHeight: 17 }]}>
-                    {`关注：${quickBrief.focusLine}`}
-                  </Text>
-                </View>
+                <DescriptionList
+                  variant="flat"
+                  items={[
+                    { key: 'strength', label: '亮点', value: quickBrief.strengthLine, emptyText: '待补充' },
+                    { key: 'focus', label: '关注', value: quickBrief.focusLine, emptyText: '待确认', accent: Boolean(quickBrief.focusLine && !quickBrief.focusLine.includes('暂无')) },
+                  ]}
+                />
               </View>
 
               {/* M109: Pure SVG Score Trajectory Sparkline (shown when >= 2 numeric points) */}
@@ -1018,6 +964,7 @@ export default function StudentDossierScreen() {
 
             {hasWslh ? (
               <SegmentedControl<DossierTab>
+                scrollable
                 value={activeSection}
                 onChange={setSection}
                 options={[

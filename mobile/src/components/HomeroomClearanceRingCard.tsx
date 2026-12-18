@@ -19,7 +19,7 @@ export function HomeroomClearanceRingCard({
   clearance,
   onPressItem,
 }: HomeroomClearanceRingCardProps) {
-  const { colors, radii, typography } = useTheme();
+  const { colors, radii, shadows, typography } = useTheme();
   const size = 46;
   const strokeWidth = 4;
   const r = (size - strokeWidth) / 2;
@@ -30,6 +30,7 @@ export function HomeroomClearanceRingCard({
     <View
       style={[
         styles.card,
+        shadows.sm,
         {
           backgroundColor: colors.surface,
           borderColor: clearance.allClear ? colors.success : colors.border,
@@ -43,7 +44,7 @@ export function HomeroomClearanceRingCard({
               cx={size / 2}
               cy={size / 2}
               r={r}
-              stroke={colors.surfaceSoft}
+              stroke={colors.track}
               strokeWidth={strokeWidth}
               fill="none"
             />
@@ -108,6 +109,7 @@ export function HomeroomClearanceRingCard({
                     : colors.canvas,
                 borderColor: item.done ? colors.separator : colors.accentBorder,
                 borderRadius: radii.md,
+                transform: [{ scale: pressed ? 0.97 : 1 }],
               },
             ]}>
             <SymbolIcon

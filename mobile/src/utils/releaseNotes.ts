@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 118;
+  return 119;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 119,
+    version: '1.0.0',
+    date: '2026-12-19',
+    title: '体验焕新：参考 Pigou UI 体系完成全端视觉、首屏信息架构与交互图表升级',
+    summary:
+      '不改变原有工作流与数据的前提下，系统打磨了手机端五大主 Tab、高频全屏页、手势动效与数据可视化：① 统一语义底轨、图表色板、三阶阴影与等宽数字统计条；② 首页单主焦点置顶，班务/班级/工作区/题库高频筛选收拢为单行可展开摘要条，快拍/助教/录课底部操作一步直达；③ 统一原生弹簧与系统「减弱动态效果」适配，空闲态悬浮小派完全静谧；④ 录课复盘、班级图谱热力方阵与学生成绩走势升级为可点选交互图表。',
+    highlights: [
+      {
+        icon: 'square.stack.3d.up.fill',
+        title: '首屏单焦点减负与统一筛选摘要条',
+        desc: '首页聚焦当前第一件事，晨间简报无紧急项自动收起；班级、工作区与题库筛选折叠为单行摘要 + 一键重置。',
+      },
+      {
+        icon: 'hand.draw.fill',
+        title: '原生克制动效与系统减弱动态效果全适配',
+        desc: '统一卡片甩动消隐、行左右滑渐显与底部导航弹簧手势，空闲态悬浮小派零冗余脉冲，流畅且省电。',
+      },
+      {
+        icon: 'chart.xyaxis.line',
+        title: '可点选交互式课堂雷达、班级 5 级热力方阵与成绩走势',
+        desc: '提问脉冲点选即可跳播，弗兰德斯雷达支持图层聚焦，Rt-Ch 四象限支持点选解读，热力图支持 5 级色阶方阵总览。',
+      },
+    ],
+  },
   {
     build_number: 118,
     version: '1.0.0',

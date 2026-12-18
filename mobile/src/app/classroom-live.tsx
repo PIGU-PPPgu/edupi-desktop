@@ -96,9 +96,11 @@ import {
   BreathingDot,
   Button,
   Card,
+  configureSpringLayout,
   ListFoldFooter,
   Pill,
   SectionHeader,
+  SegmentedControl,
   Sheet,
   SymbolIcon,
   triggerErrorHaptic,
@@ -106,6 +108,7 @@ import {
   triggerMediumHaptic,
   triggerSuccessHaptic,
   usePaginatedList,
+  useReducedMotion,
   useToast,
 } from '@/ui';
 import {
@@ -246,7 +249,7 @@ function countPatternMatches(text: string, regex: RegExp): number {
 }
 
 export default function ClassroomLiveScreen() {
-  const { colors, isDark, radii, spacing, typography } = useTheme();
+  const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const router = useRouter();
   const params = useLocalSearchParams<{
@@ -321,6 +324,8 @@ export default function ClassroomLiveScreen() {
   const [detailCloud, setDetailCloud] = useState<ClassroomRecordingDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>('summary');
+  const [playerExtrasOpen, setPlayerExtrasOpen] = useState(false);
+  const reducedMotion = useReducedMotion();
   const [transcriptMode, setTranscriptMode] = useState<'polished' | 'raw'>('polished');
   const [transcriptSearch, setTranscriptSearch] = useState('');
   const [handledProposalKeys, setHandledProposalKeys] = useState<
@@ -2398,9 +2403,7 @@ export default function ClassroomLiveScreen() {
                                   : isFail
                                     ? colors.warningSoft
                                     : isDone
-                                      ? isDark
-                                        ? '#143326'
-                                        : '#E8F8F0'
+                                      ? colors.successSoft
                                       : colors.surfaceSoft,
                                 borderRadius: radii.md,
                               },
@@ -3004,130 +3007,146 @@ export default function ClassroomLiveScreen() {
               </Pressable>
             </View>
 
-            {/* Compact Scrollable 2-Min Segment Jump Strip (only when multi-slice!) */}
-            {playableSlices.length > 1 ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.segStrip}>
-                {playableSlices.map((sl, idx) => {
-                  const active = idx === activePlaySliceIdx;
-                  return (
-                    <Pressable
-                      key={sl.index}
-                      accessibilityRole="button"
-                      onPress={() => {
-                        triggerLightHaptic();
-                        void playSliceAt(idx, 0);
-                      }}
-                      style={[
-                        styles.segPill,
-                        {
-                          backgroundColor: active ? colors.accent : colors.surfaceSoft,
-                          borderRadius: radii.pill,
-                        },
-                      ]}>
-                      <Text
+            {/* Progressive Disclosure Toggle for Multi-Slice & Live Markers Strips (saves vertical reading space) */}
+            {playableSlices.length > 1 || detailMarkers.length > 0 ? (
+              <View style={{ gap: 6 }}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={playerExtrasOpen ? '收起分段与课堂打点' : '展开分段与课堂打点'}
+                  onPress={() => {
+                    triggerLightHaptic();
+                    configureSpringLayout(reducedMotion, 200);
+                    setPlayerExtrasOpen((prev) => !prev);
+                  }}
+                  style={[
+                    styles.playerExtrasToggle,
+                    {
+                      backgroundColor: colors.surfaceSoft,
+                      borderColor: colors.separator,
+                      borderRadius: radii.sm,
+                    },
+                  ]}>
+                  <SymbolIcon
+                    name="bookmark.fill"
+                    size={11}
+                    color={detailMarkers.length > 0 ? colors.accent : colors.textMuted}
+                  />
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      typography.caption2,
+                      { color: colors.textMuted, fontWeight: '600', flex: 1, fontVariant: ['tabular-nums'] },
+                    ]}>
+                    {[
+                      playableSlices.length > 1 ? `全课 ${playableSlices.length} 段快跳` : null,
+                      detailMarkers.length > 0 ? `${detailMarkers.length} 处课中打点` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </Text>
+                  <SymbolIcon
+                    name={playerExtrasOpen ? 'chevron.up' : 'chevron.down'}
+                    size={10}
+                    color={colors.textDim}
+                    weight="semibold"
+                  />
+                </Pressable>
+
+                {playerExtrasOpen && playableSlices.length > 1 ? (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.segStrip}>
+                    {playableSlices.map((sl, idx) => {
+                      const active = idx === activePlaySliceIdx;
+                      return (
+                        <Pressable
+                          key={sl.index}
+                          accessibilityRole="button"
+                          onPress={() => {
+                            triggerLightHaptic();
+                            void playSliceAt(idx, 0);
+                          }}
+                          style={[
+                            styles.segPill,
+                            {
+                              backgroundColor: active ? colors.accent : colors.surfaceSoft,
+                              borderRadius: radii.pill,
+                            },
+                          ]}>
+                          <Text
+                            style={[
+                              typography.caption2,
+                              {
+                                color: active ? '#FFFFFF' : colors.textMuted,
+                                fontWeight: active ? '700' : '500',
+                                fontVariant: ['tabular-nums'],
+                              },
+                            ]}>
+                            {formatClock(Math.round(sliceTimeline.starts[idx] ?? idx * 120))}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+                ) : null}
+
+                {playerExtrasOpen && detailMarkers.length > 0 ? (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.segStrip}>
+                    {detailMarkers.map((mk) => (
+                      <Pressable
+                        key={mk.id}
+                        accessibilityRole="button"
+                        onPress={() => {
+                          triggerLightHaptic();
+                          seekToGlobalSec(mk.sec);
+                          showToast(`已跳转至 ${formatMarkerClock(mk.sec)} · ${mk.label}`, 'info');
+                        }}
                         style={[
-                          typography.caption2,
+                          styles.markerChip,
                           {
-                            color: active ? '#FFFFFF' : colors.textMuted,
-                            fontWeight: active ? '700' : '500',
-                            fontVariant: ['tabular-nums'],
+                            backgroundColor: colors.accentSoft,
+                            borderColor: colors.accentBorder,
+                            borderRadius: radii.pill,
                           },
                         ]}>
-                        {formatClock(Math.round(sliceTimeline.starts[idx] ?? idx * 120))}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
+                        <SymbolIcon
+                          name={CLASSROOM_MARKER_META[mk.kind].icon}
+                          size={11}
+                          color={colors.accent}
+                        />
+                        <Text
+                          style={[
+                            typography.caption2,
+                            {
+                              color: colors.accent,
+                              fontWeight: '600',
+                              fontVariant: ['tabular-nums'],
+                            },
+                          ]}>
+                          {`${formatMarkerClock(mk.sec)} · ${mk.label}`}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </ScrollView>
+                ) : null}
+              </View>
             ) : null}
 
-            {/* M110: Interactive Saved Live Markers Jump Bar */}
-            {detailMarkers.length > 0 ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.segStrip}>
-                {detailMarkers.map((mk) => (
-                  <Pressable
-                    key={mk.id}
-                    accessibilityRole="button"
-                    onPress={() => {
-                      triggerLightHaptic();
-                      seekToGlobalSec(mk.sec);
-                      showToast(`已跳转至 ${formatMarkerClock(mk.sec)} · ${mk.label}`, 'info');
-                    }}
-                    style={[
-                      styles.markerChip,
-                      {
-                        backgroundColor: colors.accentSoft,
-                        borderColor: colors.accentBorder,
-                        borderRadius: radii.pill,
-                      },
-                    ]}>
-                    <SymbolIcon
-                      name={CLASSROOM_MARKER_META[mk.kind].icon}
-                      size={11}
-                      color={colors.accent}
-                    />
-                    <Text
-                      style={[
-                        typography.caption2,
-                        {
-                          color: colors.accent,
-                          fontWeight: '600',
-                          fontVariant: ['tabular-nums'],
-                        },
-                      ]}>
-                      {`${formatMarkerClock(mk.sec)} · ${mk.label}`}
-                    </Text>
-                  </Pressable>
-                ))}
-              </ScrollView>
-            ) : null}
-
-            {/* 4-Segment Clean Tab Switcher */}
-            <View style={[styles.tabBar, { backgroundColor: colors.surfaceSoft, borderRadius: radii.md }]}>
-              {(
-                [
-                  { key: 'summary', label: 'AI 总结' },
-                  { key: 'mindmap', label: '思维图谱' },
-                  { key: 'transcript', label: '逐字稿' },
-                  { key: 'analysis', label: '课堂分析' },
-                ] as { key: DetailTab; label: string }[]
-              ).map((tab) => {
-                const active = detailTab === tab.key;
-                return (
-                  <Pressable
-                    key={tab.key}
-                    accessibilityRole="tab"
-                    onPress={() => {
-                      triggerLightHaptic();
-                      setDetailTab(tab.key);
-                    }}
-                    style={[
-                      styles.tabItem,
-                      active && {
-                        backgroundColor: colors.surface,
-                        borderRadius: radii.sm,
-                      },
-                    ]}>
-                    <Text
-                      style={[
-                        typography.caption1,
-                        {
-                          color: active ? colors.text : colors.textMuted,
-                          fontWeight: active ? '700' : '500',
-                        },
-                      ]}>
-                      {tab.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+            {/* 4-Segment Animated Tab Switcher (Pigou motion-tabs spring pill) */}
+            <SegmentedControl<DetailTab>
+              value={detailTab}
+              onChange={setDetailTab}
+              options={[
+                { value: 'summary', label: 'AI 总结' },
+                { value: 'mindmap', label: '思维图谱' },
+                { value: 'transcript', label: '逐字稿' },
+                { value: 'analysis', label: '课堂分析' },
+              ]}
+            />
           </View>
 
           {/* Scrollable Tab Workspace */}
@@ -4442,6 +4461,14 @@ const styles = StyleSheet.create({
   segStrip: {
     flexDirection: 'row',
     gap: 6,
+  },
+  playerExtrasToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   segPill: {
     paddingHorizontal: 9,

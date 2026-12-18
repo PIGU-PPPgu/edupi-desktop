@@ -10,6 +10,7 @@ import {
 import { useTheme } from '@/theme';
 
 import { triggerSelectionHaptic, triggerSuccessHaptic } from './haptics';
+import { SPRING_CONFIGS, useReducedMotion } from './motionHooks';
 import { SymbolIcon } from './SymbolIcon';
 
 export interface SwipeActionConfig {
@@ -42,6 +43,7 @@ export function SwipeableRow({
   disabled = false,
 }: SwipeableRowProps) {
   const { colors, typography } = useTheme();
+  const reduced = useReducedMotion();
   const [translateX] = useState(() => new RNAnimated.Value(0));
   const startRef = useRef({ x: 0, y: 0, active: false });
   const crossedRef = useRef<'left' | 'right' | null>(null);
@@ -69,22 +71,34 @@ export function SwipeableRow({
     crossedRef.current = null;
     startRef.current.active = false;
     lastDxRef.current = 0;
+    if (reduced) {
+      translateX.setValue(0);
+      return;
+    }
     RNAnimated.spring(translateX, {
       toValue: 0,
-      useNativeDriver: true,
-      tension: 180,
-      friction: 22,
+      ...SPRING_CONFIGS.snappy,
     }).start();
   };
 
   const rightActionScale = translateX.interpolate({
-    inputRange: [0, THRESHOLD * 0.5, THRESHOLD, MAX_TRAVEL],
-    outputRange: [0.82, 0.92, 1.06, 1.1],
+    inputRange: [0, THRESHOLD * 0.55, THRESHOLD, MAX_TRAVEL],
+    outputRange: [0.84, 0.94, 1.06, 1.09],
+    extrapolate: 'clamp',
+  });
+  const rightActionOpacity = translateX.interpolate({
+    inputRange: [0, 18, THRESHOLD * 0.65, THRESHOLD],
+    outputRange: [0, 0.45, 0.88, 1],
     extrapolate: 'clamp',
   });
   const leftActionScale = translateX.interpolate({
-    inputRange: [-MAX_TRAVEL, -THRESHOLD, -THRESHOLD * 0.5, 0],
-    outputRange: [1.1, 1.06, 0.92, 0.82],
+    inputRange: [-MAX_TRAVEL, -THRESHOLD, -THRESHOLD * 0.55, 0],
+    outputRange: [1.09, 1.06, 0.94, 0.84],
+    extrapolate: 'clamp',
+  });
+  const leftActionOpacity = translateX.interpolate({
+    inputRange: [-THRESHOLD, -THRESHOLD * 0.65, -18, 0],
+    outputRange: [1, 0.88, 0.45, 0],
     extrapolate: 'clamp',
   });
 
@@ -99,7 +113,10 @@ export function SwipeableRow({
               { backgroundColor: resolveBg(rightSwipeAction.tone || 'warning') },
             ]}>
             <RNAnimated.View
-              style={[styles.actionInner, { transform: [{ scale: rightActionScale }] }]}>
+              style={[
+                styles.actionInner,
+                { opacity: rightActionOpacity, transform: [{ scale: rightActionScale }] },
+              ]}>
               <SymbolIcon name={rightSwipeAction.icon} size={15} color="#FFFFFF" weight="semibold" />
               <Text style={[typography.caption1, { color: '#FFFFFF', fontWeight: '700' }]}>
                 {rightSwipeAction.label}
@@ -118,7 +135,10 @@ export function SwipeableRow({
               { backgroundColor: resolveBg(leftSwipeAction.tone || 'success') },
             ]}>
             <RNAnimated.View
-              style={[styles.actionInner, { transform: [{ scale: leftActionScale }] }]}>
+              style={[
+                styles.actionInner,
+                { opacity: leftActionOpacity, transform: [{ scale: leftActionScale }] },
+              ]}>
               <Text style={[typography.caption1, { color: '#FFFFFF', fontWeight: '700' }]}>
                 {leftSwipeAction.label}
               </Text>

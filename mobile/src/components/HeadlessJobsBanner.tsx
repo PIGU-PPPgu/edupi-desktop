@@ -5,7 +5,7 @@
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import React, { useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { previewLocalFile } from 'edupi-duplex-audio';
 import {
@@ -17,6 +17,7 @@ import {
 import { downloadFileToCacheWithRefresh } from '@/components/ChatFileCard';
 import { useTheme } from '@/theme';
 import {
+  BreathingDot,
   Card,
   Pill,
   SymbolIcon,
@@ -162,26 +163,45 @@ export function HeadlessJobsBanner({ workspaceId }: { workspaceId: string | null
             (!hasRemoteFile && job.deliverable?.ready_for_one_tap_render === true));
         const isReady = job.status === 'completed' && Boolean(job.deliverable) && !isAutoDraft;
         const isBusy = busyRunId === job.run_id;
+        if (isRunning) {
+          return (
+            <View
+              key={job.run_id}
+              style={[
+                styles.compactRunningPill,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: colors.accentBorder,
+                  borderRadius: radii.md,
+                },
+              ]}>
+              <BreathingDot color={colors.accent} size={6} />
+              <Text
+                numberOfLines={1}
+                style={[typography.caption1, { color: colors.text, fontWeight: '600', flex: 1 }]}>
+                {job.title}
+              </Text>
+              <Pill label="后台生成中" tone="accent" size="sm" />
+            </View>
+          );
+        }
+
         return (
           <Card key={job.run_id} variant="elevated" padding="sm">
             <View style={{ gap: 8 }}>
               <View style={styles.topRow}>
                 <View style={styles.titleWrap}>
-                  {isRunning ? (
-                    <ActivityIndicator size="small" color={colors.accent} />
-                  ) : (
-                    <SymbolIcon
-                      name={
-                        isFailed
-                          ? 'exclamationmark.triangle.fill'
-                          : isAutoDraft
-                            ? 'sparkles'
-                            : 'doc.richtext'
-                      }
-                      size={16}
-                      color={isFailed ? colors.danger : colors.accent}
-                    />
-                  )}
+                  <SymbolIcon
+                    name={
+                      isFailed
+                        ? 'exclamationmark.triangle.fill'
+                        : isAutoDraft
+                          ? 'sparkles'
+                          : 'doc.richtext'
+                    }
+                    size={16}
+                    color={isFailed ? colors.danger : colors.accent}
+                  />
                   <Text
                     numberOfLines={1}
                     style={[typography.footnote, { color: colors.text, fontWeight: '700', flex: 1 }]}>
@@ -191,36 +211,28 @@ export function HeadlessJobsBanner({ workspaceId }: { workspaceId: string | null
                 <View style={styles.rightWrap}>
                   <Pill
                     label={
-                      isRunning
-                        ? '后台生成中'
-                        : isFailed
-                          ? '生成失败'
-                          : isAutoDraft
-                            ? '自动草稿'
-                            : '已备好'
+                      isFailed
+                        ? '生成失败'
+                        : isAutoDraft
+                          ? '自动草稿'
+                          : '已备好'
                     }
                     tone={isFailed ? 'danger' : isReady ? 'success' : 'accent'}
                     size="sm"
                   />
-                  {!isRunning ? (
-                    <Pressable
-                      hitSlop={8}
-                      accessibilityLabel="关闭提示"
-                      onPress={() => {
-                        triggerLightHaptic();
-                        dismiss(job.run_id);
-                      }}>
-                      <SymbolIcon name="xmark" size={12} color={colors.textDim} />
-                    </Pressable>
-                  ) : null}
+                  <Pressable
+                    hitSlop={8}
+                    accessibilityLabel="关闭提示"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      dismiss(job.run_id);
+                    }}>
+                    <SymbolIcon name="xmark" size={12} color={colors.textDim} />
+                  </Pressable>
                 </View>
               </View>
 
-              {isRunning ? (
-                <Text style={[typography.caption2, { color: colors.textMuted }]}>
-                  正在后台自动成稿并排版，无需进入对话等待，做好后可直接预览或打印。
-                </Text>
-              ) : isFailed ? (
+              {isFailed ? (
                 <Text style={[typography.caption2, { color: colors.danger }]}>
                   {job.error_message || '云端排版服务波动，请稍后重试'}
                 </Text>
@@ -351,6 +363,14 @@ export function HeadlessJobsBanner({ workspaceId }: { workspaceId: string | null
 }
 
 const styles = StyleSheet.create({
+  compactRunningPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   topRow: {
     flexDirection: 'row',
     alignItems: 'center',

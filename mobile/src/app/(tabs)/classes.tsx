@@ -45,10 +45,10 @@ import {
 } from '@/utils/rosterQuickJump';
 import {
   Avatar,
-  Button,
   Card,
   COMPACT_NAV_HEIGHT,
   EmptyState,
+  FilterSummaryBar,
   GroupedList,
   IconButton,
   LargeTitleNavBar,
@@ -58,6 +58,7 @@ import {
   SearchField,
   Sheet,
   SkeletonCard,
+  StatStrip,
   SwipeableRow,
   SymbolIcon,
   triggerLightHaptic,
@@ -96,6 +97,7 @@ export default function ClassesScreen() {
   const [sortMode, setSortMode] = useState<StudentSortMode>('no');
   const [rosterDensity, setRosterDensity] = useState<RosterDensityMode>('comfort');
   const [quickBucket, setQuickBucket] = useState<string>('ALL');
+  const [filtersExpanded, setFiltersExpanded] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -319,11 +321,33 @@ export default function ClassesScreen() {
     },
   ];
 
+  const filterModeLabel =
+    filterMode === 'focus'
+      ? `关注 ${overviewStats.focusCount}`
+      : filterMode === 'unified'
+        ? '已关联学情'
+        : filterMode === 'tagged'
+          ? '有标签'
+          : '全部';
+  const activeFilterCount =
+    (filterMode !== 'all' ? 1 : 0) +
+    (effectiveSelectedClass !== 'ALL' ? 1 : 0) +
+    (effectiveBucket !== 'ALL' ? 1 : 0) +
+    (sortMode !== 'no' ? 1 : 0);
+  const filterSummaryText = [
+    effectiveSelectedClass !== 'ALL' ? effectiveSelectedClass : null,
+    filterModeLabel,
+    effectiveBucket !== 'ALL' ? `分段 ${effectiveBucket}` : null,
+    sortLabel,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
   const listHeader = (
-    <View style={{ gap: spacing.sm, marginBottom: spacing.sm }}>
-      {/* 1. #1 Focal Class Overview Card */}
-      <Card variant="elevated" padding="md">
-        <View style={{ gap: 10 }}>
+    <View style={{ gap: spacing.xs + 2, marginBottom: spacing.xs }}>
+      {/* 1. Compact Class Header Card (Pigou UI Single Focal Hub — frees first screen for student roster) */}
+      <Card variant="elevated" padding="sm" radius="xl">
+        <View style={{ gap: 8 }}>
           <View style={styles.pulseTopRow}>
             <Pressable
               accessibilityRole="button"
@@ -338,366 +362,331 @@ export default function ClassesScreen() {
                 }
               }}
               style={styles.classTitleTap}>
-              <Text numberOfLines={1} style={[typography.title3, { color: colors.text, fontWeight: '700' }]}>
+              <Text numberOfLines={1} style={[typography.headline, { color: colors.text, fontWeight: '700' }]}>
                 {isWslhPrimary ? wslh.activeClassName || '当前班级' : '班级与学生档案'}
               </Text>
               {wslh.linked && wslh.classes.length > 1 ? (
                 <SymbolIcon name="chevron.down" size={11} color={colors.textDim} weight="semibold" />
               ) : null}
             </Pressable>
-            <Pill
-              label={
-                overviewStats.focusCount > 0
-                  ? `重点关注 ${overviewStats.focusCount} 人`
-                  : `共 ${overviewStats.total} 人`
-              }
-              tone={overviewStats.focusCount > 0 ? 'accent' : 'neutral'}
-            />
-          </View>
-
-          <View style={[styles.pulseMetrics, { borderTopColor: colors.separator }]}>
             <Pressable
               accessibilityRole="button"
+              accessibilityLabel="切换查看重点关注学生"
               onPress={() => {
-                triggerSelectionHaptic();
-                setFilterMode('all');
-              }}
-              style={styles.pulseMetricCell}>
-              <Text
-                style={[
-                  typography.headline,
-                  {
-                    color: filterMode === 'all' ? colors.accent : colors.text,
-                    fontWeight: '700',
-                    fontVariant: ['tabular-nums'],
-                  },
-                ]}>
-                {overviewStats.total}
-              </Text>
-              <Text style={[typography.caption2, { color: colors.textMuted }]}>学生总数</Text>
-            </Pressable>
-
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => {
+                if (overviewStats.focusCount <= 0) return;
                 triggerSelectionHaptic();
                 setFilterMode((m) => (m === 'focus' ? 'all' : 'focus'));
-              }}
-              style={styles.pulseMetricCell}>
-              <Text
-                style={[
-                  typography.headline,
-                  {
-                    color:
-                      filterMode === 'focus' || overviewStats.focusCount > 0
-                        ? colors.accent
-                        : colors.text,
-                    fontWeight: '700',
-                    fontVariant: ['tabular-nums'],
-                  },
-                ]}>
-                {overviewStats.focusCount}
-              </Text>
-              <Text style={[typography.caption2, { color: colors.textMuted }]}>重点关注</Text>
+              }}>
+              <Pill
+                label={
+                  filterMode === 'focus'
+                    ? '仅看关注 · 点此恢复'
+                    : overviewStats.focusCount > 0
+                      ? `关注 ${overviewStats.focusCount} 人`
+                      : `共 ${overviewStats.total} 人`
+                }
+                tone={overviewStats.focusCount > 0 ? 'accent' : 'neutral'}
+              />
             </Pressable>
+          </View>
 
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => {
-                triggerSelectionHaptic();
-                const targetMode: StudentFilterMode = isWslhPrimary ? 'unified' : 'tagged';
-                setFilterMode((m) => (m === targetMode ? 'all' : targetMode));
-              }}
-              style={styles.pulseMetricCell}>
-              <Text
-                style={[
-                  typography.headline,
-                  {
-                    color:
-                      filterMode === (isWslhPrimary ? 'unified' : 'tagged')
-                        ? colors.accent
-                        : colors.text,
-                    fontWeight: '700',
-                    fontVariant: ['tabular-nums'],
-                  },
-                ]}>
-                {isWslhPrimary ? overviewStats.unifiedCount : overviewStats.taggedCount}
-              </Text>
-              <Text style={[typography.caption2, { color: colors.textMuted }]}>
-                {isWslhPrimary ? '已关联学情' : '有特征画像'}
-              </Text>
-            </Pressable>
+          <StatStrip
+            items={[
+              {
+                key: 'total',
+                label: '学生总数',
+                value: overviewStats.total,
+                accent: filterMode === 'all',
+                onPress: () => setFilterMode('all'),
+              },
+              {
+                key: 'focus',
+                label: '重点关注',
+                value: overviewStats.focusCount,
+                accent: filterMode === 'focus' || overviewStats.focusCount > 0,
+                onPress: () => setFilterMode((m) => (m === 'focus' ? 'all' : 'focus')),
+              },
+              {
+                key: 'tagged',
+                label: isWslhPrimary ? '已关联学情' : '有画像',
+                value: isWslhPrimary ? overviewStats.unifiedCount : overviewStats.taggedCount,
+                accent: filterMode === (isWslhPrimary ? 'unified' : 'tagged'),
+                onPress: () => {
+                  const targetMode: StudentFilterMode = isWslhPrimary ? 'unified' : 'tagged';
+                  setFilterMode((m) => (m === targetMode ? 'all' : targetMode));
+                },
+              },
+              ...(wslh.linked
+                ? [
+                    {
+                      key: 'absent',
+                      label: '今日缺勤',
+                      value: overviewStats.absentToday,
+                      accent: overviewStats.absentToday > 0,
+                      onPress: () => setAttendanceOpen(true),
+                    },
+                  ]
+                : []),
+            ]}
+          />
 
-            {wslh.linked ? (
+          {/* Integrated Compact 4-View Quick Row inside Header Card */}
+          <View style={styles.viewsRow}>
+            {classroomViews.map((v) => (
               <Pressable
+                key={v.key}
                 accessibilityRole="button"
                 onPress={() => {
                   triggerLightHaptic();
-                  setAttendanceOpen(true);
+                  v.onPress();
                 }}
-                style={styles.pulseMetricCell}>
+                style={({ pressed }) => [
+                  styles.viewChipCompact,
+                  {
+                    backgroundColor: pressed
+                      ? colors.surfaceSoft
+                      : v.accent
+                        ? colors.accentSoft
+                        : colors.canvasPlain,
+                    borderColor: v.accent ? colors.accentBorder : colors.separator,
+                    borderRadius: radii.sm,
+                  },
+                ]}>
+                <SymbolIcon
+                  name={v.icon}
+                  size={13}
+                  color={v.accent ? colors.accent : colors.text}
+                  weight="medium"
+                />
                 <Text
+                  numberOfLines={1}
                   style={[
-                    typography.headline,
-                    {
-                      color: overviewStats.absentToday > 0 ? colors.accent : colors.text,
-                      fontWeight: '700',
-                      fontVariant: ['tabular-nums'],
-                    },
+                    typography.caption2,
+                    { color: v.accent ? colors.accent : colors.text, fontWeight: '600' },
                   ]}>
-                  {overviewStats.absentToday}
+                  {v.label}
                 </Text>
-                <Text style={[typography.caption2, { color: colors.textMuted }]}>今日缺勤</Text>
               </Pressable>
-            ) : null}
+            ))}
           </View>
-
-          {overviewStats.focusCount > 0 ? (
-            <Button
-              title={
-                filterMode === 'focus'
-                  ? '显示全班名单'
-                  : `优先查看 ${overviewStats.focusCount} 位重点关注学生`
-              }
-              size="sm"
-              variant={filterMode === 'focus' ? 'secondary' : 'primary'}
-              fullWidth
-              onPress={() => {
-                triggerSelectionHaptic();
-                setFilterMode((m) => (m === 'focus' ? 'all' : 'focus'));
-              }}
-            />
-          ) : null}
         </View>
       </Card>
 
-      {/* 2. Clean 4-Tile Primary Actions (Study Hub / Class Graph / Seating / Observe) */}
-      <View style={styles.viewsRow}>
-        {classroomViews.map((v) => (
-          <Pressable
-            key={v.key}
-            accessibilityRole="button"
-            onPress={() => {
-              triggerLightHaptic();
-              v.onPress();
-            }}
-            style={({ pressed }) => [
-              styles.viewTile,
-              {
-                backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
-                borderColor: v.accent ? colors.accent : colors.border,
-                borderRadius: radii.md,
-                transform: [{ scale: pressed ? 0.97 : 1 }],
-              },
-            ]}>
-            <View style={[styles.viewTileIcon, { backgroundColor: v.accent ? colors.accentSoft : colors.surfaceSoft }]}>
-              <SymbolIcon name={v.icon} size={15} color={v.accent ? colors.accent : colors.text} weight="medium" />
-            </View>
-            <Text
-              numberOfLines={1}
-              style={[typography.caption1, { color: v.accent ? colors.accent : colors.text, fontWeight: '600' }]}>
-              {v.label}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
-
-      {/* 3. Search + Smart Filter & Sort Row */}
+      {/* 2. Search Bar */}
       <SearchField
         value={search}
         onChangeText={setSearch}
         placeholder={isWslhPrimary ? '搜索姓名、学号或特征标签' : '搜索姓名、班级或特征'}
       />
 
-      <View style={styles.filterSortBar}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterRow}>
-          {(
-            [
-              { key: 'all' as StudentFilterMode, label: '全部' },
-              ...(overviewStats.focusCount > 0
-                ? [{ key: 'focus' as StudentFilterMode, label: `关注 ${overviewStats.focusCount}` }]
-                : []),
-              ...(isWslhPrimary
-                ? [{ key: 'unified' as StudentFilterMode, label: '已关联学情' }]
-                : []),
-              { key: 'tagged' as StudentFilterMode, label: '有标签' },
-            ]
-          ).map((chip) => {
-            const active = filterMode === chip.key;
-            return (
-              <Pressable
-                key={chip.key}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                onPress={() => {
-                  triggerSelectionHaptic();
-                  setFilterMode(chip.key);
-                }}
-                style={[
-                  styles.filterChip,
-                  {
-                    borderRadius: radii.sm,
-                    backgroundColor: active ? colors.text : 'transparent',
-                  },
-                ]}>
-                <Text
-                  style={[
-                    typography.caption1,
-                    {
-                      color: active ? colors.canvas : colors.textMuted,
-                      fontWeight: active ? '600' : '500',
-                    },
-                  ]}>
-                  {chip.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="切换名单紧凑或舒适视图"
-          onPress={toggleRosterDensity}
-          style={({ pressed }) => [
-            styles.sortBtn,
-            {
-              backgroundColor:
-                rosterDensity === 'compact' ? colors.accentSoft : colors.surfaceSoft,
-              borderColor: rosterDensity === 'compact' ? colors.accentBorder : colors.separator,
-              borderRadius: radii.sm,
-              opacity: pressed ? 0.72 : 1,
-            },
-          ]}>
-          <SymbolIcon
-            name={rosterDensity === 'compact' ? 'list.bullet' : 'rectangle.grid.1x2'}
-            size={11}
-            color={rosterDensity === 'compact' ? colors.accent : colors.textMuted}
-          />
-          <Text
-            style={[
-              typography.caption1,
+      {/* 3. Unified FilterSummaryBar (Collapses 4 rows of filters/sort/buckets/classes into 1 crisp row) */}
+      <FilterSummaryBar
+        summary={filterSummaryText}
+        activeCount={activeFilterCount}
+        expanded={filtersExpanded}
+        onToggleExpand={() => setFiltersExpanded((v) => !v)}
+        onReset={() => {
+          setFilterMode('all');
+          setSelectedClass('ALL');
+          setQuickBucket('ALL');
+          setSortMode('no');
+        }}
+        trailing={
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="切换名单紧凑或舒适视图"
+            hitSlop={6}
+            onPress={toggleRosterDensity}
+            style={({ pressed }) => [
+              styles.sortBtn,
               {
-                color: rosterDensity === 'compact' ? colors.accent : colors.textMuted,
-                fontWeight: '600',
+                backgroundColor:
+                  rosterDensity === 'compact' ? colors.accentSoft : colors.surface,
+                borderColor: rosterDensity === 'compact' ? colors.accentBorder : colors.border,
+                borderRadius: radii.pill,
+                opacity: pressed ? 0.72 : 1,
               },
             ]}>
-            {rosterDensity === 'compact' ? '紧凑' : '舒适'}
-          </Text>
-        </Pressable>
+            <SymbolIcon
+              name={rosterDensity === 'compact' ? 'list.bullet' : 'rectangle.grid.1x2'}
+              size={10}
+              color={rosterDensity === 'compact' ? colors.accent : colors.textMuted}
+            />
+            <Text
+              style={[
+                typography.caption2,
+                {
+                  color: rosterDensity === 'compact' ? colors.accent : colors.textMuted,
+                  fontWeight: '600',
+                },
+              ]}>
+              {rosterDensity === 'compact' ? '紧凑' : '舒适'}
+            </Text>
+          </Pressable>
+        }>
+        <View style={{ gap: 10 }}>
+          {/* Status Filter Chips + Sort Cycle */}
+          <View style={styles.filterSortBar}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.filterRow}>
+              {(
+                [
+                  { key: 'all' as StudentFilterMode, label: '全部' },
+                  ...(overviewStats.focusCount > 0
+                    ? [{ key: 'focus' as StudentFilterMode, label: `关注 ${overviewStats.focusCount}` }]
+                    : []),
+                  ...(isWslhPrimary
+                    ? [{ key: 'unified' as StudentFilterMode, label: '已关联学情' }]
+                    : []),
+                  { key: 'tagged' as StudentFilterMode, label: '有标签' },
+                ]
+              ).map((chip) => {
+                const active = filterMode === chip.key;
+                return (
+                  <Pressable
+                    key={chip.key}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      setFilterMode(chip.key);
+                    }}
+                    style={[
+                      styles.filterChip,
+                      {
+                        borderRadius: radii.sm,
+                        backgroundColor: active ? colors.text : colors.surfaceSoft,
+                      },
+                    ]}>
+                    <Text
+                      style={[
+                        typography.caption1,
+                        {
+                          color: active ? colors.canvas : colors.textMuted,
+                          fontWeight: active ? '600' : '500',
+                        },
+                      ]}>
+                      {chip.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
 
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="切换学生排序方式"
-          onPress={cycleSort}
-          style={({ pressed }) => [
-            styles.sortBtn,
-            {
-              backgroundColor: colors.surfaceSoft,
-              borderColor: colors.separator,
-              borderRadius: radii.sm,
-              opacity: pressed ? 0.72 : 1,
-            },
-          ]}>
-          <SymbolIcon name="arrow.up.arrow.down" size={11} color={colors.textMuted} />
-          <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-            {sortLabel}
-          </Text>
-        </Pressable>
-      </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="切换学生排序方式"
+              onPress={cycleSort}
+              style={({ pressed }) => [
+                styles.sortBtn,
+                {
+                  backgroundColor: colors.surfaceSoft,
+                  borderColor: colors.separator,
+                  borderRadius: radii.sm,
+                  opacity: pressed ? 0.72 : 1,
+                },
+              ]}>
+              <SymbolIcon name="arrow.up.arrow.down" size={11} color={colors.textMuted} />
+              <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
+                {sortLabel}
+              </Text>
+            </Pressable>
+          </View>
 
-      {/* M115: Quick-Jump Buckets for Large Rosters */}
-      {!search.trim() && quickBuckets.length > 1 ? (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterRow}>
-          {[
-            { key: 'ALL', label: `全部 ${filteredStudents.length}` },
-            ...quickBuckets.map((b) => ({ key: b.key, label: b.label })),
-          ].map((bk) => {
-            const active = effectiveBucket === bk.key;
-            return (
-              <Pressable
-                key={bk.key}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                onPress={() => {
-                  triggerSelectionHaptic();
-                  setQuickBucket(bk.key);
-                }}
-                style={[
-                  styles.quickBucketChip,
-                  {
-                    borderRadius: radii.pill,
-                    backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
-                    borderColor: active ? colors.accentBorder : colors.separator,
-                  },
-                ]}>
-                <Text
-                  style={[
-                    typography.caption2,
-                    {
-                      color: active ? colors.accent : colors.textMuted,
-                      fontWeight: active ? '700' : '500',
-                      fontVariant: ['tabular-nums'],
-                    },
-                  ]}>
-                  {bk.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-      ) : null}
+          {/* Class Switcher (when multi-class) */}
+          {classes.length > 1 ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.filterRow}>
+              {[
+                { key: 'ALL', label: `全部班级 ${unifiedRows.length}` },
+                ...classes.map((cls) => ({
+                  key: cls,
+                  label: `${cls} ${classCounts.get(cls) ?? 0}`,
+                })),
+              ].map((chip) => {
+                const active = effectiveSelectedClass === chip.key;
+                return (
+                  <Pressable
+                    key={chip.key}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      setSelectedClass(chip.key);
+                    }}
+                    style={[
+                      styles.filterChip,
+                      {
+                        borderRadius: radii.sm,
+                        backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
+                      },
+                    ]}>
+                    <Text
+                      style={[
+                        typography.caption1,
+                        {
+                          color: active ? colors.accent : colors.textMuted,
+                          fontWeight: active ? '600' : '400',
+                        },
+                      ]}>
+                      {chip.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          ) : null}
 
-      {classes.length > 1 ? (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterRow}>
-          {[
-            { key: 'ALL', label: `全部班级 ${unifiedRows.length}` },
-            ...classes.map((cls) => ({
-              key: cls,
-              label: `${cls} ${classCounts.get(cls) ?? 0}`,
-            })),
-          ].map((chip) => {
-            const active = effectiveSelectedClass === chip.key;
-            return (
-              <Pressable
-                key={chip.key}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                onPress={() => {
-                  triggerSelectionHaptic();
-                  setSelectedClass(chip.key);
-                }}
-                style={[
-                  styles.filterChip,
-                  {
-                    borderRadius: radii.sm,
-                    backgroundColor: active ? colors.accentSoft : 'transparent',
-                  },
-                ]}>
-                <Text
-                  style={[
-                    typography.caption1,
-                    {
-                      color: active ? colors.accent : colors.textMuted,
-                      fontWeight: active ? '600' : '400',
-                    },
-                  ]}>
-                  {chip.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-      ) : null}
+          {/* Quick-Jump Buckets for Large Rosters */}
+          {!search.trim() && quickBuckets.length > 1 ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.filterRow}>
+              {[
+                { key: 'ALL', label: `全段 ${filteredStudents.length}` },
+                ...quickBuckets.map((b) => ({ key: b.key, label: b.label })),
+              ].map((bk) => {
+                const active = effectiveBucket === bk.key;
+                return (
+                  <Pressable
+                    key={bk.key}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      setQuickBucket(bk.key);
+                    }}
+                    style={[
+                      styles.quickBucketChip,
+                      {
+                        borderRadius: radii.pill,
+                        backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
+                        borderColor: active ? colors.accentBorder : colors.separator,
+                      },
+                    ]}>
+                    <Text
+                      style={[
+                        typography.caption2,
+                        {
+                          color: active ? colors.accent : colors.textMuted,
+                          fontWeight: active ? '700' : '500',
+                          fontVariant: ['tabular-nums'],
+                        },
+                      ]}>
+                      {bk.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          ) : null}
+        </View>
+      </FilterSummaryBar>
     </View>
   );
 
@@ -1112,22 +1101,17 @@ const styles = StyleSheet.create({
   },
   viewsRow: {
     flexDirection: 'row',
-    gap: 8,
-  },
-  viewTile: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 10,
-    paddingHorizontal: 6,
     gap: 6,
-    borderWidth: StyleSheet.hairlineWidth,
   },
-  viewTileIcon: {
-    width: 30,
-    height: 30,
-    borderRadius: 9,
+  viewChipCompact: {
+    flex: 1,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 4,
+    gap: 4,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   filterSortBar: {
     flexDirection: 'row',
