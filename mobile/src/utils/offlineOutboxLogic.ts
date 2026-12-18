@@ -134,8 +134,61 @@ export function formatOutboxItemCopyText(item: {
       return `【待办】${String(p.title || item.label).trim()}${p.note ? `：${String(p.note).trim()}` : ''}`;
     case 'upsert_memory':
       return `【长期记忆】${String(p.content || item.label).trim()}`;
+    case 'headless_job': {
+      const title = String(p.title || item.label || '后台成稿').trim();
+      const body = String(p.contentMarkdown || p.prompt || '').trim();
+      return body ? `【后台直出】${title}\n${body.slice(0, 600)}` : `【后台直出】${title}`;
+    }
     default:
       return item.label;
   }
+}
+
+export interface OfflineHeadlessJobViewLike {
+  run_id: string;
+  job_kind: string;
+  capability_id: string;
+  title: string;
+  class_name: string;
+  subject: string;
+  status: 'queued';
+  error_message: string | null;
+  deliverable: null;
+  started_at: string;
+  completed_at: null;
+  updated_at: string;
+  offlineQueued: true;
+  offlineOutboxId: string;
+}
+
+export function buildOfflineHeadlessJobView(item: {
+  id: string;
+  createdAt: number;
+  lastError?: string;
+  payload: {
+    jobKind: string;
+    title: string;
+    className?: string;
+    subject?: string;
+  };
+}): OfflineHeadlessJobViewLike {
+  const iso = new Date(item.createdAt || Date.now()).toISOString();
+  const jobKind = String(item.payload.jobKind || 'generate_doc');
+  return {
+    run_id: `offline-${item.id}`,
+    job_kind: jobKind,
+    capability_id: `headless:${jobKind}`,
+    title: String(item.payload.title || '后台直出任务'),
+    class_name: String(item.payload.className || ''),
+    subject: String(item.payload.subject || ''),
+    status: 'queued',
+    error_message: item.lastError || null,
+    deliverable: null,
+    started_at: iso,
+    completed_at: null,
+    updated_at: iso,
+    offlineQueued: true,
+    offlineOutboxId: item.id,
+  };
 }
 

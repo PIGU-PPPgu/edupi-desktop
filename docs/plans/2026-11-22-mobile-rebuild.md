@@ -2984,3 +2984,11 @@
   1. **云端三层分档与待订正本联动**：`score-sheet-intake.ts` 的 `computeScoreSheetStats` 新增 `tiered_packets`（A 组基础补漏 `<65%` / B 组中档稳固 `65–84%` / C 组拔高拓展 `≥85%`，均内置零姓名泄漏直出指令）与 `remediation_cards`（覆盖 `<72%` 或下滑 `≥10%` 重点学生的一页个人巩固卡规格）；`commitScoreSheetToGraph` 将「低分 `<72%` 或下滑 `≥10%`」统一标为 `is_weakness: true` 自动进入 7 天错题待订正本并返回 `correction_enrolled_count`。
   2. **移动端考后一站式直出**：`ScoreSheetIntakeSheet.tsx` 提交录分后自动刷新 `correction-ledger` 与 `review-clusters` 缓存，并在卡内直接呈现三层「直出本层」与重点学生「直出巩固卡」无跳转后台生成入口。
 - **未验证条件（如实记录）**：紧接完成 M134 后统一推送新版 TestFlight 真机验收；Windows 构建继续暂停。
+
+### M134（功能深化批次 3）：弱网离线无头备课与题篮组卷自动入队及联网自动补发（EduPi 1.0.0 Build 121，2026-12-19）
+
+- **状态**：**纯移动端本地离线优先增强（零云端/数据库迁移）；待全量单测、`tsc --noEmit`、`eslint --max-warnings 0`、合入 `main` 并打包上传 TestFlight `Build 121`**。
+- **核心改动**：
+  1. **离线队列扩展 `headless_job`**：`offlineOutboxLogic.ts` 新增 `headless_job` 原始稿件复制快照与 `buildOfflineHeadlessJobView` 乐观任务视图；`offlineOutbox.ts` 新增 `headless_job` 动作类型、`registerHeadlessJobReplayer` 自动重放钩子、`subscribeOfflineOutbox` 与 `listOfflineHeadlessJobsSync`。
+  2. **无头任务弱网保底与无缝恢复**：`headlessJobs.ts` 在 `triggerHeadlessJob` 捕获网络/超时异常时自动持久化入队并返回 `offlineQueued: true` 乐观视图，`useHeadlessJobs` 合并展示磁盘待发任务；`HeadlessJobsBanner.tsx` 上线「弱网待发」状态条与「立即重试 / 取消排队」；`(tabs)/index.tsx` 离线自动补传成功后同步刷新后台任务横幅。
+- **未验证条件（如实记录）**：真机飞行模式/弱网切换实测待 TestFlight `Build 121` 安装后验收；Windows 构建继续暂停。

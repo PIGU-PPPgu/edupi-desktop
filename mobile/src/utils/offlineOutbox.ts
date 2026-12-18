@@ -267,6 +267,34 @@ export type OfflineOutboxAction =
         followupDays?: number;
         idempotencyKey: string;
       };
+    }
+  | {
+      id: string;
+      workspaceId: string;
+      kind: 'headless_job';
+      label: string;
+      createdAt: number;
+      retryCount: number;
+      lastError?: string;
+      payload: {
+        jobKind:
+          | 'warmup_pdf'
+          | 'layered_homework'
+          | 'variant_practice'
+          | 'lecture_plan'
+          | 'compose_paper'
+          | 'generate_doc';
+        title: string;
+        prompt?: string;
+        contentMarkdown?: string;
+        answerKey?: string;
+        className?: string;
+        subject?: string;
+        studentName?: string;
+        format?: 'latex_pdf' | 'word_docx' | 'auto';
+        includeExamHeader?: boolean;
+        pageLayout?: 'a4_portrait' | 'a3_two_col';
+      };
     };
 
 export type ClassroomReviewUploader = (
@@ -277,6 +305,32 @@ export type ClassroomReviewUploader = (
 let classroomReviewUploader: ClassroomReviewUploader | null = null;
 export function registerClassroomReviewUploader(fn: ClassroomReviewUploader) {
   classroomReviewUploader = fn;
+}
+
+export type HeadlessJobReplayer = (
+  workspaceId: string,
+  payload: Extract<OfflineOutboxAction, { kind: 'headless_job' }>['payload'],
+) => Promise<void>;
+
+let headlessJobReplayer: HeadlessJobReplayer | null = null;
+export function registerHeadlessJobReplayer(fn: HeadlessJobReplayer) {
+  headlessJobReplayer = fn;
+}
+
+export function subscribeOfflineOutbox(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function listOfflineHeadlessJobsSync(
+  workspaceId: string | null | undefined,
+): Extract<OfflineOutboxAction, { kind: 'headless_job' }>[] {
+  return filterOutboxByWorkspace(loadOfflineOutboxSync(), workspaceId).filter(
+    (item): item is Extract<OfflineOutboxAction, { kind: 'headless_job' }> =>
+      item.kind === 'headless_job',
+  );
 }
 
 const listeners = new Set<() => void>();
@@ -490,6 +544,13 @@ async function replayOutboxItem(item: OfflineOutboxAction): Promise<void> {
     case 'parent_talk_log':
       await recordParentTalkLogApi(item.workspaceId, item.payload);
       return;
+    case 'headless_job': {
+      if (!headlessJobReplayer) {
+        throw new Error('network headless job replayer not registered');
+      }
+      await headlessJobReplayer(item.workspaceId, item.payload);
+      return;
+    }
   }
 }
 

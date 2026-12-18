@@ -3,6 +3,14 @@
 // WITHOUT forcing the teacher into `/chat` with a raw pasted prompt.
 
 import { useEffect, useState } from 'react';
+import {
+  enqueueOfflineOutbox,
+  isLikelyNetworkErrorMessage,
+  listOfflineHeadlessJobsSync,
+  registerHeadlessJobReplayer,
+  subscribeOfflineOutbox,
+} from '@/utils/offlineOutbox';
+import { buildOfflineHeadlessJobView } from '@/utils/offlineOutboxLogic';
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from './config';
 import { EduPiApiError } from './contracts';
 import { getSupabaseClient } from './supabase';
@@ -42,6 +50,8 @@ export interface HeadlessJobView {
   started_at: string | null;
   completed_at: string | null;
   updated_at: string;
+  offlineQueued?: boolean;
+  offlineOutboxId?: string;
 }
 
 export interface CreateHeadlessJobParams {
@@ -242,20 +252,62 @@ export async function retryOrConvertHeadlessJob(params: {
   return job;
 }
 
-export async function triggerHeadlessJob(
-  params: CreateHeadlessJobParams,
-): Promise<HeadlessJobView> {
-  const res = await createHeadlessJobApi(params);
-  const job = res.job;
-  store.workspaceId = params.workspaceId;
-  store.jobs = [job, ...store.jobs.filter((x) => x.run_id !== job.run_id)].slice(0, 16);
+function upsertJobIntoStore(workspaceId: string, job: HeadlessJobView) {
+  store.workspaceId = workspaceId;
+  store.jobs = [job, ...store.jobs.filter((x) => x.run_id !== job.run_id)].slice(0, 24);
   store.snapshotAtMs = Date.now();
   delete store.dismissedRunIds[job.run_id];
   notifyListeners();
   if (job.status === 'queued' || job.status === 'running') {
-    ensurePolling(params.workspaceId);
+    ensurePolling(workspaceId);
   }
-  return job;
+}
+
+// M134: Register offline outbox replayer so queued headless jobs auto-submit upon reconnect.
+registerHeadlessJobReplayer(async (workspaceId, payload) => {
+  const res = await createHeadlessJobApi({
+    workspaceId,
+    ...payload,
+  });
+  upsertJobIntoStore(workspaceId, res.job);
+});
+
+export async function triggerHeadlessJob(
+  params: CreateHeadlessJobParams,
+): Promise<HeadlessJobView> {
+  try {
+    const res = await createHeadlessJobApi(params);
+    upsertJobIntoStore(params.workspaceId, res.job);
+    return res.job;
+  } catch (err) {
+    if (isLikelyNetworkErrorMessage(err)) {
+      const queued = enqueueOfflineOutbox({
+        workspaceId: params.workspaceId,
+        kind: 'headless_job',
+        label: `后台直出 · ${params.title}`,
+        payload: {
+          jobKind: params.jobKind,
+          title: params.title,
+          ...(params.prompt ? { prompt: params.prompt } : {}),
+          ...(params.contentMarkdown ? { contentMarkdown: params.contentMarkdown } : {}),
+          ...(params.answerKey ? { answerKey: params.answerKey } : {}),
+          ...(params.className ? { className: params.className } : {}),
+          ...(params.subject ? { subject: params.subject } : {}),
+          ...(params.studentName ? { studentName: params.studentName } : {}),
+          ...(params.format ? { format: params.format } : {}),
+          ...(params.includeExamHeader !== undefined
+            ? { includeExamHeader: params.includeExamHeader }
+            : {}),
+          ...(params.pageLayout ? { pageLayout: params.pageLayout } : {}),
+        },
+      });
+      notifyListeners();
+      return buildOfflineHeadlessJobView(
+        queued as Extract<typeof queued, { kind: 'headless_job' }>,
+      );
+    }
+    throw err;
+  }
 }
 
 export function dismissHeadlessJobBanner(runId: string) {
@@ -269,18 +321,26 @@ export function useHeadlessJobs(workspaceId: string | null) {
   useEffect(() => {
     const fn = () => setTick((t) => t + 1);
     listeners.add(fn);
+    const unsubOutbox = subscribeOfflineOutbox(fn);
     if (workspaceId && store.workspaceId !== workspaceId) {
       void refreshHeadlessJobs(workspaceId);
     }
     return () => {
       listeners.delete(fn);
+      unsubOutbox();
     };
   }, [workspaceId]);
 
+  const offlineJobs: HeadlessJobView[] = listOfflineHeadlessJobsSync(workspaceId).map((item) =>
+    buildOfflineHeadlessJobView(item),
+  );
+  const mergedJobs: HeadlessJobView[] = [...offlineJobs, ...store.jobs];
+
   const refNowMs = store.snapshotAtMs;
-  const visibleJobs = store.jobs
+  const visibleJobs = mergedJobs
     .filter((j) => {
       if (store.dismissedRunIds[j.run_id]) return false;
+      if (j.offlineQueued) return true;
       if (j.capability_id.startsWith('headless:')) {
         return (
           j.status === 'queued' ||
@@ -300,20 +360,23 @@ export function useHeadlessJobs(workspaceId: string | null) {
     })
     .sort((a, b) => {
       const rank = (j: HeadlessJobView) =>
-        j.status === 'queued' || j.status === 'running'
+        j.offlineQueued
           ? 0
-          : j.capability_id.startsWith('headless:')
+          : j.status === 'queued' || j.status === 'running'
             ? 1
-            : 2;
+            : j.capability_id.startsWith('headless:')
+              ? 2
+              : 3;
       const diff = rank(a) - rank(b);
       if (diff !== 0) return diff;
       return (Date.parse(b.updated_at || '') || 0) - (Date.parse(a.updated_at || '') || 0);
     });
 
   return {
-    jobs: store.jobs,
+    jobs: mergedJobs,
     visibleJobs,
-    runningCount: visibleJobs.filter((j) => j.status === 'queued' || j.status === 'running').length,
+    offlineCount: offlineJobs.length,
+    runningCount: visibleJobs.filter((j) => !j.offlineQueued && (j.status === 'queued' || j.status === 'running')).length,
     refresh: () => (workspaceId ? refreshHeadlessJobs(workspaceId) : Promise.resolve([])),
     dismiss: dismissHeadlessJobBanner,
   };

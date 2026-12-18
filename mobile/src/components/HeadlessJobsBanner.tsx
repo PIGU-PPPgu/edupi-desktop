@@ -28,6 +28,10 @@ import {
 } from '@/ui';
 import { exportArtifactPdfAndShare } from '@/utils/artifactExport';
 import type { GeneratedFileCardItem } from '@/utils/chatFileBlocks';
+import {
+  removeOfflineOutboxItem,
+  retryOfflineOutboxItem,
+} from '@/utils/offlineOutbox';
 
 function inferRenderKindForAutoDraft(job: HeadlessJobView): HeadlessJobKind {
   if (job.job_kind === 'classroom_recording_reviewed') return 'layered_homework';
@@ -183,17 +187,19 @@ export function HeadlessJobsBanner({ workspaceId }: { workspaceId: string | null
   return (
     <View style={{ gap: spacing.xs }}>
       {shown.map((job) => {
-        const isRunning = job.status === 'queued' || job.status === 'running';
-        const isFailed = job.status === 'failed';
+        const isOfflineQueued = job.offlineQueued === true;
+        const isRunning = !isOfflineQueued && (job.status === 'queued' || job.status === 'running');
+        const isFailed = !isOfflineQueued && job.status === 'failed';
         const hasRemoteFile = Boolean(
           job.deliverable && (job.deliverable.storage_path || job.deliverable.signed_url),
         );
         const isAutoDraft =
+          !isOfflineQueued &&
           job.status === 'completed' &&
           Boolean(job.deliverable) &&
           (job.capability_id.startsWith('auto:') ||
             (!hasRemoteFile && job.deliverable?.ready_for_one_tap_render === true));
-        const isReady = job.status === 'completed' && Boolean(job.deliverable) && !isAutoDraft;
+        const isReady = !isOfflineQueued && job.status === 'completed' && Boolean(job.deliverable) && !isAutoDraft;
         const isBusy = busyRunId === job.run_id;
         return (
           <Card key={job.run_id} variant="elevated" padding="sm">
@@ -205,14 +211,16 @@ export function HeadlessJobsBanner({ workspaceId }: { workspaceId: string | null
                   ) : (
                     <SymbolIcon
                       name={
-                        isFailed
-                          ? 'exclamationmark.triangle.fill'
-                          : isAutoDraft
-                            ? 'sparkles'
-                            : 'doc.richtext'
+                        isOfflineQueued
+                          ? 'icloud.and.arrow.up'
+                          : isFailed
+                            ? 'exclamationmark.triangle.fill'
+                            : isAutoDraft
+                              ? 'sparkles'
+                              : 'doc.richtext'
                       }
                       size={16}
-                      color={isFailed ? colors.danger : colors.accent}
+                      color={isFailed ? colors.danger : isOfflineQueued ? colors.warning : colors.accent}
                     />
                   )}
                   <Text
@@ -224,18 +232,28 @@ export function HeadlessJobsBanner({ workspaceId }: { workspaceId: string | null
                 <View style={styles.rightWrap}>
                   <Pill
                     label={
-                      isRunning
-                        ? '后台生成中'
-                        : isFailed
-                          ? '生成失败'
-                          : isAutoDraft
-                            ? '自动草稿'
-                            : '已备好'
+                      isOfflineQueued
+                        ? '弱网待发'
+                        : isRunning
+                          ? '后台生成中'
+                          : isFailed
+                            ? '生成失败'
+                            : isAutoDraft
+                              ? '自动草稿'
+                              : '已备好'
                     }
-                    tone={isFailed ? 'danger' : isReady ? 'success' : 'accent'}
+                    tone={
+                      isOfflineQueued
+                        ? 'warning'
+                        : isFailed
+                          ? 'danger'
+                          : isReady
+                            ? 'success'
+                            : 'accent'
+                    }
                     size="sm"
                   />
-                  {!isRunning ? (
+                  {!isRunning && !isOfflineQueued ? (
                     <Pressable
                       hitSlop={8}
                       accessibilityLabel="关闭提示"
@@ -249,7 +267,67 @@ export function HeadlessJobsBanner({ workspaceId }: { workspaceId: string | null
                 </View>
               </View>
 
-              {isRunning ? (
+              {isOfflineQueued ? (
+                <View style={{ gap: 8 }}>
+                  <Text style={[typography.caption2, { color: colors.textMuted, lineHeight: 16 }]}>
+                    当前弱网，已自动存入离线队列，恢复联网后将自动提交后台排版。
+                  </Text>
+                  <View style={styles.actionRow}>
+                    <Pressable
+                      disabled={isBusy || !job.offlineOutboxId}
+                      onPress={() => {
+                        if (!job.offlineOutboxId) return;
+                        triggerLightHaptic();
+                        setBusyRunId(job.run_id);
+                        void retryOfflineOutboxItem(job.offlineOutboxId)
+                          .then((res) => {
+                            if (res.ok) {
+                              triggerSuccessHaptic();
+                              showToast('已连网提交后台生成，稍候即可预览打印', 'success');
+                            } else {
+                              triggerErrorHaptic();
+                              showToast(res.error || '网络仍不稳定，已保留在待发队列', 'warning');
+                            }
+                          })
+                          .finally(() => setBusyRunId(null));
+                      }}
+                      style={[
+                        styles.actionPill,
+                        {
+                          backgroundColor: colors.accentSoft,
+                          borderColor: colors.accent,
+                          borderRadius: radii.sm,
+                        },
+                      ]}>
+                      <SymbolIcon name="arrow.clockwise" size={12} color={colors.accent} />
+                      <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+                        {isBusy ? '尝试中…' : '立即重试'}
+                      </Text>
+                    </Pressable>
+                    {job.offlineOutboxId ? (
+                      <Pressable
+                        disabled={isBusy}
+                        onPress={() => {
+                          triggerLightHaptic();
+                          removeOfflineOutboxItem(job.offlineOutboxId!);
+                          showToast('已从离线待发队列移除');
+                        }}
+                        style={[
+                          styles.actionPill,
+                          {
+                            backgroundColor: colors.surfaceSoft,
+                            borderColor: colors.border,
+                            borderRadius: radii.sm,
+                          },
+                        ]}>
+                        <Text style={[typography.caption2, { color: colors.textMuted, fontWeight: '600' }]}>
+                          取消排队
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                </View>
+              ) : isRunning ? (
                 <Text style={[typography.caption2, { color: colors.textMuted }]}>
                   正在后台自动成稿并排版，无需进入对话等待，做好后可直接预览或打印。
                 </Text>
