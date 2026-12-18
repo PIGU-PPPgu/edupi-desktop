@@ -79,6 +79,7 @@
 | L4 核心感知与排序单测 | `node scripts/l4-core-test.mjs` | **通过（11/11 PASS）** |
 | 万事留痕客户端与 20 工具契约测试 | `node scripts/wslh-contract-test.mjs` | **通过（19/19 PASS，140 HTTP assertions）** |
 | M131 题库选题篮与后台备课单测 | `node scripts/m131-paper-basket-and-prep.test.mjs` | **通过（3/3 PASS）** |
+| iOS Release 归档、三目标签名与 Hermes 验真 + TestFlight 上传 | `./scripts/ios-testflight-upload.sh` | **通过（`TESTFLIGHT_UPLOAD_SUCCEEDED=1.0.0 (119)`，`EduPi.app` / `EduPiShare.appex` / `EduPiWidget.appex` 全为 `1.0.0 (119)`，`CODESIGN_OK`，`HERMES_BUNDLE_VERIFIED bytes=9028969 tokens=8/8`）** |
 
 ---
 
