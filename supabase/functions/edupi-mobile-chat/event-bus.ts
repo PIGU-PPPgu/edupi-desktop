@@ -13,7 +13,7 @@ import { loadFusedStudentGraphFromDb } from "./student-graph-fusion.ts";
 import { commitRecordingStickingPointsToGraph } from "./lesson-to-homework.ts";
 
 // deno-lint-ignore no-explicit-any
-type AdminDb = any;
+type AdminDb = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 export interface CloudLlmConfigLite {
   baseUrl: string;
@@ -870,8 +870,9 @@ export async function enqueueHeadlessJob(params: {
   });
 
   // Use EdgeRuntime.waitUntil for non-blocking background jobs when requested and available
-  // deno-lint-ignore no-explicit-any
-  const edgeRuntime = (globalThis as any).EdgeRuntime;
+  const edgeRuntime = (
+    globalThis as { EdgeRuntime?: { waitUntil?: (promise: Promise<unknown>) => void } }
+  ).EdgeRuntime;
   if (req.runAsync && edgeRuntime && typeof edgeRuntime.waitUntil === "function") {
     edgeRuntime.waitUntil(runPromise.catch(() => {}));
     return {
