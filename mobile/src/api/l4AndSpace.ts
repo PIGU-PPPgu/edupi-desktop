@@ -1375,6 +1375,28 @@ export interface ScoreSheetParsedEntry {
   checked: boolean;
 }
 
+export interface ScoreSheetTierPacket {
+  tier_id: 'foundation' | 'steady' | 'sprint';
+  label: string;
+  score_band: string;
+  student_count: number;
+  sample_names: string[];
+  goal: string;
+  question_plan: string;
+  headless_prompt: string;
+}
+
+export interface ScoreSheetRemediationCard {
+  student_id: string | null;
+  student_name: string;
+  score: number;
+  score_pct: number;
+  delta_pct: number | null;
+  reason: string;
+  note: string;
+  card_prompt: string;
+}
+
 export interface ScoreSheetSummaryStats {
   recorded_count: number;
   absent_count: number;
@@ -1393,6 +1415,8 @@ export interface ScoreSheetSummaryStats {
   focus_students: { name: string; score: number; score_pct: number }[];
   lecture_outline: string[];
   lecture_prompt: string;
+  tiered_packets?: ScoreSheetTierPacket[];
+  remediation_cards?: ScoreSheetRemediationCard[];
 }
 
 export interface ScoreSheetParseResponse {
@@ -1413,6 +1437,7 @@ export interface ScoreSheetCommitResponse {
   ok: true;
   saved_profiles: number;
   inserted_events: number;
+  correction_enrolled_count?: number;
   skipped: number;
   stats: ScoreSheetSummaryStats;
   external_send: false;

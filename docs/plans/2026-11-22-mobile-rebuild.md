@@ -2976,3 +2976,11 @@
   1. **云端超时回收与确定性重试/互转**：`event-bus.ts` 在 `core_preparation_runs.input_json` 中留存完整重排上下文；`listHeadlessJobs` 自动将超过 10 分钟卡死的 `queued`/`running` 任务回收为可重试 `failed` 状态；新增 `retryOrConvertHeadlessJob` 与 `index.ts` `headless_job_retry` 路由，优先复用 `artifacts.artifact.content` 与 `answer_key` 实现零改写 PDF ↔ Word 互转。
   2. **移动端横幅与云空间管理专区**：`headlessJobs.ts` 新增 `retryOrConvertHeadlessJob`；`HeadlessJobsBanner.tsx` 补齐失败一键「重新生成」与完成态「转 Word / 转 PDF」；`cloud-space.tsx` 新增「后台成稿」标签与状态筛选，可集中查阅、预览、打印、重试或转换所有历史后台文档与自动草稿。
 - **未验证条件（如实记录）**：本轮按顺序完成 M132–M134 后统一推送 TestFlight 新版；Windows 构建继续暂停。
+
+### M133（功能深化批次 2）：成绩表导入联动三层讲评巩固单、个人巩固卡与 7 天错题待订正本（EduPi 1.0.0 Build 120，2026-12-19）
+
+- **状态**：**零数据库迁移增量升级；待全量单测、`tsc --noEmit`、`eslint --max-warnings 0`、WorkClaw 云端部署及合入 `main`**。
+- **核心改动**：
+  1. **云端三层分档与待订正本联动**：`score-sheet-intake.ts` 的 `computeScoreSheetStats` 新增 `tiered_packets`（A 组基础补漏 `<65%` / B 组中档稳固 `65–84%` / C 组拔高拓展 `≥85%`，均内置零姓名泄漏直出指令）与 `remediation_cards`（覆盖 `<72%` 或下滑 `≥10%` 重点学生的一页个人巩固卡规格）；`commitScoreSheetToGraph` 将「低分 `<72%` 或下滑 `≥10%`」统一标为 `is_weakness: true` 自动进入 7 天错题待订正本并返回 `correction_enrolled_count`。
+  2. **移动端考后一站式直出**：`ScoreSheetIntakeSheet.tsx` 提交录分后自动刷新 `correction-ledger` 与 `review-clusters` 缓存，并在卡内直接呈现三层「直出本层」与重点学生「直出巩固卡」无跳转后台生成入口。
+- **未验证条件（如实记录）**：紧接完成 M134 后统一推送新版 TestFlight 真机验收；Windows 构建继续暂停。

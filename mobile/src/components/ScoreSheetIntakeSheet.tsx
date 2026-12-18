@@ -61,6 +61,8 @@ export function ScoreSheetIntakeSheet({
   const [parsing, setParsing] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [launchingLecture, setLaunchingLecture] = useState(false);
+  const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
+  const [committedCorrectionCount, setCommittedCorrectionCount] = useState<number | null>(null);
   const [parsed, setParsed] = useState<ScoreSheetParseResponse | null>(null);
   const [entries, setEntries] = useState<ScoreSheetParsedEntry[]>([]);
   const [committedStats, setCommittedStats] = useState<ScoreSheetParseResponse['stats'] | null>(null);
@@ -172,15 +174,22 @@ export function ScoreSheetIntakeSheet({
         entries,
       });
       setCommittedStats(res.stats);
+      setCommittedCorrectionCount(res.correction_enrolled_count ?? null);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['fused-student-graph', workspaceId] }),
         queryClient.invalidateQueries({ queryKey: ['class-trends-preclass', workspaceId] }),
+        queryClient.invalidateQueries({ queryKey: ['correction-ledger', workspaceId] }),
+        queryClient.invalidateQueries({ queryKey: ['review-clusters', workspaceId] }),
         queryClient.invalidateQueries({ queryKey: queryKeys.workspaceStudentEvents(workspaceId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(workspaceId) }),
       ]);
       triggerSuccessHaptic();
+      const corrSuffix =
+        (res.correction_enrolled_count ?? 0) > 0
+          ? ` · ${res.correction_enrolled_count} 人已自动入待订正错题本`
+          : '';
       showToast(
-        `已写入 ${res.saved_profiles} 人成绩轨迹 · 同步 ${res.inserted_events} 条图谱事件`,
+        `已写入 ${res.saved_profiles} 人成绩轨迹 · 同步 ${res.inserted_events} 条图谱事件${corrSuffix}`,
         'success',
       );
     } catch (err) {
@@ -394,6 +403,168 @@ export function ScoreSheetIntakeSheet({
                 }}
                 fullWidth
               />
+
+              {/* M133: 3-Tier Layered Remediation Packets */}
+              {(activeStats.tiered_packets?.length ?? 0) > 0 ? (
+                <View style={{ gap: 6, marginTop: 4 }}>
+                  <Text style={[typography.caption2, { color: colors.textDim, fontWeight: '700' }]}>
+                    按本次分档直出分层巩固单（零姓名泄漏）：
+                  </Text>
+                  {activeStats.tiered_packets!.map((tier) => {
+                    const key = `tier:${tier.tier_id}`;
+                    const busy = busyActionKey === key;
+                    return (
+                      <View
+                        key={tier.tier_id}
+                        style={[
+                          styles.entryRow,
+                          {
+                            backgroundColor: colors.surfaceSoft,
+                            borderColor: colors.separator,
+                            borderRadius: radii.sm,
+                          },
+                        ]}>
+                        <View style={{ flex: 1, gap: 2 }}>
+                          <View style={styles.pillWrap}>
+                            <Text style={[typography.caption1, { color: colors.text, fontWeight: '700' }]}>
+                              {tier.label}
+                            </Text>
+                            <Pill label={`${tier.student_count} 人 · ${tier.score_band}`} tone="neutral" size="sm" />
+                          </View>
+                          <Text numberOfLines={2} style={[typography.caption2, { color: colors.textMuted }]}>
+                            {tier.question_plan} · {tier.goal}
+                          </Text>
+                        </View>
+                        <Pressable
+                          disabled={!workspaceId || tier.student_count === 0 || busyActionKey !== null}
+                          onPress={() => {
+                            if (!workspaceId) return;
+                            triggerLightHaptic();
+                            setBusyActionKey(key);
+                            void triggerHeadlessJob({
+                              workspaceId,
+                              jobKind: 'layered_homework',
+                              title: `${defaultClassName || '本班'} ${title || '小测'} ${tier.label}巩固单`,
+                              prompt: tier.headless_prompt,
+                              className: defaultClassName || undefined,
+                              subject,
+                            })
+                              .then(() => {
+                                triggerSuccessHaptic();
+                                showToast(`已提交后台生成「${tier.label}」巩固单`, 'success');
+                              })
+                              .catch((err) => {
+                                triggerErrorHaptic();
+                                showToast(err instanceof Error ? err.message : '提交分层巩固单失败', 'error');
+                              })
+                              .finally(() => setBusyActionKey(null));
+                          }}
+                          style={[
+                            styles.presetPill,
+                            {
+                              backgroundColor:
+                                tier.student_count > 0 ? colors.accentSoft : colors.surface,
+                              borderColor:
+                                tier.student_count > 0 ? colors.accent : colors.border,
+                              opacity: tier.student_count > 0 ? 1 : 0.45,
+                            },
+                          ]}>
+                          <Text
+                            style={[
+                              typography.caption2,
+                              {
+                                color: tier.student_count > 0 ? colors.accent : colors.textDim,
+                                fontWeight: '700',
+                              },
+                            ]}>
+                            {busy ? '提交中…' : '直出本层'}
+                          </Text>
+                        </Pressable>
+                      </View>
+                    );
+                  })}
+                </View>
+              ) : null}
+
+              {/* M133: Flagged Low-Score / Sharp-Drop Personal Mistake Cards + Auto Correction Ledger Sync */}
+              {(activeStats.remediation_cards?.length ?? 0) > 0 ? (
+                <View style={{ gap: 6, marginTop: 4 }}>
+                  <View style={styles.rowBetween}>
+                    <Text style={[typography.caption2, { color: colors.textDim, fontWeight: '700' }]}>
+                      重点生个人巩固卡（低分/下滑自动入 7 天待订正本）
+                    </Text>
+                    {committedCorrectionCount !== null && committedCorrectionCount > 0 ? (
+                      <Pill label={`已入订正本 ${committedCorrectionCount}人`} tone="success" size="sm" />
+                    ) : null}
+                  </View>
+                  {activeStats.remediation_cards!.slice(0, 6).map((card) => {
+                    const key = `card:${card.student_id || card.student_name}`;
+                    const busy = busyActionKey === key;
+                    return (
+                      <View
+                        key={key}
+                        style={[
+                          styles.entryRow,
+                          {
+                            backgroundColor: colors.surfaceSoft,
+                            borderColor: colors.separator,
+                            borderRadius: radii.sm,
+                          },
+                        ]}>
+                        <View style={{ flex: 1, gap: 2 }}>
+                          <View style={styles.pillWrap}>
+                            <Text style={[typography.caption1, { color: colors.text, fontWeight: '700' }]}>
+                              {card.student_name}
+                            </Text>
+                            <Pill label={card.reason} tone="warning" size="sm" />
+                          </View>
+                          {card.note ? (
+                            <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+                              卷面备注：{card.note}
+                            </Text>
+                          ) : null}
+                        </View>
+                        <Pressable
+                          disabled={!workspaceId || busyActionKey !== null}
+                          onPress={() => {
+                            if (!workspaceId) return;
+                            triggerLightHaptic();
+                            setBusyActionKey(key);
+                            void triggerHeadlessJob({
+                              workspaceId,
+                              jobKind: 'variant_practice',
+                              title: `${card.student_name} ${title || '小测'}个人错题巩固卡`,
+                              prompt: card.card_prompt,
+                              className: defaultClassName || undefined,
+                              subject,
+                              studentName: card.student_name,
+                            })
+                              .then(() => {
+                                triggerSuccessHaptic();
+                                showToast(`已为 ${card.student_name} 提交后台生成个人巩固卡`, 'success');
+                              })
+                              .catch((err) => {
+                                triggerErrorHaptic();
+                                showToast(err instanceof Error ? err.message : '提交巩固卡失败', 'error');
+                              })
+                              .finally(() => setBusyActionKey(null));
+                          }}
+                          style={[
+                            styles.presetPill,
+                            {
+                              backgroundColor: colors.accentSoft,
+                              borderColor: colors.accent,
+                            },
+                          ]}>
+                          <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+                            {busy ? '提交中…' : '直出巩固卡'}
+                          </Text>
+                        </Pressable>
+                      </View>
+                    );
+                  })}
+                </View>
+              ) : null}
             </View>
           </Card>
         ) : null}
