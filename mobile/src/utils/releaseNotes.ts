@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 120;
+  return 121;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 121,
+    version: '1.0.0',
+    date: '2026-12-19',
+    title: '功能深化 M134：弱网离线无头备课与题篮组卷自动入队、恢复联网自动补发',
+    summary:
+      '打通校园弱网/电梯死角场景的最后一块离线拼图：① 在搜题组卷、课表备课、成绩讲评单或课堂分层作业提交后台生成时，若遇弱网或超时，任务自动持久化存入本地离线队列而不丢题；② 顶部后台横幅与云空间实时呈现「弱网待发」卡片，支持手动「立即重试」或「取消排队」；③ 恢复联网或切回前台时自动补发至云端并无缝衔接实时进度轮询。',
+    highlights: [
+      {
+        icon: 'icloud.and.arrow.up',
+        title: '弱网组卷与后台备课自动保底入队',
+        desc: '网络波动或断网时不再报错丢弃精心挑好的题目与备课参数，自动写入本地持久化离线队列。',
+      },
+      {
+        icon: 'arrow.clockwise.icloud',
+        title: '联网自动补发 + 横幅一键重试',
+        desc: '恢复网络后自动提交云端并启动进度跟踪，也可在横幅或首页离线队列随时手动重试或复制原稿。',
+      },
+    ],
+  },
   {
     build_number: 120,
     version: '1.0.0',
