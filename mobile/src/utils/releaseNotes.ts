@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 117;
+  return 118;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 118,
+    version: '1.0.0',
+    date: '2026-12-18',
+    title: '功能完善 M131：题库选题篮跨重启持久化、学生/教师版与 A4/A3 切换及课表无跳转备课',
+    summary:
+      '继续打磨三大高频教学操作：① 全网搜题底部选题篮现已按工作区自动持久化至本地文件，切出页面或重启应用不丢题，并新增「教师版含答案 / 学生版不含答案」与「A4 单栏 / A3 双栏」直出排版开关；② 课表页挂载后台成稿横幅，「AI 备本节课（教案 + 随堂小测）」改为直接提交后台直出，不再强跳对话干等；③ 课堂实录复盘页的「下节 3 题小练」同步升级为原地后台直出。',
+    highlights: [
+      {
+        icon: 'tray.full.fill',
+        title: '题库选题篮自动持久保存 + 学生/教师版 & A4/A3 切换',
+        desc: '跨搜题、跨页面、跨重启均保留已选真题；底部一键切换学生空白卷或教师含解析版，以及 A4 单栏或 A3 双栏直出。',
+      },
+      {
+        icon: 'doc.richtext',
+        title: '课表一键备课与课堂 3 题小练全程后台直出',
+        desc: '点课表「AI 备本节课」或录课「下节 3 题小练」直接在后台排版，做好后在页顶横幅一键预览与隔空打印。',
+      },
+    ],
+  },
   {
     build_number: 117,
     version: '1.0.0',

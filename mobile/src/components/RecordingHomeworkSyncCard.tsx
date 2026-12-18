@@ -135,13 +135,29 @@ export function RecordingHomeworkSyncCard({
               {quickQuizPrompt ? (
                 <View style={{ flex: 1 }}>
                   <Button
-                    title="下节 3 题小练"
-                    icon="text.bubble"
+                    title={launchingDoc === 'quiz' ? '生成中…' : '下节 3 题小练'}
+                    icon="doc.richtext"
                     size="sm"
                     variant="secondary"
+                    loading={launchingDoc === 'quiz'}
+                    disabled={launchingDoc !== null}
                     onPress={() => {
                       triggerLightHaptic();
-                      onOpenChatWithPrompt(quickQuizPrompt);
+                      setLaunchingDoc('quiz');
+                      void triggerHeadlessJob({
+                        workspaceId,
+                        jobKind: 'warmup_pdf',
+                        title: '下节课 3 题随堂小练',
+                        prompt: quickQuizPrompt,
+                      })
+                        .then(() => {
+                          triggerSuccessHaptic();
+                          showToast('已在后台生成 3 题小练，做好后顶部横幅直接预览打印', 'success');
+                        })
+                        .catch(() => {
+                          onOpenChatWithPrompt(quickQuizPrompt);
+                        })
+                        .finally(() => setLaunchingDoc(null));
                     }}
                     fullWidth
                   />

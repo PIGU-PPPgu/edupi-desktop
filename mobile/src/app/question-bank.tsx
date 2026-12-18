@@ -49,6 +49,11 @@ import {
   startDirectOAuthFromDevice,
   type DirectOAuthSession,
 } from '@/utils/questionBankDirect';
+import {
+  loadPersistedQuestionBasketSync,
+  savePersistedQuestionBasket,
+  type PaperPageLayout,
+} from '@/utils/questionBasketStore';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import {
@@ -308,14 +313,50 @@ export default function QuestionBankScreen() {
   const [openCitations, setOpenCitations] = useState<OpenQuestionCitation[]>([]);
   const [skippedGatedCount, setSkippedGatedCount] = useState(0);
   const [lastSearchMs, setLastSearchMs] = useState<number | null>(null);
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  // M129 (P6): Persistent multi-query question basket — survives subsequent keyword searches
-  const [basketById, setBasketById] = useState<Record<string, OpenQuestionItem>>({});
+  const [initialSavedBasket] = useState(() => loadPersistedQuestionBasketSync(workspaceId));
+  const [selectedIds, setSelectedIds] = useState<string[]>(
+    () => initialSavedBasket?.selectedIds ?? [],
+  );
+  // M129 (P6) + M131: Persistent multi-query question basket (persisted per workspace on disk)
+  const [basketById, setBasketById] = useState<Record<string, OpenQuestionItem>>(
+    () => initialSavedBasket?.basketById ?? {},
+  );
+  const [includeAnswers, setIncludeAnswers] = useState<boolean>(
+    () => initialSavedBasket?.includeAnswers ?? true,
+  );
+  const [pageLayout, setPageLayout] = useState<PaperPageLayout>(
+    () => initialSavedBasket?.pageLayout ?? 'a4_portrait',
+  );
+  const hydratedBasketWorkspaceRef = useRef<string | null>(workspaceId);
   const [composingFormat, setComposingFormat] = useState<'pdf' | 'word' | null>(null);
   const [expandedAnswerIds, setExpandedAnswerIds] = useState<Record<string, boolean>>({});
   const [searchError, setSearchError] = useState<string | null>(null);
   // M119: Collapsible filter drawer — auto-folds after results arrive to maximize question reading space
   const [filtersExpanded, setFiltersExpanded] = useState(true);
+
+  useEffect(() => {
+    if (!workspaceId || hydratedBasketWorkspaceRef.current === workspaceId) return;
+    hydratedBasketWorkspaceRef.current = workspaceId;
+    const timer = setTimeout(() => {
+      const saved = loadPersistedQuestionBasketSync(workspaceId);
+      setSelectedIds(saved?.selectedIds ?? []);
+      setBasketById(saved?.basketById ?? {});
+      setIncludeAnswers(saved?.includeAnswers ?? true);
+      setPageLayout(saved?.pageLayout ?? 'a4_portrait');
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [workspaceId]);
+
+  useEffect(() => {
+    if (!workspaceId || hydratedBasketWorkspaceRef.current !== workspaceId) return;
+    savePersistedQuestionBasket({
+      workspaceId,
+      selectedIds,
+      basketById,
+      includeAnswers,
+      pageLayout,
+    });
+  }, [basketById, includeAnswers, pageLayout, selectedIds, workspaceId]);
 
   const handleOpenQuestionSearch = useCallback(
     async (overrides?: { query?: string; grade?: string; subject?: string }) => {
@@ -419,14 +460,15 @@ export default function QuestionBankScreen() {
           jobKind: 'compose_paper',
           title,
           contentMarkdown,
-          answerKey,
+          answerKey: includeAnswers ? answerKey : '',
           subject: selectedSubject,
           format: format === 'word' ? 'word_docx' : 'latex_pdf',
           includeExamHeader: true,
+          pageLayout,
         })
           .then(() => {
             showToast(
-              `已直接提交后台直出排版（${selectedQuestionItems.length} 题 · ${format === 'word' ? 'Word' : 'PDF'}），原题零改写，做好后顶部横幅预览打印`,
+              `已提交后台直出（${selectedQuestionItems.length} 题 · ${format === 'word' ? 'Word' : 'PDF'} · ${includeAnswers ? '含答案解析' : '纯学生卷'} · ${pageLayout === 'a3_two_col' ? 'A3 双栏' : 'A4 单栏'}）`,
               'success',
             );
           })
@@ -450,7 +492,18 @@ export default function QuestionBankScreen() {
         },
       } as Href);
     },
-    [composingFormat, router, searchQuery, selectedGrade, selectedQuestionItems, selectedSubject, showToast, workspaceId],
+    [
+      composingFormat,
+      includeAnswers,
+      pageLayout,
+      router,
+      searchQuery,
+      selectedGrade,
+      selectedQuestionItems,
+      selectedSubject,
+      showToast,
+      workspaceId,
+    ],
   );
 
   // In-app OAuth WebView state
@@ -1576,7 +1629,7 @@ export default function QuestionBankScreen() {
           ]}>
           <View style={styles.basketHeadRow}>
             <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
-              选题篮 · 已选 {selectedQuestionItems.length} 题（跨次累积）
+              选题篮 · 已选 {selectedQuestionItems.length} 题（自动持久保存）
             </Text>
             <Pressable
               accessibilityRole="button"
@@ -1586,6 +1639,66 @@ export default function QuestionBankScreen() {
                 setBasketById({});
               }}>
               <Text style={[typography.caption1, { color: colors.textMuted }]}>清空题篮</Text>
+            </Pressable>
+          </View>
+          <View style={styles.basketOptionsRow}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                triggerSelectionHaptic();
+                setIncludeAnswers((prev) => !prev);
+              }}
+              style={[
+                styles.filterTogglePill,
+                {
+                  backgroundColor: includeAnswers ? colors.accentSoft : colors.surfaceSoft,
+                  borderColor: includeAnswers ? colors.accent : colors.border,
+                  borderRadius: radii.pill,
+                },
+              ]}>
+              <SymbolIcon
+                name={includeAnswers ? 'checkmark.circle.fill' : 'doc.plaintext'}
+                size={11}
+                color={includeAnswers ? colors.accent : colors.textMuted}
+              />
+              <Text
+                style={[
+                  typography.caption2,
+                  { color: includeAnswers ? colors.accent : colors.textMuted, fontWeight: '600' },
+                ]}>
+                {includeAnswers ? '教师版 · 含参考答案' : '学生版 · 不含答案'}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                triggerSelectionHaptic();
+                setPageLayout((prev) => (prev === 'a4_portrait' ? 'a3_two_col' : 'a4_portrait'));
+              }}
+              style={[
+                styles.filterTogglePill,
+                {
+                  backgroundColor:
+                    pageLayout === 'a3_two_col' ? colors.accentSoft : colors.surfaceSoft,
+                  borderColor: pageLayout === 'a3_two_col' ? colors.accent : colors.border,
+                  borderRadius: radii.pill,
+                },
+              ]}>
+              <SymbolIcon
+                name={pageLayout === 'a3_two_col' ? 'rectangle.split.2x1' : 'doc'}
+                size={11}
+                color={pageLayout === 'a3_two_col' ? colors.accent : colors.textMuted}
+              />
+              <Text
+                style={[
+                  typography.caption2,
+                  {
+                    color: pageLayout === 'a3_two_col' ? colors.accent : colors.textMuted,
+                    fontWeight: '600',
+                  },
+                ]}>
+                {pageLayout === 'a3_two_col' ? 'A3 双栏卷' : 'A4 单栏卷'}
+              </Text>
             </Pressable>
           </View>
           <View style={{ flexDirection: 'row', gap: 10 }}>
@@ -1779,5 +1892,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+  },
+  basketOptionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
   },
 });
