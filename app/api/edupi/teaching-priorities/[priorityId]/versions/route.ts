@@ -9,6 +9,7 @@ import {
   type TeachingPriorityRestoreBody,
 } from "@/lib/edupi-teaching-priority-request";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
+import { buildTeachingPriorityPerceptionEvent, emitL5PerceptionEvents } from "@/lib/edupi-l5-perception-emitter";
 import {
   TeachingPriorityError,
   readTeachingPriorityHistory,
@@ -109,8 +110,25 @@ export async function POST(request: Request, { params }: { params: Promise<{ pri
     const version = versionFor(initial.history, body.versionId);
     if (!version) return errorResponse("version_not_found", 404, "这个教学重点版本已不存在");
     const desired = desiredValues(version, body.versionSide);
+    const emitRestoredPriorityToL5 = (priority: EducationTeachingPriority) => {
+      void emitL5PerceptionEvents([
+        buildTeachingPriorityPerceptionEvent({
+          priorityId: priority.id,
+          action: "restore",
+          revision: priority.revision,
+          subject: priority.subject,
+          className: priority.className,
+          topic: priority.topic,
+          note: priority.note,
+          status: priority.status,
+        }),
+      ]).catch(() => {});
+    };
     const requestId = teachingPriorityRestoreRequestId({ priorityId, ...body });
-    if (ownedRestore(initial, body, requestId, desired)) return NextResponse.json({ result: null, data: initial.data, history: initial.history, reconciled: true });
+    if (ownedRestore(initial, body, requestId, desired)) {
+      emitRestoredPriorityToL5(initial.priority);
+      return NextResponse.json({ result: null, data: initial.data, history: initial.history, reconciled: true });
+    }
     if (initial.priority.revision !== body.expectedRevision) return errorResponse("stale_priority", 409, "教学重点已更新，请刷新后重试");
     if (sameTeachingPriorityValues(initial.values, desired)) return errorResponse("version_already_current", 409, "当前教学重点已经是这个版本");
 
@@ -121,11 +139,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ pri
         if (error instanceof EduPiCloudError) throw error;
         return null;
       });
-      if (reconciled && ownedRestore(reconciled, body, requestId, desired)) return NextResponse.json({ result: null, data: reconciled.data, history: reconciled.history, reconciled: true });
+      if (reconciled && ownedRestore(reconciled, body, requestId, desired)) {
+        emitRestoredPriorityToL5(reconciled.priority);
+        return NextResponse.json({ result: null, data: reconciled.data, history: reconciled.history, reconciled: true });
+      }
       throw error;
     }
     const verified = await currentState(priorityId);
     if (!verified || !verifiesReceipt(verified, receipt, desired)) return errorResponse("invalid_response", 502, "教学重点恢复结果未能与 Core 对账");
+    emitRestoredPriorityToL5(verified.priority);
     return NextResponse.json({ result: receipt, data: verified.data, history: verified.history, reconciled: false });
   } catch (error) {
     if (error instanceof EduPiCloudError) return errorResponse(error.code, error.status, error.message);

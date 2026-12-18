@@ -70,6 +70,10 @@ function load(route, error, overrides = {}) {
     "@/lib/edupi-attention-outbox": {},
     "@/lib/edupi-material-metadata": { readMaterialMetadataHistory: unexpected },
     "@/lib/edupi-runtime-supervisor": { ensureEduPiRuntime: unexpected },
+    "@/lib/edupi-l5-perception-emitter": {
+      buildTeachingPriorityPerceptionEvent: () => null,
+      emitL5PerceptionEvents: async () => ({ emitted: 0, skipped: true }),
+    },
     ...overrides,
   };
   const result = { exports: {} };

@@ -242,6 +242,10 @@ function fixture(options = {}) {
     "@/lib/edupi-runtime-supervisor": { ensureEduPiRuntime: async () => host },
     "@/lib/safe-mode": { canStartEduPiCapabilityDrafts: () => options.isolated !== false },
     "@/lib/edupi-ambient-session-lock": { withEduPiAmbientSessionLock: async (id, callback) => { locks.push(id); return callback(); } },
+    "@/lib/edupi-l5-perception-emitter": {
+      buildLessonReflectionPerceptionEvent: () => null,
+      emitL5PerceptionEvents: async () => ({ emitted: 0, skipped: true }),
+    },
   };
   const routeModule = { exports: {} };
   const originalStateDir = process.env.PI_DESKTOP_STATE_DIR;

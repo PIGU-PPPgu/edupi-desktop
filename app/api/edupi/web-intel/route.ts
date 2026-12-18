@@ -7,6 +7,7 @@ import {
 } from "@/lib/edupi-core-autonomy";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import {
+  buildWebIntelActivityPerceptionEvent,
   buildWebIntelPromotePerceptionEvent,
   emitL5PerceptionEvents,
 } from "@/lib/edupi-l5-perception-emitter";
@@ -131,6 +132,9 @@ export async function POST(request: Request) {
         signal: request.signal,
         timeoutMs: 45_000,
       });
+      void emitL5PerceptionEvents([
+        buildWebIntelActivityPerceptionEvent({ action: "collect", result }),
+      ]).catch(() => {});
       return NextResponse.json(result, { headers: AUTONOMY_NO_STORE_HEADERS });
     }
 
@@ -143,6 +147,15 @@ export async function POST(request: Request) {
       const payload: Record<string, unknown> = { item_id: itemId, decision };
       if (typeof body.note === "string") payload.note = body.note.trim().slice(0, 2000) || null;
       const result = await callCoreAutonomyRpc("web_intel_review", payload, { signal: request.signal });
+      void emitL5PerceptionEvents([
+        buildWebIntelActivityPerceptionEvent({
+          action: "review",
+          itemId,
+          decision,
+          note: typeof payload.note === "string" ? payload.note : null,
+          result,
+        }),
+      ]).catch(() => {});
       return NextResponse.json(result, { headers: AUTONOMY_NO_STORE_HEADERS });
     }
 

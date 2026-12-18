@@ -9,8 +9,11 @@ import { isL5EngineApiRequestAllowed } from "@/lib/edupi-l5-api-auth";
 import {
   collectDesktopFolderSignals,
   collectDingTalkSignals,
+  collectZhixueCacheSignals,
   mapL5BridgeSignalToLocalPerceptionEvent,
   readL5BridgeConfig,
+  startWatchedFolderObserver,
+  type WatchedFolderObserverHandle,
 } from "@/lib/edupi-l5-bridge";
 import {
   buildSanitizedL5QuestionBankContext,
@@ -667,6 +670,72 @@ function computeInboxStreamSignature(inbox: L5EngineInboxSnapshot): string {
   });
 }
 
+const watchedFolderObserverState = globalThis as typeof globalThis & {
+  __edupiL5FolderObserver?: {
+    key: string;
+    handle: WatchedFolderObserverHandle;
+    target: { baseUrl: string; authToken?: string };
+  };
+  __edupiL5FolderObserverExitHook?: boolean;
+};
+
+function ensureLocalFolderWatcher(target: { baseUrl: string; authToken?: string }): void {
+  if (
+    process.env.EDUPI_L5_DISABLE_AUTO_PERCEPTION === "1" ||
+    process.env.NODE_ENV === "test" ||
+    typeof startWatchedFolderObserver !== "function"
+  ) {
+    return;
+  }
+  try {
+    const cfg = readL5BridgeConfig();
+    if (!Array.isArray(cfg.watchedFolders) || cfg.watchedFolders.length === 0) return;
+    const key = `${cfg.watchedFolders.join("|")}=>${cfg.outputFolder || ""}`;
+    const existing = watchedFolderObserverState.__edupiL5FolderObserver;
+    if (existing && existing.key === key) {
+      existing.target = target;
+      return;
+    }
+    if (existing) {
+      existing.handle.close();
+      watchedFolderObserverState.__edupiL5FolderObserver = undefined;
+    }
+    const handle = startWatchedFolderObserver({
+      folders: cfg.watchedFolders,
+      outputFolder: cfg.outputFolder,
+      debounceMs: 2_500,
+      onRelevantChange: () => {
+        const latestTarget = watchedFolderObserverState.__edupiL5FolderObserver?.target;
+        if (!latestTarget) return;
+        try {
+          const freshCfg = readL5BridgeConfig();
+          const folderSignals = collectDesktopFolderSignals(freshCfg).signals;
+          const events = folderSignals
+            .map(mapL5BridgeSignalToLocalPerceptionEvent)
+            .filter((ev): ev is NonNullable<typeof ev> => Boolean(ev));
+          if (events.length > 0) {
+            void emitL5PerceptionEvents(events, { target: latestTarget, triggerCruise: true }).catch(() => {});
+          }
+        } catch {
+          // Never propagate background folder-watch errors
+        }
+      },
+    });
+    // Always retain the observer handle and target even when initial watchedCount === 0
+    // because startWatchedFolderObserver runs a self-healing poller for late-mounted folders;
+    // discarding it would orphan the live timer and drop recovery callbacks.
+    watchedFolderObserverState.__edupiL5FolderObserver = { key, handle, target };
+    if (!watchedFolderObserverState.__edupiL5FolderObserverExitHook) {
+      watchedFolderObserverState.__edupiL5FolderObserverExitHook = true;
+      process.once("exit", () => {
+        watchedFolderObserverState.__edupiL5FolderObserver?.handle.close();
+      });
+    }
+  } catch {
+    // Non-fatal: periodic catchup remains active
+  }
+}
+
 function triggerDebouncedLocalPerceptionCatchup(target: { baseUrl: string; authToken?: string }): boolean {
   if (process.env.EDUPI_L5_DISABLE_AUTO_PERCEPTION === "1" || process.env.NODE_ENV === "test") {
     return false;
@@ -683,7 +752,11 @@ function triggerDebouncedLocalPerceptionCatchup(target: { baseUrl: string; authT
       const dtSignals = cfg.dingtalkEnabled
         ? (await collectDingTalkSignals(cfg.lookbackHours).catch(() => ({ signals: [] }))).signals
         : [];
-      const events = [...folderSignals, ...dtSignals]
+      const zxSignals =
+        typeof collectZhixueCacheSignals === "function"
+          ? collectZhixueCacheSignals(process.env.EDUPI_DATA_ROOT || process.env.EDUPI_PROJECT_ROOT).signals
+          : [];
+      const events = [...folderSignals, ...dtSignals, ...zxSignals]
         .map(mapL5BridgeSignalToLocalPerceptionEvent)
         .filter((ev): ev is NonNullable<typeof ev> => Boolean(ev));
       if (events.length > 0) {
@@ -708,9 +781,27 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const isWake = url.searchParams.get("wake") === "1";
     const target = await ensureEduPiL5DaemonTarget(process.env, { verifyHealth: isWake });
+    const isAutomatedTestRuntime =
+      process.env.NODE_ENV === "test" ||
+      Boolean(process.env.NODE_TEST_CONTEXT) ||
+      process.execArgv.some((arg) => arg === "--test" || arg.startsWith("--test-")) ||
+      process.env.EDUPI_L5_DISABLE_BACKGROUND_WATCHERS === "1";
+    const allowBackgroundWatchers =
+      !isAutomatedTestRuntime || process.env.EDUPI_L5_ALLOW_TEST_BACKGROUND_WATCHERS === "1";
+
     if (isWake) {
+      if (target) {
+        // Immediately drain any offline-spooled perception & implicit-feedback events on wake
+        void drainL5OfflinePerceptionSpool({
+          target,
+          triggerCruise: true,
+        }).catch(() => {});
+        if (allowBackgroundWatchers) {
+          ensureLocalFolderWatcher(target);
+        }
+      }
       const catchupTriggered =
-        Boolean(target) && url.searchParams.get("catchup") === "1"
+        Boolean(target) && allowBackgroundWatchers && url.searchParams.get("catchup") !== "0"
           ? triggerDebouncedLocalPerceptionCatchup(target!)
           : false;
       return NextResponse.json(

@@ -5,6 +5,10 @@ import { isDesktopApiRequestAllowed } from "@/lib/desktop-api-auth";
 import { resolveEduPiBridgeRoots } from "@/lib/edupi-core-snapshot";
 import { ensureEduPiRuntime } from "@/lib/edupi-runtime-supervisor";
 import { hasJsonContentType } from "@/lib/request-security";
+import {
+  buildScheduleConflictResolvedPerceptionEvent,
+  emitL5PerceptionEvents,
+} from "@/lib/edupi-l5-perception-emitter";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -110,6 +114,14 @@ export async function POST(request: Request) {
       expected_conflict_hash: body.expectedConflictHash, decision: body.decision,
     });
     if (response.ok !== true) return errorResponse(String(response.error_code || "schedule_conflict_unavailable"), statusFor(String(response.error_code)));
+    void emitL5PerceptionEvents([
+      buildScheduleConflictResolvedPerceptionEvent({
+        conflictId: String(body.conflictId),
+        kind: body.kind as "calendar" | "timetable",
+        canonicalId: String(body.canonicalId),
+        decision: String(body.decision),
+      }),
+    ]).catch(() => {});
     return NextResponse.json({ ok: true, result: response.result, externalSend: false });
   } catch (error) {
     if (error instanceof RequestBodyTooLargeError) return errorResponse("schedule_conflict_invalid", 413);

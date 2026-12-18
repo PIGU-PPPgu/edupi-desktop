@@ -13,7 +13,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { ClassroomRecord, GradeInput } from "./edupi-classroom-types";
+import type { ClassroomRecord, DutyInput, GradeInput, SeatingInput } from "./edupi-classroom-types";
 import {
   getActiveEduPiL5DaemonTarget,
   getEduPiL5OfflineSpoolDir,
@@ -53,11 +53,71 @@ const MAX_BATCH_EVENTS = 50;
 const MAX_GRADE_STUDENT_ALERTS = 15;
 const DEFAULT_EMIT_TIMEOUT_MS = 1_500;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const SHANGHAI_OFFSET_MS = 8 * 3_600_000;
+const WEEKDAY_CN_MAP: Record<string, number> = {
+  一: 1,
+  二: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  日: 0,
+  天: 0,
+};
+
+export interface ExtractL5DueDateOptions {
+  /** Opt-in resolution of relative Chinese phrases ("今天/明天/后天/本周五/下周一"). Defaults to false for cloud-parser parity. */
+  resolveRelative?: boolean;
+  /** Optional YYYY-MM-DD reference date in Asia/Shanghai (defaults to today CST). */
+  referenceYmd?: string;
+}
 
 function isValidIsoDate(candidate: string): boolean {
   if (!ISO_DATE_RE.test(candidate)) return false;
   const parsed = new Date(`${candidate}T00:00:00Z`);
   return !Number.isNaN(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === candidate;
+}
+
+function shanghaiTodayYmd(nowMs = Date.now()): string {
+  return new Date(nowMs + SHANGHAI_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function shanghaiDateFromIsoOrFallback(iso: string | undefined, fallbackYmd?: string): string {
+  if (iso) {
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms)) return new Date(ms + SHANGHAI_OFFSET_MS).toISOString().slice(0, 10);
+    const prefix = String(iso).slice(0, 10);
+    if (isValidIsoDate(prefix)) return prefix;
+  }
+  return fallbackYmd && isValidIsoDate(fallbackYmd) ? fallbackYmd : shanghaiTodayYmd();
+}
+
+function addDaysYmd(baseYmd: string, deltaDays: number): string | undefined {
+  if (!isValidIsoDate(baseYmd)) return undefined;
+  const ms = Date.parse(`${baseYmd}T00:00:00Z`);
+  if (!Number.isFinite(ms)) return undefined;
+  return new Date(ms + deltaDays * 86_400_000).toISOString().slice(0, 10);
+}
+
+function resolveMonthDayAgainstReference(month: number, day: number, refYmd: string): string | undefined {
+  if (!Number.isInteger(month) || !Number.isInteger(day) || month < 1 || month > 12 || day < 1 || day > 31) {
+    return undefined;
+  }
+  const refYear = Number(refYmd.slice(0, 4));
+  const mm = String(month).padStart(2, "0");
+  const dd = String(day).padStart(2, "0");
+  const sameYear = `${refYear}-${mm}-${dd}`;
+  const refMs = Date.parse(`${refYmd}T00:00:00Z`);
+  if (isValidIsoDate(sameYear)) {
+    const sameMs = Date.parse(`${sameYear}T00:00:00Z`);
+    // If more than 60 days in the past (e.g. Dec notice mentioning Jan 5), roll to next year.
+    if (refMs - sameMs > 60 * 86_400_000) {
+      const nextYear = `${refYear + 1}-${mm}-${dd}`;
+      if (isValidIsoDate(nextYear)) return nextYear;
+    }
+    return sameYear;
+  }
+  return undefined;
 }
 
 export function redactL5PerceptionText(value: unknown, maxLen = 1000): string {
@@ -76,11 +136,164 @@ export function redactL5PerceptionText(value: unknown, maxLen = 1000): string {
     .slice(0, maxLen);
 }
 
-export function extractL5DueDate(text: unknown): string | undefined {
-  const match = String(text ?? "").match(/\b(20\d{2})[-/](\d{2})[-/](\d{2})\b/u);
-  if (!match) return undefined;
-  const candidate = `${match[1]}-${match[2]}-${match[3]}`;
-  return isValidIsoDate(candidate) ? candidate : undefined;
+function resolveRelativePhrase(phrase: string, refYmd: string): string | undefined {
+  if (/大后天/u.test(phrase)) return addDaysYmd(refYmd, 3);
+  if (/后天/u.test(phrase)) return addDaysYmd(refYmd, 2);
+  if (/明天|明日/u.test(phrase)) return addDaysYmd(refYmd, 1);
+  if (/今天|今日|今晚|当天/u.test(phrase)) return refYmd;
+  const wkMatch = phrase.match(/(?:(本|这|下)周?(?:周|星期)?|(?:周|星期))([一二三四五六日天])/u);
+  if (wkMatch) {
+    const scope = wkMatch[1] || "";
+    const targetDow = WEEKDAY_CN_MAP[wkMatch[2]];
+    if (targetDow !== undefined) {
+      const refDow = new Date(`${refYmd}T00:00:00Z`).getUTCDay();
+      const isoRef = refDow === 0 ? 7 : refDow;
+      const isoTarget = targetDow === 0 ? 7 : targetDow;
+      let delta = isoTarget - isoRef;
+      if (scope === "下") delta += 7;
+      else if (!scope && delta < 0) delta += 7;
+      return addDaysYmd(refYmd, delta);
+    }
+  }
+  return undefined;
+}
+
+export function extractL5DueDate(
+  text: unknown,
+  options: ExtractL5DueDateOptions = {}
+): string | undefined {
+  const raw = String(text ?? "").normalize("NFKC");
+  if (!raw.trim()) return undefined;
+  const refYmd =
+    options.referenceYmd && isValidIsoDate(options.referenceYmd)
+      ? options.referenceYmd
+      : shanghaiTodayYmd();
+
+  const isNegatedOrCanceled =
+    /(?:(?:没有|无需|不用|不必|无)(?:需要|需)?(?:办理|提交|上交|交表|交作业|交|处理|安排|待办|事项|任务)|已取消.{0,8}(?:无需|不用|不必|不再)|(?:安排|通知|提交|交表|会议|考试).{0,4}已取消(?![，,。；;\s]*(?:改|调|延|顺延)))/u.test(
+      raw
+    );
+
+  // Pass 1A (Highest priority): dates explicitly anchored to deadline/submission verbs across all formats
+  // (evaluated BEFORE event anchors like "开会" so "2026年12月18日开会，12月20日前提交" -> "2026-12-20")
+  const deadlineFullBefore = raw.match(
+    /(?<!(?:\d|\d\.))(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日|号)?\s*(?:之前|前|截止|截稿|上交|提交|报送|交表|交作业)/u
+  );
+  if (deadlineFullBefore) {
+    const c = `${deadlineFullBefore[1]}-${String(Number(deadlineFullBefore[2])).padStart(2, "0")}-${String(Number(deadlineFullBefore[3])).padStart(2, "0")}`;
+    return isValidIsoDate(c) ? c : undefined;
+  }
+  const deadlineFullAfter = raw.match(
+    /(?:截止|截稿|之前|前提交|前上交|前完成|前报送|到期|提交|上交)[^0-9\n]{0,8}(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日|号)?(?!(?:\d|\.\d))/u
+  );
+  if (deadlineFullAfter) {
+    const c = `${deadlineFullAfter[1]}-${String(Number(deadlineFullAfter[2])).padStart(2, "0")}-${String(Number(deadlineFullAfter[3])).padStart(2, "0")}`;
+    return isValidIsoDate(c) ? c : undefined;
+  }
+  const anchoredCnBefore = raw.match(
+    /(?<![\d.年])(\d{1,2})月(\d{1,2})(?:日|号)\s*(?:之前|前|截止|截稿|上交|提交|报送|交表|交作业)/u
+  );
+  if (anchoredCnBefore) {
+    return resolveMonthDayAgainstReference(Number(anchoredCnBefore[1]), Number(anchoredCnBefore[2]), refYmd);
+  }
+  const anchoredCnAfter = raw.match(
+    /(?:截止|截稿|之前|前提交|前上交|前完成|前报送|到期)[^0-9\n]{0,8}(?<![\d年])(\d{1,2})月(\d{1,2})(?:日|号)/u
+  );
+  if (anchoredCnAfter) {
+    return resolveMonthDayAgainstReference(Number(anchoredCnAfter[1]), Number(anchoredCnAfter[2]), refYmd);
+  }
+  const deadlineDotAfter = raw.match(
+    /(?:截止|截稿|之前|前提交|前上交|前完成|前报送|到期)[^0-9\n]{0,6}(?<![\d/.-])(\d{1,2})[./](\d{1,2})(?![\d./分%])/u
+  );
+  if (deadlineDotAfter) {
+    return resolveMonthDayAgainstReference(Number(deadlineDotAfter[1]), Number(deadlineDotAfter[2]), refYmd);
+  }
+  const deadlineDotBefore = raw.match(
+    /(?<![vV\d./-])(\d{1,2})[./](\d{1,2})\s*(?:之前|前|截止|截稿|上交|提交|报送|交表|交作业)/u
+  );
+  if (deadlineDotBefore) {
+    return resolveMonthDayAgainstReference(Number(deadlineDotBefore[1]), Number(deadlineDotBefore[2]), refYmd);
+  }
+  if (options.resolveRelative && !isNegatedOrCanceled) {
+    const anchoredRel = raw.match(
+      /(?<![上])((?:(?:下|本|这)?(?:周|星期))(?:周|星期)?[一二三四五六日天]|大后天|后天|明天|明日|今天|今日|今晚|当天)\s*(?:下班|晚上|上午|下午)?(?:之前|前|截止|截稿|交表|交作业|提交|上交|报送|交)/u
+    );
+    if (anchoredRel) {
+      return resolveRelativePhrase(anchoredRel[1], refYmd);
+    }
+  }
+
+  // Pass 1B: dates anchored to event verbs (meeting/exam/parent-meeting/open-class)
+  const eventFullBefore = raw.match(
+    /(?<!(?:\d|\d\.))(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日|号)?\s*(?:开会|考试|测验|家长会|公开课)/u
+  );
+  if (eventFullBefore) {
+    const c = `${eventFullBefore[1]}-${String(Number(eventFullBefore[2])).padStart(2, "0")}-${String(Number(eventFullBefore[3])).padStart(2, "0")}`;
+    return isValidIsoDate(c) ? c : undefined;
+  }
+  const eventFullAfter = raw.match(
+    /(?:开会|考试|测验|家长会|公开课)[^0-9\n]{0,8}(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日|号)?(?!(?:\d|\.\d))/u
+  );
+  if (eventFullAfter) {
+    const c = `${eventFullAfter[1]}-${String(Number(eventFullAfter[2])).padStart(2, "0")}-${String(Number(eventFullAfter[3])).padStart(2, "0")}`;
+    return isValidIsoDate(c) ? c : undefined;
+  }
+  const eventDotAfter = raw.match(
+    /(?:开会|考试|测验|家长会|公开课)[^0-9\n]{0,6}(?<![\d/.-])(\d{1,2})[./](\d{1,2})(?![\d./分%])/u
+  );
+  if (eventDotAfter) {
+    return resolveMonthDayAgainstReference(Number(eventDotAfter[1]), Number(eventDotAfter[2]), refYmd);
+  }
+  const eventDotBefore = raw.match(
+    /(?<![vV\d./-])(\d{1,2})[./](\d{1,2})\s*(?:开会|考试|测验|家长会|公开课)/u
+  );
+  if (eventDotBefore) {
+    return resolveMonthDayAgainstReference(Number(eventDotBefore[1]), Number(eventDotBefore[2]), refYmd);
+  }
+
+  // Pass 2: Unanchored explicit dates — return only if unambiguous (single distinct date)
+  const explicitDates = new Set<string>();
+  const fullRe = /(?<!(?:\d|\d\.))(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日|号)?(?!(?:\d|\.\d))/gu;
+  let fm: RegExpExecArray | null;
+  let sawInvalidExplicit = false;
+  while ((fm = fullRe.exec(raw)) !== null) {
+    const c = `${fm[1]}-${String(Number(fm[2])).padStart(2, "0")}-${String(Number(fm[3])).padStart(2, "0")}`;
+    if (isValidIsoDate(c)) explicitDates.add(c);
+    else sawInvalidExplicit = true;
+  }
+  const cnRe = /(?<![\d.年])(\d{1,2})月(\d{1,2})(?:日|号)/gu;
+  let cm: RegExpExecArray | null;
+  while ((cm = cnRe.exec(raw)) !== null) {
+    const resolved = resolveMonthDayAgainstReference(Number(cm[1]), Number(cm[2]), refYmd);
+    if (resolved) explicitDates.add(resolved);
+    else sawInvalidExplicit = true;
+  }
+  if (explicitDates.size === 1) return [...explicitDates][0];
+  if (explicitDates.size > 1 || sawInvalidExplicit) return undefined;
+
+  // Pass 3: Unanchored relative Chinese deadlines (strictly opt-in; require action/schedule semantics
+  // and exclude narrative/negated/completed remarks like "今天课堂表现很好，没有需办理的事项")
+  if (!options.resolveRelative || isNegatedOrCanceled) return undefined;
+  const scrubbed = raw.replace(/(?:今天|今日|昨天|昨日|刚才|刚刚)(?:收到|接到|看到|发现|得知|听闻|记录|登记|完成|表现|课堂)/gu, "");
+  const relMatch = scrubbed.match(
+    /(?<![上])((?:(?:下|本|这)?(?:周|星期))(?:周|星期)?[一二三四五六日天])(?=(?:前|截止|截稿|交|提交|上交|报送|开会|考|测|检查|汇报|下班|晚上|上午|下午|$|[\s，。；、]))/u
+  );
+  if (relMatch) {
+    return resolveRelativePhrase(relMatch[1], refYmd);
+  }
+  const dayActionBefore = scrubbed.match(
+    /(大后天|后天|明天|明日|今天|今日|今晚|当天)\s*(?:上午|下午|晚上|下班|放学|课前)?(?:前|之前|截止|截稿|提交|上交|交表|交作业|交齐|交|报送|开会|家长会|考试|测验|小测|公开课|检查|督导|汇报|完成|发)/u
+  );
+  if (dayActionBefore) {
+    return resolveRelativePhrase(dayActionBefore[1], refYmd);
+  }
+  const dayActionAfter = scrubbed.match(
+    /(?:截止|截稿|提交|上交|报送|开会|家长会|考试|测验|公开课)[^，。；\n]{0,6}(大后天|后天|明天|明日|今天|今日|今晚|当天)/u
+  );
+  if (dayActionAfter) {
+    return resolveRelativePhrase(dayActionAfter[1], refYmd);
+  }
+  return undefined;
 }
 
 export function computeL5PerceptionEventId(prefix: string, key: string): string {
@@ -276,6 +489,30 @@ export function buildClassroomGradesPerceptionEvents(
     .map((s) => redactL5PerceptionText(s?.name || "", 32))
     .filter(Boolean)
     .slice(0, 6);
+  const subjectStatSnippets: string[] = [];
+  if (Array.isArray(record.result?.subjects)) {
+    for (const st of record.result.subjects.slice(0, 4)) {
+      const sName = redactL5PerceptionText(st?.name || "", 24);
+      if (!sName) continue;
+      const metrics: string[] = [];
+      if (finiteNum(st.mean) !== null) metrics.push(`均分 ${Number(st.mean).toFixed(1)}`);
+      if (finiteNum(st.median) !== null) metrics.push(`中位数 ${Number(st.median).toFixed(1)}`);
+      if (finiteNum(st.pass_rate) !== null) {
+        const pr = Number(st.pass_rate);
+        metrics.push(`及格率 ${pr <= 1 ? (pr * 100).toFixed(1) : pr.toFixed(1)}%`);
+      }
+      if (finiteNum(st.excellent_rate) !== null) {
+        const er = Number(st.excellent_rate);
+        metrics.push(`优秀率 ${er <= 1 ? (er * 100).toFixed(1) : er.toFixed(1)}%`);
+      }
+      if (typeof st.missing === "number" && Number.isInteger(st.missing) && st.missing > 0) {
+        metrics.push(`缺考 ${st.missing} 人`);
+      }
+      if (metrics.length > 0) {
+        subjectStatSnippets.push(`${sName}（${metrics.join("、")}）`);
+      }
+    }
+  }
   events.push({
     eventId: computeL5PerceptionEventId("grade-rec", `${record.id}:r${record.revision}:${action}`),
     source: "zhixue_score_alert",
@@ -283,7 +520,7 @@ export function buildClassroomGradesPerceptionEvents(
     channel: "admin_group",
     title: `${className}成绩${action === "publish" ? "已发布" : "已更新"}：${title}`.slice(0, 200),
     content: redactL5PerceptionText(
-      `[班级成绩] ${className}「${title}」（${input.date || "近期"}，rev ${record.revision}）${subjectNames.length > 0 ? `科目：${subjectNames.join("、")}，` : ""}共 ${scoredCount} 条记录。`,
+      `[班级成绩] ${className}「${title}」（${input.date || "近期"}，rev ${record.revision}）${subjectNames.length > 0 ? `科目：${subjectNames.join("、")}，` : ""}共 ${scoredCount} 条记录${subjectStatSnippets.length > 0 ? `；汇总：${subjectStatSnippets.join("；")}` : ""}。`,
       800
     ),
   });
@@ -453,7 +690,10 @@ export function buildAmbientMessagePerceptionEvent(params: {
       : /家长|孩子|爸爸|妈妈|请假/u.test(content)
         ? "parent_dm"
         : "admin_group";
-  const dueDate = extractL5DueDate(content);
+  const dueDate = extractL5DueDate(content, {
+    resolveRelative: true,
+    referenceYmd: shanghaiDateFromIsoOrFallback(params.occurredAt),
+  });
   return {
     eventId: computeL5PerceptionEventId(
       "ambient",
@@ -575,6 +815,413 @@ export function buildStudentEventPerceptionEvent(params: {
   };
 }
 
+export function buildZhixueSyncIssuePerceptionEvent(params: {
+  flowId: string;
+  status: "needs_login" | "failed";
+  className?: string;
+  month?: string;
+  error?: string;
+  occurredAt?: string;
+}): L5ExternalPerceptionEventInput | null {
+  const flowId = String(params.flowId || "").trim();
+  if (!flowId) return null;
+  const className = redactL5PerceptionText(params.className || "当前班级", 60);
+  const isAuth = params.status === "needs_login";
+  const reason = redactL5PerceptionText(
+    params.error || (isAuth ? "登录态已失效，需重新扫码" : "同步任务执行失败"),
+    180
+  );
+  const parts = [
+    isAuth
+      ? `智学网登录态已失效（${className}），请重新扫码以恢复学情自动感知`
+      : `智学网同步失败（${className}）：${reason}`,
+  ];
+  if (params.month) parts.push(`目标月份：${redactL5PerceptionText(params.month, 16)}`);
+  // Use distinct operational source & sender so Core's deterministicScout NEVER counts
+  // a login expiry or sync crash as a successful class grade sync!
+  return {
+    eventId: computeL5PerceptionEventId("zhixue-issue", `${flowId}:${params.status}`),
+    source: "academic_portal_notice",
+    receivedAt: params.occurredAt || new Date().toISOString(),
+    sender: "desktop:zhixue-sync-alert",
+    channel: "admin_group",
+    title: (isAuth ? `智学网登录失效：${className}` : `智学网同步异常：${className}`).slice(0, 200),
+    content: redactL5PerceptionText(parts.join("；"), 600),
+  };
+}
+
+export function buildClassroomOpsPerceptionEvent(
+  record: ClassroomRecord | undefined,
+  action: "save" | "publish"
+): L5ExternalPerceptionEventInput | null {
+  if (!record || (record.domain !== "seating" && record.domain !== "duty")) return null;
+  const verb = action === "publish" ? "已发布" : "已更新";
+  if (record.domain === "seating") {
+    const input = record.input as SeatingInput | undefined;
+    if (!input) return null;
+    const title = redactL5PerceptionText(input.title || "班级排座", 100);
+    const className = redactL5PerceptionText(input.class_name || "当前班级", 60);
+    const modeLabel = input.mode === "groups" ? "小组分组" : "座位表";
+    const count = Array.isArray(input.student_ids) ? input.student_ids.length : 0;
+    const groupCount = Array.isArray(record.result?.groups) ? record.result.groups.length : 0;
+    const parts = [
+      `[班务排座] ${className}「${title}」（${modeLabel}，rev ${record.revision}）${verb}`,
+      count > 0 ? `覆盖 ${count} 人` : "",
+      groupCount > 0 ? `共 ${groupCount} 组` : "",
+    ].filter(Boolean);
+    return {
+      eventId: computeL5PerceptionEventId("cls-seat", `${record.id}:r${record.revision}:${action}`),
+      source: "academic_portal_notice",
+      receivedAt: record.updated_at || new Date().toISOString(),
+      sender: "desktop:classroom-seating",
+      channel: "admin_group",
+      title: `${className}${modeLabel}${verb}：${title}`.slice(0, 200),
+      content: redactL5PerceptionText(parts.join("，"), 600),
+    };
+  }
+  const input = record.input as DutyInput | undefined;
+  if (!input) return null;
+  const title = redactL5PerceptionText(input.title || "班级值日表", 100);
+  const className = redactL5PerceptionText(input.class_name || "当前班级", 60);
+  const startDate = input.start_date && isValidIsoDate(input.start_date) ? input.start_date : undefined;
+  const postsCount = Array.isArray(input.posts) ? input.posts.length : 0;
+  const subsCount = Array.isArray(input.substitutions) ? input.substitutions.length : 0;
+  const parts = [
+    `[班务值日] ${className}「${title}」（rev ${record.revision}）${verb}`,
+    startDate ? `起始日期 ${startDate}` : "",
+    typeof input.days === "number" && input.days > 0 ? `周期 ${input.days} 天` : "",
+    postsCount > 0 ? `${postsCount} 个岗位` : "",
+    subsCount > 0 ? `含 ${subsCount} 条调班` : "",
+  ].filter(Boolean);
+  return {
+    eventId: computeL5PerceptionEventId("cls-duty", `${record.id}:r${record.revision}:${action}`),
+    source: "academic_portal_notice",
+    receivedAt: record.updated_at || new Date().toISOString(),
+    sender: "desktop:classroom-duty",
+    channel: "admin_group",
+    title: `${className}值日排班${verb}：${title}`.slice(0, 200),
+    content: redactL5PerceptionText(parts.join("，"), 600),
+  };
+}
+
+export function buildFamilyRecordPerceptionEvent(params: {
+  factId: string;
+  revision?: number;
+  quality?: string | null;
+  relationship?: string | null;
+  observedOn?: string | null;
+  note?: string | null;
+  loggedAt?: string | null;
+  status?: string | null;
+}): L5ExternalPerceptionEventInput | null {
+  const factId = String(params.factId || "").trim();
+  if (!factId) return null;
+  const qualityMap: Record<string, string> = {
+    supportive: "配合",
+    tense: "紧张需重点跟进",
+    unknown: "待观察",
+  };
+  const qualityLabel = qualityMap[String(params.quality || "unknown")] || "已记录";
+  const relation = params.relationship ? redactL5PerceptionText(params.relationship, 40) : "家长";
+  const observedOn =
+    params.observedOn && isValidIsoDate(params.observedOn.trim()) ? params.observedOn.trim() : undefined;
+  const cleanNote = redactL5PerceptionText(params.note || "", 240);
+  const parts = [
+    `[家校沟通档案] 教师登记 1 条家校记录（对象：${relation}，状态：${qualityLabel}）`,
+    observedOn ? `沟通日期：${observedOn}` : "",
+    cleanNote ? `摘要：${cleanNote}` : "",
+  ].filter(Boolean);
+  // Logged communication records are historical teacher notes (not incoming unanswered parent DMs,
+  // and initially pending_review — never promote into active parent_dm replies or unconfirmed dueDates).
+  return {
+    eventId: computeL5PerceptionEventId("fam-rec", factId),
+    source: "academic_portal_notice",
+    receivedAt: params.loggedAt || new Date().toISOString(),
+    sender: "desktop:family-records",
+    channel: "admin_group",
+    title: `家校沟通档案（${qualityLabel}）`.slice(0, 200),
+    content: redactL5PerceptionText(parts.join("；"), 800),
+    alreadyHandled: true,
+  };
+}
+
+export function buildLessonReflectionPerceptionEvent(params: {
+  action: string;
+  status?: string | null;
+  factId?: string | null;
+  entityId?: string | null;
+  classId?: string | null;
+  subject?: string | null;
+  date?: string | null;
+  predicate?: string | null;
+  decision?: string | null;
+  rawText?: string | null;
+  revision?: number;
+}): L5ExternalPerceptionEventInput | null {
+  const key = String(params.factId || params.entityId || "").trim();
+  if (!key) return null;
+  const action = String(params.action || "").trim();
+  const status = String(params.status || "").trim().toLowerCase();
+  const decision = String(params.decision || "").trim().toLowerCase();
+  if (action === "register") return null;
+
+  const isRejectedOrWithdrawn =
+    decision === "reject" || decision === "withdraw" || status === "rejected" || status === "withdrawn";
+  const isAccepted = decision === "accept" || status === "accepted";
+
+  // Pending captures ("capture" / "contentCapture" before teacher acceptance) must NOT
+  // trigger proactive L5 tasks; wait until teacher explicitly accepts or rejects/withdraws.
+  if (!isAccepted && !isRejectedOrWithdrawn) {
+    return null;
+  }
+
+  const classId = redactL5PerceptionText(params.classId || "当前班级", 40);
+  const subject = redactL5PerceptionText(params.subject || "学科", 40);
+  const dateStr = params.date && isValidIsoDate(params.date.trim()) ? params.date.trim() : "";
+  // Use a STABLE eventId keyed only by reflection fact/entity identity so a subsequent
+  // reject/withdraw replaces and invalidates any previously accepted reflection event!
+  const stableEventId = computeL5PerceptionEventId("reflect", key);
+
+  if (isRejectedOrWithdrawn) {
+    return {
+      eventId: stableEventId,
+      source: "academic_portal_notice",
+      receivedAt: new Date().toISOString(),
+      sender: "desktop:lesson-reflection",
+      channel: "admin_group",
+      title: `课后教学反思已撤销：${classId}${subject}`.slice(0, 200),
+      content: `[课后反思] ${classId}${subject}${dateStr ? `（${dateStr}）` : ""}的反思记录已被驳回或撤回，无需触发后续任务。`,
+      alreadyHandled: true,
+    };
+  }
+
+  const snippet = redactL5PerceptionText(params.rawText || "", 260);
+  const parts = [
+    `[课后反思] ${classId}${subject}${dateStr ? `（${dateStr}）` : ""}`,
+    params.predicate ? `维度：${redactL5PerceptionText(params.predicate, 40)}` : "",
+    "复核结论：已采纳",
+    snippet ? `要点：${snippet}` : "已完成课后复盘登记",
+  ].filter(Boolean);
+  return {
+    eventId: stableEventId,
+    source: "academic_portal_notice",
+    receivedAt: new Date().toISOString(),
+    sender: "desktop:lesson-reflection",
+    channel: "admin_group",
+    title: `课后教学反思：${classId}${subject}`.slice(0, 200),
+    content: redactL5PerceptionText(parts.join("；"), 800),
+  };
+}
+
+export function buildScheduleConflictResolvedPerceptionEvent(params: {
+  conflictId: string;
+  kind: "calendar" | "timetable";
+  canonicalId?: string;
+  decision: string;
+}): L5ExternalPerceptionEventInput | null {
+  const conflictId = String(params.conflictId || "").trim();
+  if (!conflictId) return null;
+  const decisionMap: Record<string, string> = {
+    keep_existing: "保留原有安排",
+    replace_with_candidate: "采用新日程替换",
+    keep_both_distinct: "两条安排并行保留",
+  };
+  const kindLabel = params.kind === "timetable" ? "课表" : "校历日程";
+  const decisionLabel = decisionMap[params.decision] || redactL5PerceptionText(params.decision, 40);
+  return {
+    eventId: computeL5PerceptionEventId("sched-conf", `${conflictId}:${params.decision}`),
+    source: "academic_portal_notice",
+    receivedAt: new Date().toISOString(),
+    sender: "desktop:schedule-conflicts",
+    channel: "admin_group",
+    title: `${kindLabel}冲突已处理：${decisionLabel}`.slice(0, 200),
+    content: redactL5PerceptionText(
+      `教师已处理${kindLabel}冲突（${conflictId}），决定：${decisionLabel}${params.canonicalId ? `（对象 ${redactL5PerceptionText(params.canonicalId, 60)}）` : ""}。`,
+      600
+    ),
+  };
+}
+
+export function buildTeachingPriorityPerceptionEvent(params: {
+  priorityId: string;
+  action: "create" | "update" | "restore" | "delete";
+  revision: number;
+  subject?: string | null;
+  className?: string | null;
+  topic?: string | null;
+  note?: string | null;
+  status?: string | null;
+}): L5ExternalPerceptionEventInput | null {
+  const id = String(params.priorityId || "").trim();
+  if (!id) return null;
+  const isDeleted = params.action === "delete" || String(params.status || "").toLowerCase() === "deleted";
+  const topic = redactL5PerceptionText(params.topic || "教学重点", 100);
+  const subject = params.subject ? redactL5PerceptionText(params.subject, 32) : "";
+  const className = params.className ? redactL5PerceptionText(params.className, 40) : "";
+  const note = params.note ? redactL5PerceptionText(params.note, 220) : "";
+  const status = isDeleted ? "deleted" : String(params.status || "active").toLowerCase();
+  const isInactive = isDeleted || status !== "active";
+  const verb =
+    isDeleted
+      ? "删除"
+      : params.action === "create"
+        ? "新增"
+        : params.action === "restore"
+          ? "恢复"
+          : status === "completed"
+            ? "完成"
+            : status === "paused"
+              ? "暂停"
+              : "更新";
+  const parts = isDeleted
+    ? [`[教学重点] 教师已删除教学重点（${id}），不再作为当前有效重点`]
+    : [
+        `[教学重点] 教师${verb}教学重点「${topic}」`,
+        className ? `班级：${className}` : "",
+        subject ? `学科：${subject}` : "",
+        status ? `状态：${status}` : "",
+        note ? `说明：${note}` : "",
+      ].filter(Boolean);
+  // Teaching priorities are thematic foci (no canonical due_date in Core), so never fabricate
+  // a calendar dueDate that could linger after pause/complete/delete; key stably by priorityId.
+  return {
+    eventId: computeL5PerceptionEventId("teach-prio", id),
+    source: "academic_portal_notice",
+    receivedAt: new Date().toISOString(),
+    sender: "desktop:teaching-priorities",
+    channel: "admin_group",
+    title: `教学重点${verb}：${topic}`.slice(0, 200),
+    content: redactL5PerceptionText(parts.join("；"), 800),
+    ...(isInactive ? { alreadyHandled: true } : {}),
+  };
+}
+
+export function buildStudentRosterImportPerceptionEvent(params: {
+  sourceName: string;
+  studentCount: number;
+  requestId?: string;
+}): L5ExternalPerceptionEventInput | null {
+  const count = Math.max(0, Math.round(params.studentCount || 0));
+  if (count <= 0) return null;
+  const safeName = redactL5PerceptionText(params.sourceName || "学生名单", 100);
+  const key = params.requestId || `${safeName}:${count}:${shanghaiTodayYmd()}`;
+  return {
+    eventId: computeL5PerceptionEventId("roster-imp", key),
+    source: "academic_portal_notice",
+    receivedAt: new Date().toISOString(),
+    sender: "desktop:student-roster",
+    channel: "admin_group",
+    title: `学生名单已导入（共 ${count} 人）`.slice(0, 200),
+    content: redactL5PerceptionText(
+      `教师已完成本地学生名单导入（来源：${safeName}，共 ${count} 名学生，仅同步人数元数据，不含学生明细 PII）。`,
+      500
+    ),
+  };
+}
+
+export function buildWebIntelActivityPerceptionEvent(params: {
+  action: "collect" | "review";
+  itemId?: string;
+  decision?: string;
+  note?: string | null;
+  result?: unknown;
+}): L5ExternalPerceptionEventInput | null {
+  const resObj = asRecord(params.result);
+  if (resObj?.ok === false) return null;
+  if (params.action === "review") {
+    const decision = String(params.decision || "").trim().toLowerCase();
+    if (!params.itemId || !["accept", "bookmark", "flag_outdated", "dismiss", "reject", "withdraw"].includes(decision)) {
+      return null;
+    }
+    const stableEventId = computeL5PerceptionEventId("webintel-rev", params.itemId);
+    const isInvalidated =
+      decision === "flag_outdated" || decision === "dismiss" || decision === "reject" || decision === "withdraw";
+    if (isInvalidated) {
+      // Key stably on itemId & emit neutral alreadyHandled tombstone so outdated/dismissed intel
+      // invalidates any prior accept/bookmark event and never triggers downstream tasks from old titles!
+      return {
+        eventId: stableEventId,
+        source: "web_intel_alert",
+        receivedAt: new Date().toISOString(),
+        sender: "desktop:web-intel",
+        channel: "admin_group",
+        title: "教研情报已标记过期/撤销",
+        content: `[教研情报] 教师已将该条教研情报（${redactL5PerceptionText(params.itemId, 64)}）标记为过期或撤销，无需触发后续任务。`,
+        alreadyHandled: true,
+      };
+    }
+    const itemObj = asRecord(resObj?.item);
+    const itemTitle = redactL5PerceptionText(itemObj?.title || params.itemId, 120);
+    const note = params.note ? redactL5PerceptionText(params.note, 220) : "";
+    const verb = decision === "accept" ? "确认采信" : "收藏";
+    return {
+      eventId: stableEventId,
+      source: "web_intel_alert",
+      receivedAt: new Date().toISOString(),
+      sender: "desktop:web-intel",
+      channel: "admin_group",
+      title: `教研情报${verb}：${itemTitle}`.slice(0, 200),
+      content: redactL5PerceptionText(
+        `教师${verb}教研情报「${itemTitle}」${note ? `；备注：${note}` : ""}`,
+        600
+      ),
+    };
+  }
+  const items = Array.isArray(resObj?.items)
+    ? resObj.items
+    : Array.isArray(resObj?.collected_items)
+      ? resObj.collected_items
+      : [];
+  const contextResults = Array.isArray(resObj?.context_results) ? resObj.context_results : [];
+  const addedCount =
+    typeof resObj?.added_count === "number"
+      ? resObj.added_count
+      : typeof resObj?.new_items_count === "number"
+        ? resObj.new_items_count
+        : typeof resObj?.collected_count === "number"
+          ? resObj.collected_count
+          : items.length;
+  if (!Number.isFinite(addedCount) || addedCount <= 0) return null;
+  const activeContextResults = contextResults.filter((entry) => {
+    const rec = asRecord(entry);
+    if (!rec) return false;
+    const rawAdded = rec.added_count ?? rec.new_items_count ?? rec.added;
+    return typeof rawAdded === "number" ? rawAdded > 0 : false;
+  });
+  const sourceEntries =
+    items.length > 0
+      ? items
+      : activeContextResults.length > 0
+        ? activeContextResults
+        : contextResults.filter((entry) => {
+            const rec = asRecord(entry);
+            return rec != null && rec.added_count === undefined && rec.new_items_count === undefined && rec.added === undefined;
+          });
+  const topTitles = sourceEntries
+    .slice(0, 3)
+    .map((entry) => {
+      const rec = asRecord(entry);
+      return redactL5PerceptionText(rec?.title || rec?.topic || "", 60);
+    })
+    .filter(Boolean);
+  const finishedAt = typeof resObj?.finished_at === "string" ? resObj.finished_at : "";
+  return {
+    eventId: computeL5PerceptionEventId(
+      "webintel-col",
+      `${finishedAt || shanghaiTodayYmd()}:${addedCount}:${topTitles.join("|")}`
+    ),
+    source: "web_intel_alert",
+    receivedAt: finishedAt || new Date().toISOString(),
+    sender: "desktop:web-intel",
+    channel: "admin_group",
+    title: `合规教研情报采集新增 ${addedCount} 条`.slice(0, 200),
+    content: redactL5PerceptionText(
+      `最新教研情报已入库共 ${addedCount} 条${topTitles.length > 0 ? `：${topTitles.join("；")}` : ""}。`,
+      700
+    ),
+  };
+}
+
 export function buildDingTalkAuthExpiredPerceptionEvent(params: {
   reason?: string;
   now?: Date;
@@ -689,16 +1336,90 @@ export function bufferL5PerceptionEventsOffline(
   }
 }
 
-const DRAINING_SPOOL_DIRS = new Set<string>();
+type PerceptionSpoolDrainResult = {
+  drained: number;
+  filesProcessed: number;
+  remainingFiles: number;
+  quarantined?: number;
+};
+const DRAINING_PERCEPTION_PROMISES = new Map<string, Promise<PerceptionSpoolDrainResult>>();
+const DRAINING_FEEDBACK_PROMISES = new Map<string, Promise<{ drained: number; remainingFiles: number }>>();
 const MAX_DRAIN_SPOOL_FILES_PER_PASS = 32;
 const MAX_DRAIN_SPOOL_FILE_BYTES = 1_200_000;
 const DEFAULT_STALE_CLAIM_MS = 120_000;
+const FEEDBACK_OFFLINE_SPOOL_SUBDIR = "feedback-offline-spool";
+const PERMANENT_HTTP_REJECT_STATUSES = new Set([400, 404, 413, 415, 422]);
+
+function isPreDispatchNetworkError(err: unknown): boolean {
+  const rec = asRecord(err);
+  const cause = asRecord(rec?.cause);
+  const code = String(cause?.code || rec?.code || "").toUpperCase();
+  return code === "ECONNREFUSED" || code === "ENOENT" || code === "EHOSTUNREACH" || code === "ENETUNREACH";
+}
+
+function writeRejectedSidecarFile(
+  resolvedSpoolDir: string,
+  events: ReadonlyArray<L5ExternalPerceptionEventInput>,
+  origName: string
+): boolean {
+  if (events.length === 0) return true;
+  try {
+    if (isExistingSymlinkOrNonDir(resolvedSpoolDir)) return false;
+    const safeBase = path.basename(origName).replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64) || "item";
+    const sidecarPath = path.join(
+      resolvedSpoolDir,
+      `${Date.now()}-${crypto.randomBytes(4).toString("hex")}-${safeBase}.rejected`
+    );
+    const fd = fs.openSync(
+      sidecarPath,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | OFFLINE_QUEUE_NOFOLLOW,
+      0o600
+    );
+    try {
+      fs.writeSync(fd, `${events.map((ev) => JSON.stringify(ev)).join("\n")}\n`, null, "utf8");
+    } finally {
+      fs.closeSync(fd);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function quarantineSpoolFile(
+  resolvedSpoolDir: string,
+  srcPath: string,
+  origName: string,
+  reason: string
+): boolean {
+  const quarantineDir = path.join(resolvedSpoolDir, "quarantine");
+  try {
+    if (isExistingSymlinkOrNonDir(resolvedSpoolDir) || isExistingSymlinkOrNonDir(quarantineDir)) {
+      return false;
+    }
+    fs.mkdirSync(quarantineDir, { recursive: true, mode: 0o700 });
+    const qStat = fs.lstatSync(quarantineDir);
+    if (qStat.isSymbolicLink() || !qStat.isDirectory()) return false;
+    const safeReason = reason.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24) || "rejected";
+    const safeBase = path.basename(origName).replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 96) || "item.jsonl";
+    const dstPath = path.join(
+      quarantineDir,
+      `${Date.now()}-${crypto.randomBytes(4).toString("hex")}-${safeReason}-${safeBase}`
+    );
+    fs.renameSync(srcPath, dstPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Atomically claims and replays buffered Desktop spool files (`perception-offline-spool/*.jsonl`)
  * into the live local L5 daemon. Each file is claimed via POSIX `renameSync` to a hidden
- * `.claiming-*` dotfile (which Python's feeder ignores), then unlinked only after HTTP 2xx,
- * or restored cleanly on failure so concurrent drains never lose events.
+ * `.claiming-*` dotfile (which Python's feeder ignores), then unlinked only after HTTP 2xx.
+ * Oversize (>1.2 MB) and permanent HTTP 4xx (400/404/413/415/422) poison-pill files are
+ * isolated into `quarantine/` instead of causing head-of-line blocking; transient 5xx/401/403/408/429
+ * and network errors restore cleanly for retry.
  */
 export async function drainL5OfflinePerceptionSpool(options: {
   env?: Record<string, string | undefined>;
@@ -709,28 +1430,37 @@ export async function drainL5OfflinePerceptionSpool(options: {
   triggerCruise?: boolean;
   maxFiles?: number;
   staleClaimMs?: number;
-} = {}): Promise<{ drained: number; filesProcessed: number; remainingFiles: number }> {
+} = {}): Promise<{ drained: number; filesProcessed: number; remainingFiles: number; quarantined?: number }> {
   const env = options.env ?? process.env;
   if (env.EDUPI_L5_DISABLE_AUTO_PERCEPTION === "1") {
-    return { drained: 0, filesProcessed: 0, remainingFiles: 0 };
+    return { drained: 0, filesProcessed: 0, remainingFiles: 0, quarantined: 0 };
   }
   const spoolDir =
     options.offlineSpoolDir !== undefined
       ? options.offlineSpoolDir
       : getEduPiL5OfflineSpoolDir(env);
   if (!spoolDir || !path.isAbsolute(spoolDir)) {
-    return { drained: 0, filesProcessed: 0, remainingFiles: 0 };
+    return { drained: 0, filesProcessed: 0, remainingFiles: 0, quarantined: 0 };
   }
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   if (typeof fetchImpl !== "function") {
-    return { drained: 0, filesProcessed: 0, remainingFiles: 0 };
+    return { drained: 0, filesProcessed: 0, remainingFiles: 0, quarantined: 0 };
   }
   const target = options.target;
   if (!target?.baseUrl) {
-    return { drained: 0, filesProcessed: 0, remainingFiles: 0 };
+    return { drained: 0, filesProcessed: 0, remainingFiles: 0, quarantined: 0 };
   }
   const resolvedSpoolDir = path.resolve(spoolDir);
   const parentDir = path.dirname(resolvedSpoolDir);
+  // Also drain any buffered implicit-feedback items sitting in sibling `feedback-offline-spool/`
+  void drainL5OfflineFeedbackSpool({
+    env,
+    target,
+    fetchImpl,
+    timeoutMs: options.timeoutMs,
+    feedbackSpoolDir: path.join(parentDir, FEEDBACK_OFFLINE_SPOOL_SUBDIR),
+  }).catch(() => {});
+
   try {
     const parentStat = fs.lstatSync(parentDir);
     const dirStat = fs.lstatSync(resolvedSpoolDir);
@@ -740,17 +1470,29 @@ export async function drainL5OfflinePerceptionSpool(options: {
       dirStat.isSymbolicLink() ||
       !dirStat.isDirectory()
     ) {
-      return { drained: 0, filesProcessed: 0, remainingFiles: 0 };
+      return { drained: 0, filesProcessed: 0, remainingFiles: 0, quarantined: 0 };
     }
   } catch {
-    return { drained: 0, filesProcessed: 0, remainingFiles: 0 };
+    return { drained: 0, filesProcessed: 0, remainingFiles: 0, quarantined: 0 };
   }
-  if (DRAINING_SPOOL_DIRS.has(resolvedSpoolDir)) {
-    return { drained: 0, filesProcessed: 0, remainingFiles: 0 };
+  const inFlight = DRAINING_PERCEPTION_PROMISES.get(resolvedSpoolDir);
+  if (inFlight) {
+    // Share the active drain Promise so concurrent live `emitL5PerceptionEvents()` calls WAIT
+    // for older offline events to finish draining instead of racing ahead and getting overwritten!
+    await inFlight;
+    let remainingAfterWait = 0;
+    try {
+      remainingAfterWait = fs
+        .readdirSync(resolvedSpoolDir)
+        .filter((name) => !name.startsWith(".") && name.endsWith(".jsonl")).length;
+    } catch {
+      remainingAfterWait = 0;
+    }
+    return { drained: 0, filesProcessed: 0, remainingFiles: remainingAfterWait, quarantined: 0 };
   }
-  DRAINING_SPOOL_DIRS.add(resolvedSpoolDir);
   let drained = 0;
   let filesProcessed = 0;
+  let quarantined = 0;
   const timeoutMs = Math.max(200, Math.min(5_000, options.timeoutMs ?? DEFAULT_EMIT_TIMEOUT_MS));
   const maxFiles = Math.max(1, Math.min(64, options.maxFiles ?? MAX_DRAIN_SPOOL_FILES_PER_PASS));
   const staleClaimMs = Math.max(1_000, options.staleClaimMs ?? DEFAULT_STALE_CLAIM_MS);
@@ -759,6 +1501,7 @@ export async function drainL5OfflinePerceptionSpool(options: {
     ...(target.authToken ? { "x-edupi-l5-token": target.authToken } : {}),
   };
 
+  const runDrain = async (): Promise<PerceptionSpoolDrainResult> => {
   try {
     const entries = fs.readdirSync(resolvedSpoolDir).sort();
     const nowMs = Date.now();
@@ -789,7 +1532,13 @@ export async function drainL5OfflinePerceptionSpool(options: {
       const filePath = path.join(resolvedSpoolDir, name);
       try {
         const st = fs.lstatSync(filePath);
-        if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_DRAIN_SPOOL_FILE_BYTES) {
+        if (st.isSymbolicLink() || !st.isFile()) {
+          continue;
+        }
+        if (st.size > MAX_DRAIN_SPOOL_FILE_BYTES) {
+          if (quarantineSpoolFile(resolvedSpoolDir, filePath, name, "oversize")) {
+            quarantined += 1;
+          }
           continue;
         }
       } catch {
@@ -813,6 +1562,9 @@ export async function drainL5OfflinePerceptionSpool(options: {
         if (!fst.isFile() || fst.size > MAX_DRAIN_SPOOL_FILE_BYTES) {
           fs.closeSync(fd);
           fd = null;
+          if (quarantineSpoolFile(resolvedSpoolDir, claimingPath, name, "oversize")) {
+            quarantined += 1;
+          }
           continue;
         }
         const raw = fs.readFileSync(fd, "utf8");
@@ -857,7 +1609,9 @@ export async function drainL5OfflinePerceptionSpool(options: {
       }
 
       let sentCount = 0;
-      let failed = false;
+      let transientFailed = false;
+      const rejectedEvents: L5ExternalPerceptionEventInput[] = [];
+      const unsentEvents: L5ExternalPerceptionEventInput[] = [];
       const isLastFile = fileIdx === visibleFiles.length - 1;
       for (let i = 0; i < parsed.length; i += MAX_BATCH_EVENTS) {
         const chunk = parsed.slice(i, i + MAX_BATCH_EVENTS);
@@ -878,17 +1632,120 @@ export async function drainL5OfflinePerceptionSpool(options: {
           if (res.ok) {
             sentCount += chunk.length;
             drained += chunk.length;
+          } else if (PERMANENT_HTTP_REJECT_STATUSES.has(res.status)) {
+            if (chunk.length === 1) {
+              rejectedEvents.push(chunk[0]);
+            } else {
+              // Bisect/isolate invalid event(s) individually so valid events in the same chunk and subsequent chunks still deliver!
+              for (let j = 0; j < chunk.length; j += 1) {
+                const single = chunk[j];
+                try {
+                  const singleRes = await fetchImpl(`${target.baseUrl}/perception/ingest`, {
+                    method: "POST",
+                    headers,
+                    redirect: "error",
+                    body: JSON.stringify({
+                      event: single,
+                      // Allow every successfully delivered single fallback event to request a cruise
+                      // (Core debounces consecutive cruise triggers) so a trailing invalid event
+                      // never prevents earlier valid events in the same chunk from triggering cruise!
+                      triggerCruise: options.triggerCruise !== false,
+                    }),
+                    signal: AbortSignal.timeout(timeoutMs),
+                    cache: "no-store",
+                  });
+                  if (singleRes.ok) {
+                    sentCount += 1;
+                    drained += 1;
+                  } else if (PERMANENT_HTTP_REJECT_STATUSES.has(singleRes.status)) {
+                    rejectedEvents.push(single);
+                  } else {
+                    transientFailed = true;
+                    unsentEvents.push(...chunk.slice(j), ...parsed.slice(i + MAX_BATCH_EVENTS));
+                    break;
+                  }
+                } catch {
+                  transientFailed = true;
+                  unsentEvents.push(...chunk.slice(j), ...parsed.slice(i + MAX_BATCH_EVENTS));
+                  break;
+                }
+              }
+              if (transientFailed) break;
+            }
           } else {
-            failed = true;
+            transientFailed = true;
+            unsentEvents.push(...parsed.slice(i));
             break;
           }
         } catch {
-          failed = true;
+          transientFailed = true;
+          unsentEvents.push(...parsed.slice(i));
           break;
         }
       }
 
-      if (!failed) {
+      let rejectedPreserved = true;
+      if (rejectedEvents.length > 0) {
+        const qDir = path.join(resolvedSpoolDir, "quarantine");
+        let quarantinedOk = false;
+        try {
+          if (!isExistingSymlinkOrNonDir(resolvedSpoolDir) && !isExistingSymlinkOrNonDir(qDir)) {
+            fs.mkdirSync(qDir, { recursive: true, mode: 0o700 });
+            const qFile = path.join(
+              qDir,
+              `${Date.now()}-${crypto.randomBytes(4).toString("hex")}-http4xx-${path.basename(name)}`
+            );
+            const qfd = fs.openSync(
+              qFile,
+              fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | OFFLINE_QUEUE_NOFOLLOW,
+              0o600
+            );
+            try {
+              fs.writeSync(qfd, `${rejectedEvents.map((ev) => JSON.stringify(ev)).join("\n")}\n`, null, "utf8");
+            } finally {
+              fs.closeSync(qfd);
+            }
+            quarantinedOk = true;
+            quarantined += 1;
+          }
+        } catch {
+          // fallback below
+        }
+        if (!quarantinedOk && sentCount === 0 && !transientFailed) {
+          if (quarantineSpoolFile(resolvedSpoolDir, claimingPath, name, "http4xx")) {
+            quarantined += 1;
+            continue;
+          }
+        }
+        if (!quarantinedOk) {
+          rejectedPreserved = false;
+        }
+      }
+
+      if (!transientFailed) {
+        if (!rejectedPreserved) {
+          // Quarantine directory was unavailable: preserve rejected events in a non-blocking `.rejected`
+          // sidecar file so ZERO rejected events are lost while subsequent valid spool files STILL deliver!
+          if (writeRejectedSidecarFile(resolvedSpoolDir, rejectedEvents, name)) {
+            quarantined += 1;
+            try {
+              fs.unlinkSync(claimingPath);
+            } catch {
+              // ignore
+            }
+            filesProcessed += 1;
+            continue;
+          }
+          // Last-resort fallback if spool dir itself is read-only: keep rejected events intact without dropping
+          if (sentCount === 0) {
+            try {
+              fs.renameSync(claimingPath, filePath);
+            } catch {
+              // ignore
+            }
+          }
+          continue;
+        }
         try {
           fs.unlinkSync(claimingPath);
         } catch {
@@ -896,11 +1753,52 @@ export async function drainL5OfflinePerceptionSpool(options: {
         }
         filesProcessed += 1;
       } else {
-        if (sentCount === 0) {
+        const remainingToSave = rejectedPreserved ? unsentEvents : [...rejectedEvents, ...unsentEvents];
+        const rewriteRemainingInPlace = (eventsToSave: L5ExternalPerceptionEventInput[]): boolean => {
+          if (eventsToSave.length === 0 || isExistingSymlinkOrNonDir(resolvedSpoolDir)) return false;
+          const tailTmpPath = path.join(
+            resolvedSpoolDir,
+            `.tail-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.tmp`
+          );
+          const payload = `${eventsToSave.map((ev) => JSON.stringify(ev)).join("\n")}\n`;
+          try {
+            const fd = fs.openSync(
+              tailTmpPath,
+              fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0),
+              0o600
+            );
+            try {
+              fs.writeFileSync(fd, payload, "utf8");
+            } finally {
+              try {
+                fs.closeSync(fd);
+              } catch {
+                // ignore
+              }
+            }
+            // Restore the unsent tail atomically at the EXACT original `filePath` queue position
+            // so newer queued spool files NEVER overtake this older tail on subsequent drains!
+            fs.renameSync(tailTmpPath, filePath);
+            try {
+              fs.unlinkSync(claimingPath);
+            } catch {
+              // ignore
+            }
+            return true;
+          } catch {
+            try {
+              fs.unlinkSync(tailTmpPath);
+            } catch {
+              // ignore
+            }
+            return false;
+          }
+        };
+        if (sentCount === 0 && rejectedEvents.length === 0) {
           try {
             fs.renameSync(claimingPath, filePath);
           } catch {
-            if (bufferL5PerceptionEventsOffline(parsed, resolvedSpoolDir) > 0) {
+            if (!rewriteRemainingInPlace(parsed) && bufferL5PerceptionEventsOffline(parsed, resolvedSpoolDir) > 0) {
               try {
                 fs.unlinkSync(claimingPath);
               } catch {
@@ -908,9 +1806,11 @@ export async function drainL5OfflinePerceptionSpool(options: {
               }
             }
           }
-        } else {
-          const unsent = parsed.slice(sentCount);
-          if (bufferL5PerceptionEventsOffline(unsent, resolvedSpoolDir) > 0) {
+        } else if (remainingToSave.length > 0) {
+          if (
+            !rewriteRemainingInPlace(remainingToSave) &&
+            bufferL5PerceptionEventsOffline(remainingToSave, resolvedSpoolDir) > 0
+          ) {
             try {
               fs.unlinkSync(claimingPath);
             } catch {
@@ -925,11 +1825,19 @@ export async function drainL5OfflinePerceptionSpool(options: {
     const remainingFiles = fs
       .readdirSync(resolvedSpoolDir)
       .filter((name) => !name.startsWith(".") && name.endsWith(".jsonl")).length;
-    return { drained, filesProcessed, remainingFiles };
+    return { drained, filesProcessed, remainingFiles, quarantined };
   } catch {
-    return { drained, filesProcessed, remainingFiles: 0 };
+    return { drained, filesProcessed, remainingFiles: 0, quarantined };
+  }
+  };
+  const drainPromise = runDrain();
+  DRAINING_PERCEPTION_PROMISES.set(resolvedSpoolDir, drainPromise);
+  try {
+    return await drainPromise;
   } finally {
-    DRAINING_SPOOL_DIRS.delete(resolvedSpoolDir);
+    if (DRAINING_PERCEPTION_PROMISES.get(resolvedSpoolDir) === drainPromise) {
+      DRAINING_PERCEPTION_PROMISES.delete(resolvedSpoolDir);
+    }
   }
 }
 
@@ -988,6 +1896,40 @@ export async function emitL5PerceptionEvents(
     ...(target.authToken ? { "x-edupi-l5-token": target.authToken } : {}),
   };
   const triggerCruise = options.triggerCruise !== false;
+
+  // Drain (or await in-flight drain of) any older offline spool backlog FIRST so older states
+  // (e.g. active teaching priority) NEVER replay AFTER newer live transitions (e.g. paused/deleted)!
+  // Pass `triggerCruise` through so newly delivered offline events still trigger cruise even if the
+  // subsequent live event is deduplicated by Core (Core debounces duplicate cruise triggers).
+  if (resolvedSpoolDir) {
+    let hasQueuedOrActive = DRAINING_PERCEPTION_PROMISES.has(resolvedSpoolDir);
+    if (!hasQueuedOrActive) {
+      try {
+        hasQueuedOrActive =
+          !isExistingSymlinkOrNonDir(resolvedSpoolDir) &&
+          fs.readdirSync(resolvedSpoolDir).some((n) => n.endsWith(".jsonl"));
+      } catch {
+        hasQueuedOrActive = false;
+      }
+    }
+    if (hasQueuedOrActive) {
+      const preDrain = await drainL5OfflinePerceptionSpool({
+        env,
+        target,
+        fetchImpl,
+        timeoutMs,
+        offlineSpoolDir: resolvedSpoolDir,
+        triggerCruise,
+      }).catch(() => ({ drained: 0, filesProcessed: 0, remainingFiles: 1, quarantined: 0 }));
+      if (preDrain.remainingFiles > 0) {
+        // Backlog could not fully clear (transient failure): append newer live events AFTER backlog
+        // to preserve strict chronological replay ordering!
+        const buffered = tryBufferRemaining(events);
+        return buffered > 0 ? { emitted: 0, skipped: false, buffered } : { emitted: 0, skipped: true };
+      }
+    }
+  }
+
   let emitted = 0;
   let buffered = 0;
 
@@ -1019,16 +1961,6 @@ export async function emitL5PerceptionEvents(
         ? { emitted, skipped: emitted === 0 && buffered === 0, buffered }
         : { emitted, skipped: emitted === 0 };
     }
-  }
-  if (emitted > 0 && buffered === 0 && resolvedSpoolDir) {
-    await drainL5OfflinePerceptionSpool({
-      env,
-      target,
-      fetchImpl,
-      timeoutMs,
-      offlineSpoolDir: resolvedSpoolDir,
-      triggerCruise: false,
-    }).catch(() => {});
   }
   return buffered > 0
     ? { emitted, skipped: emitted === 0 && buffered === 0, buffered }
@@ -1123,8 +2055,209 @@ export function mapMorningDeskActionToL5FeedbackDecision(
   return null;
 }
 
+function resolveFeedbackSpoolDir(env: Record<string, string | undefined>): string | null {
+  const percSpool = getEduPiL5OfflineSpoolDir(env);
+  if (!percSpool) return null;
+  return path.join(path.dirname(path.resolve(percSpool)), FEEDBACK_OFFLINE_SPOOL_SUBDIR);
+}
+
+export function bufferL5ImplicitFeedbackOffline(
+  payload: Record<string, unknown>,
+  feedbackSpoolDir: string
+): boolean {
+  if (!feedbackSpoolDir || !path.isAbsolute(feedbackSpoolDir)) return false;
+  const resolvedDir = path.resolve(feedbackSpoolDir);
+  const parentDir = path.dirname(resolvedDir);
+  let fd: number | null = null;
+  let tmpPath: string | null = null;
+  try {
+    if (isExistingSymlinkOrNonDir(parentDir) || isExistingSymlinkOrNonDir(resolvedDir)) return false;
+    fs.mkdirSync(resolvedDir, { recursive: true, mode: 0o700 });
+    const dirStat = fs.lstatSync(resolvedDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return false;
+    const stamp = String(Date.now()).padStart(14, "0");
+    const rand = crypto.randomBytes(6).toString("hex");
+    const baseName = `${stamp}-${process.pid}-${rand}.json`;
+    tmpPath = path.join(resolvedDir, `.tmp-${baseName}`);
+    const finalPath = path.join(resolvedDir, baseName);
+    fd = fs.openSync(
+      tmpPath,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | OFFLINE_QUEUE_NOFOLLOW,
+      0o600
+    );
+    fs.writeSync(fd, `${JSON.stringify(payload)}\n`, null, "utf8");
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmpPath, finalPath);
+    tmpPath = null;
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
+    if (tmpPath !== null) {
+      try { fs.unlinkSync(tmpPath); } catch {}
+    }
+  }
+}
+
+export async function drainL5OfflineFeedbackSpool(options: {
+  env?: Record<string, string | undefined>;
+  target?: ActiveL5DaemonTarget | null;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  feedbackSpoolDir?: string | null;
+  staleClaimMs?: number;
+} = {}): Promise<{ drained: number; remainingFiles: number }> {
+  const env = options.env ?? process.env;
+  if (env.EDUPI_L5_DISABLE_AUTO_PERCEPTION === "1") return { drained: 0, remainingFiles: 0 };
+  const dir =
+    options.feedbackSpoolDir !== undefined
+      ? options.feedbackSpoolDir
+      : resolveFeedbackSpoolDir(env);
+  if (!dir || !path.isAbsolute(dir) || !options.target?.baseUrl) {
+    return { drained: 0, remainingFiles: 0 };
+  }
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  if (typeof fetchImpl !== "function") return { drained: 0, remainingFiles: 0 };
+  const resolvedDir = path.resolve(dir);
+  const parentDir = path.dirname(resolvedDir);
+  try {
+    const pSt = fs.lstatSync(parentDir);
+    const dSt = fs.lstatSync(resolvedDir);
+    if (pSt.isSymbolicLink() || !pSt.isDirectory() || dSt.isSymbolicLink() || !dSt.isDirectory()) {
+      return { drained: 0, remainingFiles: 0 };
+    }
+  } catch {
+    return { drained: 0, remainingFiles: 0 };
+  }
+  const fbTarget = options.target;
+  const activeFbDrain = DRAINING_FEEDBACK_PROMISES.get(resolvedDir);
+  if (activeFbDrain) return activeFbDrain;
+  let drained = 0;
+  const timeoutMs = Math.max(200, Math.min(5_000, options.timeoutMs ?? DEFAULT_EMIT_TIMEOUT_MS));
+  const staleClaimMs = Math.max(1_000, options.staleClaimMs ?? DEFAULT_STALE_CLAIM_MS);
+  const runFbDrain = async (): Promise<{ drained: number; remainingFiles: number }> => {
+  try {
+    // Self-heal stale `.claiming-*.json` files left behind by process termination mid-drain
+    const nowMs = Date.now();
+    for (const name of fs.readdirSync(resolvedDir).sort()) {
+      if (!name.startsWith(".claiming-") || !name.endsWith(".json")) continue;
+      const stalePath = path.join(resolvedDir, name);
+      try {
+        const st = fs.lstatSync(stalePath);
+        if (st.isSymbolicLink() || !st.isFile()) continue;
+        if (nowMs - st.mtimeMs >= staleClaimMs) {
+          const recoveredName = `${String(nowMs).padStart(14, "0")}-${process.pid}-${crypto.randomBytes(6).toString("hex")}.json`;
+          fs.renameSync(stalePath, path.join(resolvedDir, recoveredName));
+        }
+      } catch {
+        // ignore concurrent recovery
+      }
+    }
+
+    const files = fs
+      .readdirSync(resolvedDir)
+      .filter((n) => !n.startsWith(".") && n.endsWith(".json"))
+      .sort()
+      .slice(0, 24);
+    for (const name of files) {
+      const filePath = path.join(resolvedDir, name);
+      const claimPath = path.join(resolvedDir, `.claiming-${process.pid}-${Date.now()}-${name}`);
+      try {
+        const st = fs.lstatSync(filePath);
+        if (st.isSymbolicLink() || !st.isFile() || st.size > 128_000) {
+          if (st.isFile() && st.size > 128_000) quarantineSpoolFile(resolvedDir, filePath, name, "oversize");
+          continue;
+        }
+        fs.renameSync(filePath, claimPath);
+      } catch {
+        continue;
+      }
+      let raw = "";
+      let fd: number | null = null;
+      try {
+        fd = fs.openSync(claimPath, fs.constants.O_RDONLY | OFFLINE_QUEUE_NOFOLLOW);
+        raw = fs.readFileSync(fd, "utf8");
+        fs.closeSync(fd);
+        fd = null;
+        JSON.parse(raw);
+      } catch {
+        if (fd !== null) {
+          try { fs.closeSync(fd); } catch {}
+        }
+        quarantineSpoolFile(resolvedDir, claimPath, name, "malformed");
+        continue;
+      }
+      try {
+        const res = await fetchImpl(`${fbTarget.baseUrl}/feedback/implicit`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(fbTarget.authToken ? { "x-edupi-l5-token": fbTarget.authToken } : {}),
+          },
+          redirect: "error",
+          body: raw,
+          signal: AbortSignal.timeout(timeoutMs),
+          cache: "no-store",
+        });
+        if (res.ok) {
+          try { fs.unlinkSync(claimPath); } catch {}
+          drained += 1;
+        } else if (PERMANENT_HTTP_REJECT_STATUSES.has(res.status)) {
+          quarantineSpoolFile(resolvedDir, claimPath, name, `http${res.status}`);
+        } else {
+          const daemonSupportsDedup = res.headers?.get?.("x-edupi-l5-idempotent-feedback") === "1";
+          if (
+            res.status === 401 ||
+            res.status === 403 ||
+            res.status === 429 ||
+            res.status === 503 ||
+            daemonSupportsDedup
+          ) {
+            try { fs.renameSync(claimPath, filePath); } catch {}
+          } else {
+            // Ambiguous 5xx from legacy Core without requestId dedupe: do not risk duplicate writes
+            try { fs.unlinkSync(claimPath); } catch {}
+          }
+          break;
+        }
+      } catch (err) {
+        // Only restore for retry when failure occurred BEFORE reaching the daemon (e.g. ECONNREFUSED);
+        // uncertain post-send drops against legacy Core lacking requestId dedupe must NOT duplicate rows!
+        if (isPreDispatchNetworkError(err)) {
+          try { fs.renameSync(claimPath, filePath); } catch {}
+        } else {
+          try { fs.unlinkSync(claimPath); } catch {}
+        }
+        break;
+      }
+    }
+    const remainingFiles = fs
+      .readdirSync(resolvedDir)
+      .filter((n) => !n.startsWith(".") && n.endsWith(".json")).length;
+    return { drained, remainingFiles };
+  } catch {
+    return { drained, remainingFiles: 0 };
+  }
+  };
+  const fbPromise = runFbDrain();
+  DRAINING_FEEDBACK_PROMISES.set(resolvedDir, fbPromise);
+  try {
+    return await fbPromise;
+  } finally {
+    if (DRAINING_FEEDBACK_PROMISES.get(resolvedDir) === fbPromise) {
+      DRAINING_FEEDBACK_PROMISES.delete(resolvedDir);
+    }
+  }
+}
+
 /**
  * Non-blocking loopback forwarder for implicit feedback / chat preference distillation.
+ * Attaches a stable idempotent `requestId` shared across live & offline-spooled retries
+ * so timeouts never duplicate episodic outcomes on the Core L5 daemon.
  */
 export async function emitL5ImplicitFeedback(
   payload: {
@@ -1137,6 +2270,7 @@ export async function emitL5ImplicitFeedback(
       | "continue_in_chat";
     category?: string;
     runId?: string;
+    requestId?: string;
     originalText?: string;
     editedText?: string;
     feedbackText?: string;
@@ -1147,20 +2281,39 @@ export async function emitL5ImplicitFeedback(
     target?: ActiveL5DaemonTarget | null;
     fetchImpl?: typeof fetch;
     timeoutMs?: number;
+    bufferOffline?: boolean;
+    feedbackSpoolDir?: string | null;
   } = {}
-): Promise<{ sent: boolean }> {
+): Promise<{ sent: boolean; buffered?: boolean }> {
   const env = options.env ?? process.env;
   if (env.EDUPI_L5_DISABLE_AUTO_PERCEPTION === "1") {
     return { sent: false };
   }
+  const requestId =
+    typeof payload.requestId === "string" && payload.requestId.trim()
+      ? payload.requestId.trim().slice(0, 96)
+      : crypto.randomUUID();
+  const stampedPayload = { ...payload, requestId };
+  const feedbackSpoolDir =
+    options.bufferOffline === false
+      ? null
+      : options.feedbackSpoolDir !== undefined
+        ? options.feedbackSpoolDir
+        : resolveFeedbackSpoolDir(env);
+  const tryBuffer = (): { sent: boolean; buffered?: boolean } => {
+    if (!feedbackSpoolDir) return { sent: false };
+    const ok = bufferL5ImplicitFeedbackOffline(stampedPayload as unknown as Record<string, unknown>, feedbackSpoolDir);
+    return ok ? { sent: false, buffered: true } : { sent: false };
+  };
+
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-  if (typeof fetchImpl !== "function") return { sent: false };
+  if (typeof fetchImpl !== "function") return tryBuffer();
   const timeoutMs = Math.max(200, Math.min(5_000, options.timeoutMs ?? DEFAULT_EMIT_TIMEOUT_MS));
   const target =
     options.target !== undefined
       ? options.target
       : await getActiveEduPiL5DaemonTarget(env, { awaitStartupMs: Math.min(timeoutMs, 400) });
-  if (!target?.baseUrl) return { sent: false };
+  if (!target?.baseUrl) return tryBuffer();
 
   try {
     const res = await fetchImpl(`${target.baseUrl}/feedback/implicit`, {
@@ -1170,12 +2323,29 @@ export async function emitL5ImplicitFeedback(
         ...(target.authToken ? { "x-edupi-l5-token": target.authToken } : {}),
       },
       redirect: "error",
-      body: JSON.stringify(payload),
+      body: JSON.stringify(stampedPayload),
       signal: AbortSignal.timeout(timeoutMs),
       cache: "no-store",
     });
-    return { sent: res.ok };
-  } catch {
+    if (res.ok) {
+      if (feedbackSpoolDir) {
+        void drainL5OfflineFeedbackSpool({ env, target, fetchImpl, timeoutMs, feedbackSpoolDir }).catch(() => {});
+      }
+      return { sent: true };
+    }
+    // Only buffer on explicit pre-commit transient statuses (429/503), never on ambiguous 500/post-send errors
+    // unless Core explicitly advertises requestId deduplication (`x-edupi-l5-idempotent-feedback: 1`).
+    const daemonSupportsDedup = res.headers?.get?.("x-edupi-l5-idempotent-feedback") === "1";
+    if (res.status === 429 || res.status === 503 || (daemonSupportsDedup && !PERMANENT_HTTP_REJECT_STATUSES.has(res.status))) {
+      return tryBuffer();
+    }
+    return { sent: false };
+  } catch (err) {
+    // Only spool offline when connection failed BEFORE reaching the daemon (e.g. ECONNREFUSED);
+    // never blindly replay uncertain post-send drops against legacy Core daemons lacking requestId dedupe!
+    if (isPreDispatchNetworkError(err)) {
+      return tryBuffer();
+    }
     return { sent: false };
   }
 }

@@ -3,6 +3,10 @@ import { parseJsonWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-fo
 import { parseFamilyCaptureInput } from "@/lib/edupi-family-record-model";
 import { captureFamilyRecord, FamilyRecordError, readFamilyRecords } from "@/lib/edupi-family-records";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
+import {
+  buildFamilyRecordPerceptionEvent,
+  emitL5PerceptionEvents,
+} from "@/lib/edupi-l5-perception-emitter";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -27,7 +31,19 @@ export async function POST(request: Request) {
   try {
     const input = parseFamilyCaptureInput(await parseJsonWithinLimit(request, 32 * 1024));
     if (!input) return error("invalid_family_request", 400, "记录字段无效");
-    return NextResponse.json({ record: await captureFamilyRecord(input, request.signal) });
+    const saved = await captureFamilyRecord(input, request.signal);
+    void emitL5PerceptionEvents([
+      buildFamilyRecordPerceptionEvent({
+        factId: saved.fact_id,
+        revision: saved.revision,
+        quality: saved.display_quality || saved.record?.teacher_explicit_quality,
+        relationship: saved.record?.recorded_relationship,
+        observedOn: saved.record?.observed_on,
+        note: saved.record?.note,
+        loggedAt: saved.logged_at,
+      }),
+    ]).catch(() => {});
+    return NextResponse.json({ record: saved });
   } catch (reason) {
     if (reason instanceof RequestBodyTooLargeError) return error("too_large", 413, "记录请求过大");
     return unavailable(reason);

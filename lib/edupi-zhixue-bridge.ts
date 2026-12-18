@@ -20,26 +20,42 @@ import { defineTool, type AgentToolResult } from "@earendil-works/pi-coding-agen
 import { isZhixueFlowId, type ZhixueFlowStatus, type ZhixueLoginPhase, type ZhixueReceipt, type ZhixueSyncPhase } from "./edupi-zhixue-status";
 import {
   buildZhixueSyncCompletedPerceptionEvent,
+  buildZhixueSyncIssuePerceptionEvent,
   emitL5PerceptionEvents,
 } from "./edupi-l5-perception-emitter";
 
-function emitZhixueSyncOkToL5(syncState: SyncState | null | undefined): void {
-  if (!syncState || syncState.status !== "ok" || !syncState.flowId) return;
+function emitZhixueSyncStateToL5(syncState: SyncState | null | undefined): void {
+  if (!syncState || !syncState.flowId) return;
   const className =
     syncState.config && typeof syncState.config.className === "string"
       ? syncState.config.className
       : undefined;
-  void emitL5PerceptionEvents([
-    buildZhixueSyncCompletedPerceptionEvent({
-      flowId: syncState.flowId,
-      className,
-      month: syncState.month,
-      syncedAt: syncState.finishedAt || syncState.updatedAt,
-      studentCount: syncState.counts?.students,
-      reportCount: syncState.counts?.reports,
-      completeness: syncState.completeness,
-    }),
-  ]).catch(() => {});
+  if (syncState.status === "ok") {
+    void emitL5PerceptionEvents([
+      buildZhixueSyncCompletedPerceptionEvent({
+        flowId: syncState.flowId,
+        className,
+        month: syncState.month,
+        syncedAt: syncState.finishedAt || syncState.updatedAt,
+        studentCount: syncState.counts?.students,
+        reportCount: syncState.counts?.reports,
+        completeness: syncState.completeness,
+      }),
+    ]).catch(() => {});
+    return;
+  }
+  if (syncState.status === "needs_login" || syncState.status === "failed") {
+    void emitL5PerceptionEvents([
+      buildZhixueSyncIssuePerceptionEvent({
+        flowId: syncState.flowId,
+        status: syncState.status,
+        className,
+        month: syncState.month,
+        error: syncState.error || syncState.message,
+        occurredAt: syncState.finishedAt || syncState.updatedAt,
+      }),
+    ]).catch(() => {});
+  }
 }
 
 type LoginState = {
@@ -222,7 +238,9 @@ function writeLoginFailure(layoutValue: ReturnType<typeof layout>, flowId: strin
 function writeSyncFailure(layoutValue: ReturnType<typeof layout>, flowId: string, message: string): void {
   const state = readJson<SyncState>(layoutValue.syncState);
   if (state?.flowId === flowId && state.status === "running") {
-    atomicJson(layoutValue.syncState, { ...state, status: "failed", error: message, updatedAt: new Date().toISOString() });
+    const failedState: SyncState = { ...state, status: "failed", error: message, updatedAt: new Date().toISOString() };
+    atomicJson(layoutValue.syncState, failedState);
+    emitZhixueSyncStateToL5(failedState);
   }
 }
 
@@ -459,6 +477,14 @@ export function createEduPiZhixueTools(projectRoot: string, workerPath: string, 
     execute: async () => {
       const state = current(paths);
       if (state?.status !== "authenticated") {
+        // If a background worker persisted `needs_login` or `failed` after the app exited,
+        // `current()` maps login status to `needs_login` — still report that sync failure to L5 before returning!
+        if (state?.flowId) {
+          const persistedSync = syncForLogin(paths, state.flowId);
+          if (persistedSync && (persistedSync.status === "needs_login" || persistedSync.status === "failed")) {
+            emitZhixueSyncStateToL5(persistedSync);
+          }
+        }
         return textResult(statusText(state), statusDetails(paths, state), loginFailed(state)
           ? { isError: true, terminate: true }
           : {});
@@ -466,7 +492,7 @@ export function createEduPiZhixueTools(projectRoot: string, workerPath: string, 
       const configValue = readJson(paths.config);
       const config = validSyncConfig(configValue) ? configValue : null;
       const syncState = syncForLogin(paths, state.flowId);
-      emitZhixueSyncOkToL5(syncState);
+      emitZhixueSyncStateToL5(syncState);
       return textResult(syncText(syncState, config), {
         ...statusDetails(paths, state, syncPhase(syncState, config !== null)),
         sync: syncState,
@@ -550,16 +576,7 @@ export function createEduPiZhixueTools(projectRoot: string, workerPath: string, 
       ], { cwd: paths.root, detached: true, stdio: "ignore", env: { ...process.env } });
       if (!child.pid) {
         child.once("error", () => {});
-        atomicJson(paths.syncState, {
-          version: 1,
-          flowId: syncFlowId,
-          loginFlowId: loginState.flowId,
-          status: "failed",
-          month: params.month || new Date().toISOString().slice(0, 7),
-          config: next,
-          error: "同步进程启动失败。",
-          updatedAt: new Date().toISOString(),
-        } satisfies SyncState);
+        writeSyncFailure(paths, syncFlowId, "同步进程启动失败。");
         releaseLockForFlow(paths.syncLock, syncFlowId);
         releaseLockForFlow(paths.browserLock, syncFlowId);
         return textResult("同步进程启动失败。", statusDetails(paths, loginState, "failed"), { isError: true, terminate: true });
@@ -573,8 +590,8 @@ export function createEduPiZhixueTools(projectRoot: string, workerPath: string, 
         releaseLockForFlow(paths.syncLock, syncFlowId);
         releaseLockForFlow(paths.browserLock, syncFlowId);
         const latestSync = readJson(paths.syncState) as SyncState | null;
-        if (latestSync && latestSync.flowId === syncFlowId && latestSync.status === "ok") {
-          emitZhixueSyncOkToL5(latestSync);
+        if (latestSync && latestSync.flowId === syncFlowId && latestSync.status !== "running") {
+          emitZhixueSyncStateToL5(latestSync);
         }
         writeSyncFailure(paths, syncFlowId, "同步进程异常退出，请重试。");
       });
