@@ -3001,3 +3001,12 @@
   2. **EWMA + OLS 趋势去噪 (`class-trends-and-brief.ts`)**：新增 `computeTrendRegression` 计算线性斜率 `slope_per_exam`、平滑分 `ewma_score` 与趋势置信度 `confidence`，既能捕住 4+ 次连续缓滑，也能抑制单次反弹噪音误报。
   3. **课前点名公平轮换 (`class-trends-and-brief.ts`)**：引入按日/课节哈希轮换与多候选池 `call_on_pool`，防止每天重复推荐同一批 3 名学生，同时为 M137 移动端 0ms「换一组点名」提供支撑。
 - **未验证条件（如实记录）**：本轮按顺序完成 M135–M137 后统一推送新版 TestFlight 实测；Windows 构建继续暂停。
+
+### M136（核心算法升级 2）：Hungarian 全局最优师徒匹配、排座梯度优化与 BM25+IDF 中文数学检索（EduPi 1.0.0 Build 123，2026-12-20）
+
+- **状态**：**纯云端核心算法升级（零数据库迁移、100% 向后兼容）；待全量单测、WorkClaw 部署与合并 `main`**。
+- **核心改动**：
+  1. **Kuhn-Munkres 全局最大权师徒匹配 (`student-graph-fusion.ts`)**：新增 `solveMaxWeightBipartiteMatching` 替代局部贪心匹配，引入最近发展区（10–28% 能力差）梯度奖励，落单学生亦按互补度与互助亲和度择优挂靠无冲突小组。
+  2. **排座多目标优化升级 (`classroom-studios.ts`)**：`evaluateLayout` 引入前排距离梯度惩罚、同排邻桌过道避让缓冲与组内 10–28 分互助互补加权，同时坚守 `lockedNames`、`frontPriority` 与 `avoidPairs` 硬约束。
+  3. **BM25 + 语料 IDF + 同义词中文检索 (`bucket-spaces.ts`)**：新增 `expandChineseEduSynonyms` 与全工作区动态 IDF 计算 + BM25 词频饱和 + 数学公式查询提权，显著提升中文数学知识点与同义别名检索排序精度。
+- **未验证条件（如实记录）**：紧接完成 M137 移动端体验升级后统一打包推送 TestFlight；Windows 构建继续暂停。
