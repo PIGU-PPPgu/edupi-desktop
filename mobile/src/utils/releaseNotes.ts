@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 121;
+  return 122;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 122,
+    version: '1.0.0',
+    date: '2026-12-20',
+    title: '核心算法升级 M135：艾宾浩斯遗忘保留率、去噪学情斜率与课前公平轮换',
+    summary:
+      '全面升级学情与记忆核心算法：① 错题订正本引入艾宾浩斯指数遗忘模型 R(t)=e^(-t/S) 与订正后复发检测，按真实遗忘风险动态排序；② 纵向学情曲线加入 EWMA 平滑与最小二乘线性斜率去噪，精准捕获连续缓滑并过滤单次反弹误报；③ 课前 60 秒登台卡引入按日/节次公平轮换算法与多候选池，避免天天重复点同一批学生。',
+    highlights: [
+      {
+        icon: 'waveform.path.ecg',
+        title: '艾宾浩斯遗忘曲线 + 复发优先预警',
+        desc: '低分脆弱错题与订正过关后复发错题自动缩短记忆稳定性，优先浮出回炉小测队列。',
+      },
+      {
+        icon: 'chart.line.uptrend.xyaxis',
+        title: 'EWMA + 线性斜率去噪 + 课前公平轮换',
+        desc: '过滤单次考试噪音误报滑坡，课前点名按日期和课节在优质候选中公平轮换。',
+      },
+    ],
+  },
   {
     build_number: 121,
     version: '1.0.0',
