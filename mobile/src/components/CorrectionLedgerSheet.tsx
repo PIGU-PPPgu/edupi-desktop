@@ -15,6 +15,7 @@ import {
 import {
   fetchCorrectionLedgerAndClusters,
   resolveCorrectionLedgerApi,
+  type CorrectionLedgerItem,
 } from '@/api';
 import { triggerHeadlessJob } from '@/api/headlessJobs';
 import { queryKeys } from '@/state/queries';
@@ -36,6 +37,16 @@ import {
   useToast,
 } from '@/ui';
 
+function isUrgentLedgerItem(item: CorrectionLedgerItem): boolean {
+  return Boolean(
+    item.is_relapsed ||
+      item.urgency_tier === 'critical' ||
+      item.urgency_tier === 'due' ||
+      item.due_for_reforge ||
+      (typeof item.retention_pct === 'number' && item.retention_pct <= 60),
+  );
+}
+
 interface CorrectionLedgerSheetProps {
   visible: boolean;
   onClose: () => void;
@@ -55,6 +66,7 @@ export function CorrectionLedgerSheet({
   const queryClient = useQueryClient();
 
   const [tab, setTab] = useState<'ledger' | 'clusters'>('ledger');
+  const [ledgerMode, setLedgerMode] = useState<'risk' | 'urgent' | 'topic'>('risk');
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [spokenClearText, setSpokenClearText] = useState('');
   const [awardPoints, setAwardPoints] = useState(true);
@@ -98,6 +110,35 @@ export function CorrectionLedgerSheet({
 
   const ledger = query.data?.ledger ?? null;
   const clustersData = query.data?.clusters ?? null;
+
+  const relapsedPendingCount = useMemo(
+    () => (ledger?.pending_items ?? []).filter((item) => item.is_relapsed).length,
+    [ledger?.pending_items],
+  );
+
+  const urgentPendingCount = useMemo(
+    () => (ledger?.pending_items ?? []).filter(isUrgentLedgerItem).length,
+    [ledger?.pending_items],
+  );
+
+  const displayedPendingItems = useMemo(() => {
+    const base = [...(ledger?.pending_items ?? [])];
+    if (ledgerMode === 'urgent') {
+      return base
+        .filter(isUrgentLedgerItem)
+        .sort((a, b) => (b.urgency_score ?? b.days_pending) - (a.urgency_score ?? a.days_pending));
+    }
+    if (ledgerMode === 'topic') {
+      return base.sort(
+        (a, b) =>
+          a.topic.localeCompare(b.topic, 'zh-Hans-CN') ||
+          (b.urgency_score ?? b.days_pending) - (a.urgency_score ?? a.days_pending),
+      );
+    }
+    return base.sort(
+      (a, b) => (b.urgency_score ?? b.days_pending) - (a.urgency_score ?? a.days_pending),
+    );
+  }, [ledger?.pending_items, ledgerMode]);
 
   const filteredPackets = useMemo(() => {
     const list = clustersData?.personal_packets ?? [];
@@ -204,6 +245,9 @@ export function CorrectionLedgerSheet({
               <Pill label={`待消账 ${ledger?.pending_count ?? 0} 项`} tone="accent" />
               <Pill label={`近14天已过关 ${ledger?.resolved_recent_count ?? 0} 项`} tone="success" />
               <Pill label={`满5天待回炉 ${ledger?.reforge_due_count ?? 0} 专题`} tone="warning" />
+              {relapsedPendingCount > 0 ? (
+                <Pill label={`复发预警 ${relapsedPendingCount} 项`} tone="danger" />
+              ) : null}
             </View>
 
             {/* 7-Day Reforge Quiz Card */}
@@ -220,11 +264,35 @@ export function CorrectionLedgerSheet({
                     <Pill label="艾宾浩斯防遗忘" tone="warning" />
                   </View>
                   {ledger.reforge_candidates.length > 0 ? (
-                    ledger.reforge_candidates.slice(0, 3).map((rc) => (
-                      <Text key={rc.topic} style={[typography.caption2, { color: colors.textMuted, lineHeight: 17 }]}>
-                        • {rc.topic}：{rc.reason}
-                      </Text>
-                    ))
+                    <View style={{ gap: 6 }}>
+                      {ledger.reforge_candidates.slice(0, 3).map((rc) => (
+                        <View key={rc.topic} style={{ gap: 3 }}>
+                          <View style={styles.pillWrap}>
+                            <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                              • {rc.topic}
+                            </Text>
+                            {typeof rc.avg_retention_pct === 'number' ? (
+                              <Pill
+                                label={`平均保留 ${rc.avg_retention_pct}%`}
+                                tone={
+                                  rc.avg_retention_pct <= 42
+                                    ? 'danger'
+                                    : rc.avg_retention_pct <= 65
+                                      ? 'warning'
+                                      : 'neutral'
+                                }
+                              />
+                            ) : null}
+                            {(rc.relapsed_count ?? 0) > 0 ? (
+                              <Pill label={`含 ${rc.relapsed_count} 人复发`} tone="danger" />
+                            ) : null}
+                          </View>
+                          <Text style={[typography.caption2, { color: colors.textMuted, lineHeight: 17 }]}>
+                            {rc.reason}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
                   ) : (
                     <Text style={[typography.caption2, { color: colors.textMuted }]}>
                       当前可将全班最新待巩固薄弱点一键生成 5 分钟过关变式卷。
@@ -296,45 +364,81 @@ export function CorrectionLedgerSheet({
               <View style={{ gap: 6 }}>
                 <View style={styles.rowBetween}>
                   <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '700' }]}>
-                    待订正清单（共 {ledger.pending_items.length} 项 · 已选 {selectedKeys.length} 项）
+                    待订正清单（显示 {displayedPendingItems.length}/{ledger.pending_items.length} 项 · 已选 {selectedKeys.length} 项）
                   </Text>
                 </View>
-                {ledger.pending_items.slice(0, 30).map((item) => {
-                  const checked = selectedKeys.includes(item.item_key);
-                  return (
-                    <Pressable
-                      key={item.item_key}
-                      onPress={() => toggleKey(item.item_key)}
-                      style={[
-                        styles.rowCard,
-                        {
-                          backgroundColor: checked ? colors.accentSoft : colors.surface,
-                          borderColor: checked ? colors.accent : colors.separator,
-                          borderRadius: radii.sm,
-                        },
-                      ]}>
-                      <SymbolIcon
-                        name={checked ? 'checkmark.circle.fill' : 'circle'}
-                        size={17}
-                        color={checked ? colors.accent : colors.textDim}
-                      />
-                      <View style={{ flex: 1, gap: 2 }}>
-                        <View style={styles.pillWrap}>
-                          <Text style={[typography.footnote, { color: colors.text, fontWeight: '700' }]}>
-                            {item.student_name}
+                <SegmentedControl
+                  value={ledgerMode}
+                  onChange={(next) => {
+                    triggerSelectionHaptic();
+                    setLedgerMode(next);
+                  }}
+                  options={[
+                    { value: 'risk', label: '按遗忘风险' },
+                    { value: 'urgent', label: `仅急需 (${urgentPendingCount})` },
+                    { value: 'topic', label: '按知识点' },
+                  ]}
+                />
+                {displayedPendingItems.length === 0 ? (
+                  <Text style={[typography.caption2, { color: colors.textMuted, paddingVertical: 8 }]}>
+                    当前没有高遗忘风险条目，可切回「按遗忘风险」查看全部待订正记录。
+                  </Text>
+                ) : (
+                  displayedPendingItems.slice(0, 35).map((item) => {
+                    const checked = selectedKeys.includes(item.item_key);
+                    const retentionTone =
+                      typeof item.retention_pct === 'number'
+                        ? item.retention_pct <= 42
+                          ? 'danger'
+                          : item.retention_pct <= 65
+                            ? 'warning'
+                            : 'neutral'
+                        : 'neutral';
+                    return (
+                      <Pressable
+                        key={item.item_key}
+                        onPress={() => toggleKey(item.item_key)}
+                        style={[
+                          styles.rowCard,
+                          {
+                            backgroundColor: checked ? colors.accentSoft : colors.surface,
+                            borderColor: checked
+                              ? colors.accent
+                              : item.is_relapsed || item.urgency_tier === 'critical'
+                                ? colors.danger
+                                : colors.separator,
+                            borderRadius: radii.sm,
+                          },
+                        ]}>
+                        <SymbolIcon
+                          name={checked ? 'checkmark.circle.fill' : 'circle'}
+                          size={17}
+                          color={checked ? colors.accent : colors.textDim}
+                        />
+                        <View style={{ flex: 1, gap: 2 }}>
+                          <View style={styles.pillWrap}>
+                            <Text style={[typography.footnote, { color: colors.text, fontWeight: '700' }]}>
+                              {item.student_name}
+                            </Text>
+                            <Pill label={item.topic} tone="neutral" />
+                            {item.is_relapsed ? (
+                              <Pill label="过关后复发" tone="danger" />
+                            ) : null}
+                            {typeof item.retention_pct === 'number' ? (
+                              <Pill label={`保留 ${item.retention_pct}%`} tone={retentionTone} />
+                            ) : null}
+                            {item.due_for_reforge ? (
+                              <Pill label={`待补 ${item.days_pending}天`} tone="warning" />
+                            ) : null}
+                          </View>
+                          <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+                            {item.summary}
                           </Text>
-                          <Pill label={item.topic} tone="neutral" />
-                          {item.due_for_reforge ? (
-                            <Pill label={`待补 ${item.days_pending}天`} tone="warning" />
-                          ) : null}
                         </View>
-                        <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
-                          {item.summary}
-                        </Text>
-                      </View>
-                    </Pressable>
-                  );
-                })}
+                      </Pressable>
+                    );
+                  })
+                )}
                 {selectedKeys.length > 0 ? (
                   <Button
                     title={resolving ? '正在批量消账…' : `确认勾选消账（${selectedKeys.length} 项）`}

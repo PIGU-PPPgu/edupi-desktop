@@ -3010,3 +3010,13 @@
   2. **排座多目标优化升级 (`classroom-studios.ts`)**：`evaluateLayout` 引入前排距离梯度惩罚、同排邻桌过道避让缓冲与组内 10–28 分互助互补加权，同时坚守 `lockedNames`、`frontPriority` 与 `avoidPairs` 硬约束。
   3. **BM25 + 语料 IDF + 同义词中文检索 (`bucket-spaces.ts`)**：新增 `expandChineseEduSynonyms` 与全工作区动态 IDF 计算 + BM25 词频饱和 + 数学公式查询提权，显著提升中文数学知识点与同义别名检索排序精度。
 - **未验证条件（如实记录）**：紧接完成 M137 移动端体验升级后统一打包推送 TestFlight；Windows 构建继续暂停。
+
+### M137（算法可视化与移动端体验升级）：遗忘风险视图、0ms 课前换人点名与云空间公式快筛（EduPi 1.0.0 Build 124，2026-12-20）
+
+- **状态**：**纯移动端体验升级（零云端/数据库迁移）；承接 M135–M136 后端核心算法字段并合入 `main` 打包上传 TestFlight `1.0.0 (124)`**。
+- **核心改动**：
+  1. **API 契约同步 (`mobile/src/api/l4AndSpace.ts`)**：补齐 `StudentTrendEntry`（`slope_per_exam` / `ewma_score` / `confidence`）、`PreClassOnStageBrief`（`call_on_pool`）、`CorrectionLedgerItem`（`retention_pct` / `stability_days` / `is_relapsed` / `urgency_tier` / `urgency_score`）与 `ReforgeTopicCandidate`（`avg_retention_pct` / `relapsed_count`）可选类型字段。
+  2. **订正账本艾宾浩斯交互 (`mobile/src/components/CorrectionLedgerSheet.tsx`)**：新增「按遗忘风险 / 仅急需 / 按知识点」分段切换、顶部复发预警计数、逐条展示「过关后复发」与「保留 X%」色阶标签，并在满 5 天回炉专题卡片显示平均保留率与复发人数。
+  3. **课前 60 秒登台卡 0ms 轮换与趋势置信度 (`mobile/src/components/PreClassOnStageCard.tsx`)**：在「本节分层互动点名建议」旁新增 0ms「换一组人」轮换按钮（基于 `call_on_pool` 本地去重轮切，无网络等待）；趋势雷达滑坡/进步卡片新增「斜率 / 次」与「置信 %」标签。
+  4. **云空间快捷检索与弱网待发状态 (`mobile/src/app/cloud-space.tsx`)**：检索框下新增「含公式文档」一键筛选与高频学科词条（错题巩固 / 教案 / 期中试卷 / 勾股定理 / 方程应用）；「后台成稿」标签同步支持展示 `offlineQueued`「弱网待发」提示。
+- **未验证条件（如实记录）**：真机交互视觉与 TestFlight `1.0.0 (124)` 实测待用户安装验收；Windows 构建继续暂停。
