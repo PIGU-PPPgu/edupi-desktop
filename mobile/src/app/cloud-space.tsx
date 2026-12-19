@@ -87,6 +87,13 @@ const FOLDER_LABEL_MAP: Record<string, string> = {
 
 const QUOTA_OPTIONS_GB: readonly number[] = [5, 10, 20, 50];
 const BYTES_PER_GB = 1024 * 1024 * 1024;
+const QUICK_SEARCH_CHIPS: readonly { label: string; query: string }[] = [
+  { label: '错题巩固', query: '错题' },
+  { label: '教案', query: '教案' },
+  { label: '期中试卷', query: '期中' },
+  { label: '勾股定理', query: '勾股定理' },
+  { label: '方程应用', query: '方程' },
+];
 
 function formatStorageBytes(bytes: number | null | undefined): string {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '0 MB';
@@ -201,6 +208,7 @@ export default function CloudSpaceScreen() {
   const headlessStore = useHeadlessJobs(workspaceId);
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [onlyFormulaFiles, setOnlyFormulaFiles] = useState(false);
   const [previewingId, setPreviewingId] = useState<string | null>(null);
   const [mutatingId, setMutatingId] = useState<string | null>(null);
   const [quotaSheetOpen, setQuotaSheetOpen] = useState(false);
@@ -255,7 +263,15 @@ export default function CloudSpaceScreen() {
   );
   const files = useMemo(() => spaceQuery.data?.files ?? [], [spaceQuery.data?.files]);
   const hits = spaceQuery.data?.hits ?? null;
-  const isSearchActive = debouncedQuery.length > 0 && hits !== null;
+  const displayedFiles = useMemo(
+    () => (onlyFormulaFiles ? files.filter((f) => (f.formula_count ?? 0) > 0) : files),
+    [files, onlyFormulaFiles],
+  );
+  const displayedHits = useMemo(() => {
+    if (!hits) return null;
+    return onlyFormulaFiles ? hits.filter((h) => (h.formula_count ?? 0) > 0) : hits;
+  }, [hits, onlyFormulaFiles]);
+  const isSearchActive = debouncedQuery.length > 0 && displayedHits !== null;
 
   const folderTabs = useMemo(() => {
     const list = [...BASE_FOLDERS];
@@ -918,6 +934,84 @@ export default function CloudSpaceScreen() {
           placeholder="搜题目、知识点、公式或文件名"
         />
 
+        {/* M137: Quick BM25 synonym search chips + Formula-only filter */}
+        {folder !== 'headless' ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 6, alignItems: 'center' }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ selected: onlyFormulaFiles }}
+              onPress={() => {
+                triggerSelectionHaptic();
+                setOnlyFormulaFiles((v) => !v);
+              }}
+              style={[
+                styles.quickChip,
+                {
+                  backgroundColor: onlyFormulaFiles ? colors.accentSoft : colors.surfaceSoft,
+                  borderColor: onlyFormulaFiles ? colors.accent : colors.border,
+                  borderRadius: radii.pill,
+                },
+              ]}>
+              <SymbolIcon
+                name="function"
+                size={11}
+                color={onlyFormulaFiles ? colors.accent : colors.textMuted}
+              />
+              <Text
+                style={[
+                  typography.caption2,
+                  {
+                    color: onlyFormulaFiles ? colors.accent : colors.textMuted,
+                    fontWeight: onlyFormulaFiles ? '700' : '500',
+                  },
+                ]}>
+                含公式文档
+              </Text>
+            </Pressable>
+            {QUICK_SEARCH_CHIPS.map((chip) => {
+              const active = searchInput.trim() === chip.query;
+              return (
+                <Pressable
+                  key={chip.query}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => {
+                    triggerSelectionHaptic();
+                    if (active) {
+                      setSearchInput('');
+                      setDebouncedQuery('');
+                    } else {
+                      setSearchInput(chip.query);
+                      setDebouncedQuery(chip.query);
+                    }
+                  }}
+                  style={[
+                    styles.quickChip,
+                    {
+                      backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
+                      borderColor: active ? colors.accent : colors.border,
+                      borderRadius: radii.pill,
+                    },
+                  ]}>
+                  <Text
+                    style={[
+                      typography.caption2,
+                      {
+                        color: active ? colors.accent : colors.textMuted,
+                        fontWeight: active ? '700' : '500',
+                      },
+                    ]}>
+                    {chip.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : null}
+
         {/* Horizontal folder filter pills */}
         <ScrollView
           horizontal
@@ -1054,15 +1148,27 @@ export default function CloudSpaceScreen() {
                           </Text>
                           <Pill
                             label={
-                              isRunning
-                                ? '生成中'
-                                : isFailed
-                                  ? '失败'
-                                  : isAutoDraft
-                                    ? '自动草稿'
-                                    : fmtBadge
+                              job.offlineQueued
+                                ? '弱网待发'
+                                : isRunning
+                                  ? '生成中'
+                                  : isFailed
+                                    ? '失败'
+                                    : isAutoDraft
+                                      ? '自动草稿'
+                                      : fmtBadge
                             }
-                            tone={isFailed ? 'danger' : isRunning ? 'accent' : isAutoDraft ? 'neutral' : 'success'}
+                            tone={
+                              job.offlineQueued
+                                ? 'warning'
+                                : isFailed
+                                  ? 'danger'
+                                  : isRunning
+                                    ? 'accent'
+                                    : isAutoDraft
+                                      ? 'neutral'
+                                      : 'success'
+                            }
                             size="sm"
                           />
                         </View>
@@ -1090,7 +1196,11 @@ export default function CloudSpaceScreen() {
                           </Text>
                         ) : null}
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                          {isRunning ? (
+                          {job.offlineQueued ? (
+                            <Text style={[typography.caption2, { color: colors.warning, fontWeight: '600' }]}>
+                              已暂存本地队列，联网后自动提交云端生成
+                            </Text>
+                          ) : isRunning ? (
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                               <ActivityIndicator size="small" color={colors.accent} />
                               <Text style={[typography.caption2, { color: colors.textMuted }]}>
@@ -1259,40 +1369,57 @@ export default function CloudSpaceScreen() {
         ) : isSearchActive ? (
           <View style={{ gap: spacing.xs }}>
             <SectionHeader
-              title={`检索结果（${hits.length}）`}
+              title={`检索结果（${displayedHits.length}${onlyFormulaFiles ? ' · 含公式' : ''}）`}
               actionLabel="清除"
               onAction={() => {
                 setSearchInput('');
                 setDebouncedQuery('');
+                setOnlyFormulaFiles(false);
               }}
             />
-            {hits.length === 0 ? (
+            {displayedHits.length === 0 ? (
               <EmptyState
                 icon="magnifyingglass"
-                title="未找到匹配文件"
-                message="可更换题目关键词、公式片段或切换到「全部」目录。"
+                title={onlyFormulaFiles ? '未找到含公式的匹配文件' : '未找到匹配文件'}
+                message={
+                  onlyFormulaFiles
+                    ? '当前已开启「含公式文档」筛选，可关闭筛选查看全部匹配结果。'
+                    : '可更换题目关键词、公式片段或切换到「全部」目录。'
+                }
+                actionLabel={onlyFormulaFiles ? '显示全部结果' : undefined}
+                onAction={onlyFormulaFiles ? () => setOnlyFormulaFiles(false) : undefined}
               />
             ) : (
-              <View style={{ gap: spacing.xs }}>{hits.map(renderSearchHit)}</View>
+              <View style={{ gap: spacing.xs }}>{displayedHits.map(renderSearchHit)}</View>
             )}
           </View>
-        ) : files.length === 0 ? (
+        ) : displayedFiles.length === 0 ? (
           <EmptyState
-            icon={folder === 'trash' ? 'trash' : 'folder'}
-            title={folder === 'trash' ? '回收站为空' : '当前目录暂无文件'}
+            icon={folder === 'trash' ? 'trash' : onlyFormulaFiles ? 'function' : 'folder'}
+            title={
+              folder === 'trash'
+                ? '回收站为空'
+                : onlyFormulaFiles
+                  ? '当前目录暂无含公式文档'
+                  : '当前目录暂无文件'
+            }
             message={
               folder === 'trash'
                 ? '移入回收站的文件会保留在这里，可随时恢复。'
-                : '上传或生成文档后会自动归档并建立全文检索索引。'
+                : onlyFormulaFiles
+                  ? '已筛选公式密集文档，关闭筛选可浏览该目录全部资料。'
+                  : '上传或生成文档后会自动归档并建立全文检索索引。'
             }
+            actionLabel={onlyFormulaFiles ? '显示全部文件' : undefined}
+            onAction={onlyFormulaFiles ? () => setOnlyFormulaFiles(false) : undefined}
           />
         ) : (
           <View style={{ gap: spacing.xs }}>
             <SectionHeader
-              title={`${FOLDER_LABEL_MAP[folder] ?? '文件'}（${files.length}）`}
+              title={`${FOLDER_LABEL_MAP[folder] ?? '文件'}（${displayedFiles.length}${onlyFormulaFiles ? ' · 含公式' : ''}）`}
             />
             <Card variant="surface" padding="none">
-              {files.map(renderFileRow)}
+              {displayedFiles.map(renderFileRow)}
             </Card>
           </View>
         )}
@@ -1388,6 +1515,14 @@ const styles = StyleSheet.create({
   folderChip: {
     paddingHorizontal: 11,
     paddingVertical: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  quickChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderWidth: StyleSheet.hairlineWidth,
   },
   centerBox: {

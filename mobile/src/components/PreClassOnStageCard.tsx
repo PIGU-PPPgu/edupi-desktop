@@ -1,6 +1,6 @@
 // M94: 60-Second Pre-Class On-Stage Card (#1) + Longitudinal Class Trends Radar (#4)
 import { type Href, useRouter } from 'expo-router';
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { triggerHeadlessJob } from '@/api/headlessJobs';
@@ -40,8 +40,39 @@ export function PreClassOnStageCard({
   const [radarExpanded, setRadarExpanded] = useState(false);
   const [radarTab, setRadarTab] = useState<'slip' | 'rise' | 'stubborn'>('slip');
   const [submittingWarmup, setSubmittingWarmup] = useState(false);
+  const [callOnRotation, setCallOnRotation] = useState(0);
 
   const data = query.data;
+  const callOnPool = data?.preclass_brief?.call_on_pool;
+  const canRotateCallOn = Boolean(
+    callOnPool &&
+      ((callOnPool.quiet?.length ?? 0) > 1 ||
+        (callOnPool.praise?.length ?? 0) > 1 ||
+        (callOnPool.foundation?.length ?? 0) > 1),
+  );
+  const activeCallOnSuggestions = useMemo(() => {
+    const base = data?.preclass_brief?.call_on_suggestions ?? [];
+    const pool = data?.preclass_brief?.call_on_pool;
+    if (callOnRotation === 0 || !pool) return base;
+    const picked: typeof base = [];
+    const usedIds = new Set<string>();
+    const pickFromList = (list: typeof base | undefined) => {
+      if (!list || list.length === 0) return;
+      for (let offset = 0; offset < list.length; offset += 1) {
+        const candidate = list[(callOnRotation + offset) % list.length];
+        if (candidate && !usedIds.has(candidate.student_id)) {
+          usedIds.add(candidate.student_id);
+          picked.push(candidate);
+          return;
+        }
+      }
+    };
+    pickFromList(pool.quiet);
+    pickFromList(pool.praise);
+    pickFromList(pool.foundation);
+    return picked.length > 0 ? picked : base;
+  }, [callOnRotation, data?.preclass_brief?.call_on_pool, data?.preclass_brief?.call_on_suggestions]);
+
   if (!data) return null;
 
   const { preclass_brief: brief, trends } = data;
@@ -162,13 +193,37 @@ export function PreClassOnStageCard({
         ) : null}
 
         {/* 3 Layered Call-on Suggestions */}
-        {brief.call_on_suggestions.length > 0 ? (
+        {activeCallOnSuggestions.length > 0 ? (
           <View style={{ gap: 6 }}>
-            <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '700' }]}>
-              本节分层互动点名建议（点击直达档案）
-            </Text>
+            <View style={styles.rowBetween}>
+              <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '700', flex: 1 }]}>
+                本节分层互动点名建议（点击直达档案）
+              </Text>
+              {canRotateCallOn ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="换一组互动点名候选"
+                  onPress={() => {
+                    triggerSelectionHaptic();
+                    setCallOnRotation((v) => v + 1);
+                  }}
+                  style={({ pressed }) => [
+                    styles.rotateBtn,
+                    {
+                      backgroundColor: pressed ? colors.accentSoft : colors.surfaceSoft,
+                      borderColor: colors.border,
+                      borderRadius: radii.pill,
+                    },
+                  ]}>
+                  <SymbolIcon name="arrow.triangle.2.circlepath" size={11} color={colors.accent} />
+                  <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
+                    换一组人
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
             <View style={{ gap: 6 }}>
-              {brief.call_on_suggestions.map((c) => (
+              {activeCallOnSuggestions.map((c) => (
                 <Pressable
                   key={`${c.role}-${c.student_id}`}
                   accessibilityRole="button"
@@ -355,6 +410,22 @@ export function PreClassOnStageCard({
                           {st.prev_avg}% → {st.recent_avg}% ({st.delta_pct}%)
                         </Text>
                       </View>
+                      {typeof st.slope_per_exam === 'number' || typeof st.confidence === 'number' ? (
+                        <View style={styles.pillRow}>
+                          {typeof st.slope_per_exam === 'number' ? (
+                            <Pill
+                              label={`斜率 ${st.slope_per_exam > 0 ? '+' : ''}${st.slope_per_exam}/次`}
+                              tone={st.slope_per_exam < 0 ? 'danger' : 'neutral'}
+                            />
+                          ) : null}
+                          {typeof st.confidence === 'number' ? (
+                            <Pill
+                              label={`置信 ${st.confidence}%`}
+                              tone={st.confidence >= 75 ? 'accent' : 'neutral'}
+                            />
+                          ) : null}
+                        </View>
+                      ) : null}
                       <Text style={[typography.caption2, { color: colors.textMuted, lineHeight: 16 }]}>
                         {st.reason}
                       </Text>
@@ -393,6 +464,22 @@ export function PreClassOnStageCard({
                           {st.prev_avg}% → {st.recent_avg}% (+{st.delta_pct}%)
                         </Text>
                       </View>
+                      {typeof st.slope_per_exam === 'number' || typeof st.confidence === 'number' ? (
+                        <View style={styles.pillRow}>
+                          {typeof st.slope_per_exam === 'number' ? (
+                            <Pill
+                              label={`斜率 ${st.slope_per_exam > 0 ? '+' : ''}${st.slope_per_exam}/次`}
+                              tone={st.slope_per_exam > 0 ? 'success' : 'neutral'}
+                            />
+                          ) : null}
+                          {typeof st.confidence === 'number' ? (
+                            <Pill
+                              label={`置信 ${st.confidence}%`}
+                              tone={st.confidence >= 75 ? 'accent' : 'neutral'}
+                            />
+                          ) : null}
+                        </View>
+                      ) : null}
                       <Text style={[typography.caption2, { color: colors.textMuted, lineHeight: 16 }]}>
                         {st.reason}
                       </Text>
@@ -477,6 +564,14 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderWidth: StyleSheet.hairlineWidth,
     gap: 3,
+  },
+  rotateBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   warmupBox: {
     paddingHorizontal: 10,

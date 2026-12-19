@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 123;
+  return 124;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 124,
+    version: '1.0.0',
+    date: '2026-12-20',
+    title: '核心算法与交互升级 M135–M137：遗忘曲线可视、0ms 换人点名与云空间公式快筛',
+    summary:
+      '将 M135–M136 升级后的教学决策算法直观融入手机日常体验：① 订正账本新增艾宾浩斯「保留率 %」与「过关后复发」高危标签，并支持按遗忘风险 / 仅急需 / 按知识点一键切换排序筛选；② 课前 60 秒登台卡新增 0ms「换一组人」点名轮换与趋势雷达「斜率 + 置信度」标识；③ 云空间检索栏新增「含公式文档」快筛与学科高频词条，同时在后台成稿专区同步呈现「弱网待发」队列状态。',
+    highlights: [
+      {
+        icon: 'flame.fill',
+        title: '错题订正本可视遗忘风险 + 仅急需快筛',
+        desc: '直观展示每条旧错的记忆保留率与过关复发警告，一键筛出急需回炉学生与专题。',
+      },
+      {
+        icon: 'arrow.triangle.2.circlepath',
+        title: '课前 0ms 换一组点名 + 趋势斜率与置信度',
+        desc: '点击「换一组人」瞬间从公平候选池切换下组提问学生，趋势雷达明示斜率与置信度。',
+      },
+      {
+        icon: 'function',
+        title: '云空间含公式文档快筛 + 弱网待发状态同步',
+        desc: '一键筛出公式密集讲义与学科热词，后台成稿专区清晰标注本地暂存待发任务。',
+      },
+    ],
+  },
   {
     build_number: 123,
     version: '1.0.0',
