@@ -2992,3 +2992,12 @@
   1. **离线队列扩展 `headless_job`**：`offlineOutboxLogic.ts` 新增 `headless_job` 原始稿件复制快照与 `buildOfflineHeadlessJobView` 乐观任务视图；`offlineOutbox.ts` 新增 `headless_job` 动作类型、`registerHeadlessJobReplayer` 自动重放钩子、`subscribeOfflineOutbox` 与 `listOfflineHeadlessJobsSync`。
   2. **无头任务弱网保底与无缝恢复**：`headlessJobs.ts` 在 `triggerHeadlessJob` 捕获网络/超时异常时自动持久化入队并返回 `offlineQueued: true` 乐观视图，`useHeadlessJobs` 合并展示磁盘待发任务；`HeadlessJobsBanner.tsx` 上线「弱网待发」状态条与「立即重试 / 取消排队」；`(tabs)/index.tsx` 离线自动补传成功后同步刷新后台任务横幅。
 - **未验证条件（如实记录）**：真机飞行模式/弱网切换实测待 TestFlight `Build 121` 安装后验收；Windows 构建继续暂停。
+
+### M135（核心算法升级 1）：艾宾浩斯遗忘保留率、EWMA/OLS 趋势去噪与课前公平轮换（EduPi 1.0.0 Build 122，2026-12-20）
+
+- **状态**：**纯云端核心算法升级（零数据库迁移、100% 向后兼容）；待全量单测、WorkClaw 部署与合并 `main`**。
+- **核心改动**：
+  1. **艾宾浩斯遗忘保留率与复发检测 (`remediation-ledger.ts`)**：新增 `computeEbbinghausRetention`（按得分率与过关后复发状态计算记忆稳定性 $S$、保留率 $R(t)=e^{-t/S}$、三级紧迫度 `critical/due/fresh` 与 `urgency_score`），回炉候选按复发数 + 人数 + 遗忘风险综合加权排序。
+  2. **EWMA + OLS 趋势去噪 (`class-trends-and-brief.ts`)**：新增 `computeTrendRegression` 计算线性斜率 `slope_per_exam`、平滑分 `ewma_score` 与趋势置信度 `confidence`，既能捕住 4+ 次连续缓滑，也能抑制单次反弹噪音误报。
+  3. **课前点名公平轮换 (`class-trends-and-brief.ts`)**：引入按日/课节哈希轮换与多候选池 `call_on_pool`，防止每天重复推荐同一批 3 名学生，同时为 M137 移动端 0ms「换一组点名」提供支撑。
+- **未验证条件（如实记录）**：本轮按顺序完成 M135–M137 后统一推送新版 TestFlight 实测；Windows 构建继续暂停。

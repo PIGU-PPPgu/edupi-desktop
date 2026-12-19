@@ -17,6 +17,8 @@ import {
   type PassiveExtractedGraphRecord,
 } from "./student-graph-fusion.ts";
 
+export type CorrectionUrgencyTier = "critical" | "due" | "fresh";
+
 export interface CorrectionLedgerItem {
   item_key: string;
   student_id: string;
@@ -29,6 +31,12 @@ export interface CorrectionLedgerItem {
   days_pending: number;
   summary: string;
   due_for_reforge: boolean;
+  /** M135: Ebbinghaus memory retention estimate R(t) = exp(-t / S) in 5..99% */
+  retention_pct: number;
+  stability_days: number;
+  is_relapsed: boolean;
+  urgency_tier: CorrectionUrgencyTier;
+  urgency_score: number;
 }
 
 export interface ReforgeTopicCandidate {
@@ -37,6 +45,8 @@ export interface ReforgeTopicCandidate {
   student_count: number;
   sample_students: string[];
   max_days_pending: number;
+  avg_retention_pct: number;
+  relapsed_count: number;
   reason: string;
 }
 
@@ -99,6 +109,55 @@ function parseDateMs(raw: string | null | undefined, fallbackMs: number): number
 function normPct(raw: number | null | undefined): number | null {
   if (typeof raw !== "number" || !Number.isFinite(raw)) return null;
   return raw > 0 && raw <= 1 ? Math.round(raw * 100) : Math.max(0, Math.min(100, Math.round(raw)));
+}
+
+/**
+ * M135: Ebbinghaus memory retention model R(t) = exp(-t / S).
+ * Lower initial score_rate or prior relapse (failed again after a prior clearance)
+ * reduces stability S so fragile errors surface for early reforge before total forgetting.
+ */
+export function computeEbbinghausRetention(params: {
+  daysPending: number;
+  scoreRate: number | null;
+  isRelapsed: boolean;
+}): {
+  retention_pct: number;
+  stability_days: number;
+  urgency_tier: CorrectionUrgencyTier;
+  urgency_score: number;
+  due_for_reforge: boolean;
+} {
+  const t = Math.max(0, params.daysPending);
+  const score = params.scoreRate;
+  let baseS = 6.0;
+  if (score !== null) {
+    if (score < 45) baseS = 3.2;
+    else if (score < 58) baseS = 4.4;
+    else if (score < 68) baseS = 5.8;
+    else baseS = 7.4;
+  }
+  const stability = Math.round((params.isRelapsed ? baseS * 0.55 : baseS) * 10) / 10;
+  const rawRetention = Math.exp(-t / Math.max(1.5, stability)) * 100;
+  const retentionPct = Math.max(5, Math.min(99, Math.round(rawRetention)));
+
+  const lowScoreBoost = score !== null ? Math.max(0, Math.round((70 - score) * 0.35)) : 4;
+  const relapseBoost = params.isRelapsed ? 22 : 0;
+  const urgencyScore = Math.max(0, Math.min(100, Math.round((100 - retentionPct) + relapseBoost + lowScoreBoost)));
+
+  const urgencyTier: CorrectionUrgencyTier =
+    params.isRelapsed || retentionPct <= 42 || t >= 10
+      ? "critical"
+      : t >= 5 || retentionPct <= 65
+        ? "due"
+        : "fresh";
+
+  return {
+    retention_pct: retentionPct,
+    stability_days: stability,
+    urgency_tier: urgencyTier,
+    urgency_score: urgencyScore,
+    due_for_reforge: urgencyTier !== "fresh",
+  };
 }
 
 /**
@@ -170,11 +229,22 @@ export function buildCorrectionLedgerAndReforgePlan(params: {
     const itemDate = hasExplicitDate ? String(k.date).slice(0, 10) : "2026-01-01";
     const resolvedDate = resolvedByKey.get(key);
     if (resolvedDate && resolvedDate >= itemDate) continue;
+    const isRelapsed = Boolean(resolvedDate && resolvedDate < itemDate);
 
     const itemMs = parseDateMs(hasExplicitDate ? itemDate : todayIso, nowMs);
     const daysPending = hasExplicitDate ? Math.max(0, Math.floor((nowMs - itemMs) / 86_400_000)) : 5;
+    const scoreRate = normPct(k.score_rate);
+    const ebbinghaus = computeEbbinghausRetention({
+      daysPending,
+      scoreRate,
+      isRelapsed,
+    });
     const existing = itemMap.get(key);
-    if (!existing || daysPending > existing.days_pending) {
+    if (
+      !existing ||
+      ebbinghaus.urgency_score > existing.urgency_score ||
+      (ebbinghaus.urgency_score === existing.urgency_score && daysPending > existing.days_pending)
+    ) {
       itemMap.set(key, {
         item_key: key,
         student_id: k.student_id,
@@ -182,26 +252,44 @@ export function buildCorrectionLedgerAndReforgePlan(params: {
         class_name: k.class_name,
         subject: k.subject || "学科",
         topic,
-        score_rate: normPct(k.score_rate),
+        score_rate: scoreRate,
         first_seen_date: itemDate,
         days_pending: daysPending,
-        summary: sanitizeSensitiveLabeling(k.summary || `「${topic}」待订正巩固`).slice(0, 120),
-        due_for_reforge: daysPending >= 5,
+        summary: sanitizeSensitiveLabeling(
+          isRelapsed
+            ? `【过关后复发】${k.summary || `「${topic}」再次失分，建议优先回炉`}`
+            : k.summary || `「${topic}」待订正巩固`,
+        ).slice(0, 120),
+        due_for_reforge: ebbinghaus.due_for_reforge,
+        retention_pct: ebbinghaus.retention_pct,
+        stability_days: ebbinghaus.stability_days,
+        is_relapsed: isRelapsed,
+        urgency_tier: ebbinghaus.urgency_tier,
+        urgency_score: ebbinghaus.urgency_score,
       });
     }
   }
 
   const pendingItems = Array.from(itemMap.values())
     .sort((a, b) => {
+      if (b.urgency_score !== a.urgency_score) return b.urgency_score - a.urgency_score;
       if (b.days_pending !== a.days_pending) return b.days_pending - a.days_pending;
       return (a.score_rate ?? 60) - (b.score_rate ?? 60);
     })
     .slice(0, 120);
 
-  // 3. Aggregate Ebbinghaus 7-day reforge candidates (items aged >= 5d, or fallback top pending topics)
+  // 3. Aggregate Ebbinghaus spaced-repetition reforge candidates (retention decay + relapse weighted)
   const topicAgg = new Map<
     string,
-    { topic: string; subject: string; students: Set<string>; maxDays: number }
+    {
+      topic: string;
+      subject: string;
+      students: Set<string>;
+      maxDays: number;
+      retentionSum: number;
+      retentionCount: number;
+      relapsedCount: number;
+    }
   >();
   for (const item of pendingItems) {
     if (!item.due_for_reforge) continue;
@@ -212,23 +300,41 @@ export function buildCorrectionLedgerAndReforgePlan(params: {
         subject: item.subject,
         students: new Set(),
         maxDays: 0,
+        retentionSum: 0,
+        retentionCount: 0,
+        relapsedCount: 0,
       });
     }
     const agg = topicAgg.get(tk)!;
     agg.students.add(item.student_name);
     if (item.days_pending > agg.maxDays) agg.maxDays = item.days_pending;
+    agg.retentionSum += item.retention_pct;
+    agg.retentionCount += 1;
+    if (item.is_relapsed) agg.relapsedCount += 1;
   }
 
   const reforgeCandidates: ReforgeTopicCandidate[] = Array.from(topicAgg.values())
-    .map((a) => ({
-      topic: a.topic,
-      subject: a.subject,
-      student_count: a.students.size,
-      sample_students: Array.from(a.students).slice(0, 6),
-      max_days_pending: a.maxDays,
-      reason: `距首次失分已过 ${a.maxDays} 天，仍有 ${a.students.size} 人未消账，适合安排 5 分钟回炉小测防遗忘`,
-    }))
-    .sort((a, b) => b.student_count - a.student_count || b.max_days_pending - a.max_days_pending)
+    .map((a) => {
+      const avgRetention =
+        a.retentionCount > 0 ? Math.round(a.retentionSum / a.retentionCount) : 50;
+      const relapseTag = a.relapsedCount > 0 ? `（含 ${a.relapsedCount} 人过关后复发）` : "";
+      return {
+        topic: a.topic,
+        subject: a.subject,
+        student_count: a.students.size,
+        sample_students: Array.from(a.students).slice(0, 6),
+        max_days_pending: a.maxDays,
+        avg_retention_pct: avgRetention,
+        relapsed_count: a.relapsedCount,
+        reason: `预计记忆保留率仅 ${avgRetention}%${relapseTag}，最长已过 ${a.maxDays} 天仍有 ${a.students.size} 人未消账，适合安排 5 分钟回炉小测`,
+      };
+    })
+    .sort((a, b) => {
+      const scoreA = a.relapsed_count * 35 + a.student_count * 18 + (100 - a.avg_retention_pct);
+      const scoreB = b.relapsed_count * 35 + b.student_count * 18 + (100 - b.avg_retention_pct);
+      if (scoreB !== scoreA) return scoreB - scoreA;
+      return b.max_days_pending - a.max_days_pending;
+    })
     .slice(0, 6);
 
   const canonicalClass =
