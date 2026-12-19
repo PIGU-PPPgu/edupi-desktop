@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 122;
+  return 123;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 123,
+    version: '1.0.0',
+    date: '2026-12-20',
+    title: '核心算法升级 M136：全局最优师徒匹配、排座梯度优化与云空间 BM25 检索',
+    summary:
+      '全面升级班级决策与中文数学检索算法：① 师徒智能结对升级为 Kuhn-Munkres（匈牙利算法）全局最大权二分图匹配 + 最近发展区（10–28%）梯度加权，杜绝前排贪心抢占导致全局互补对数下降或无故落单；② 排座优化新增前排距离梯度、组内互助互补奖励与同排邻桌避让缓冲；③ 云空间检索升级为 BM25 + 语料 IDF + 学科同义词与公式结构提权，压制「练习/试卷」等泛词噪音。',
+    highlights: [
+      {
+        icon: 'person.2.badge.gearshape.fill',
+        title: '匈牙利算法全局最优师徒结对 + 排座邻桌避让',
+        desc: '全班联合求解最大互补知识点配对，排座自动兼顾前排梯度与同排隔道避让。',
+      },
+      {
+        icon: 'magnifyingglass.circle.fill',
+        title: '云空间 BM25 + IDF + 学科同义词精准搜题',
+        desc: '搜「勾股定理练习」「导学案」「半期卷」自动命中核心知识点与公式密集文档。',
+      },
+    ],
+  },
   {
     build_number: 122,
     version: '1.0.0',

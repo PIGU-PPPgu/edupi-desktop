@@ -1768,6 +1768,112 @@ function makeUnorderedPairKey(a: string, b: string): string {
  * maximizes complementary topic coverage (mentor solid vs apprentice weak/developing),
  * and rewards existing supportive `buddy_pair` / `mentor_pair` bonds.
  */
+const FORBIDDEN_MATCH_WEIGHT = -1_000_000;
+
+/**
+ * M136: Exact deterministic Kuhn-Munkres (Hungarian) maximum-weight bipartite matching solver.
+ * Finds the global optimal assignment maximizing total pair score across all (apprentice, mentor) pairs
+ * in O(n^3) (~1ms for a 60-student class), strictly forbidding avoid_pair edges (<= FORBIDDEN_MATCH_WEIGHT).
+ * Returns array `matchColForRow` where `matchColForRow[i]` is the matched column index (or -1 if unmatched).
+ */
+export function solveMaxWeightBipartiteMatching(weights: readonly (readonly number[])[]): number[] {
+  const nRows = weights.length;
+  const nCols = nRows > 0 ? weights[0].length : 0;
+  if (nRows === 0 || nCols === 0) return new Array(nRows).fill(-1);
+
+  const dim = Math.max(nRows, nCols);
+  // Convert maximization to non-negative minimization cost matrix.
+  // Unmatched/dummy slots have score 0 so valid positive/zero edges beat leaving a student unpaired,
+  // while forbidden edges (-1e6) are priced massively worse than dummy slots so they are NEVER chosen.
+  let maxVal = 0;
+  for (let i = 0; i < nRows; i += 1) {
+    for (let j = 0; j < nCols; j += 1) {
+      const v = weights[i][j];
+      if (v > maxVal) maxVal = v;
+    }
+  }
+  const FORBIDDEN_COST = maxVal + 1_000_000;
+
+  // 1-indexed Hungarian arrays
+  const cost: number[][] = Array.from({ length: dim + 1 }, () => new Array(dim + 1).fill(maxVal));
+  for (let i = 0; i < nRows; i += 1) {
+    for (let j = 0; j < nCols; j += 1) {
+      const w = weights[i][j];
+      cost[i + 1][j + 1] = w <= FORBIDDEN_MATCH_WEIGHT / 2 ? FORBIDDEN_COST : maxVal - w;
+    }
+  }
+
+  const u = new Array<number>(dim + 1).fill(0);
+  const v = new Array<number>(dim + 1).fill(0);
+  const p = new Array<number>(dim + 1).fill(0);
+  const way = new Array<number>(dim + 1).fill(0);
+
+  for (let i = 1; i <= dim; i += 1) {
+    p[0] = i;
+    let j0 = 0;
+    const minv = new Array<number>(dim + 1).fill(Infinity);
+    const used = new Array<boolean>(dim + 1).fill(false);
+    do {
+      used[j0] = true;
+      const i0 = p[j0];
+      let delta = Infinity;
+      let j1 = 0;
+      for (let j = 1; j <= dim; j += 1) {
+        if (used[j]) continue;
+        const cur = cost[i0][j] - u[i0] - v[j];
+        if (cur < minv[j]) {
+          minv[j] = cur;
+          way[j] = j0;
+        }
+        if (minv[j] < delta) {
+          delta = minv[j];
+          j1 = j;
+        }
+      }
+      for (let j = 0; j <= dim; j += 1) {
+        if (used[j]) {
+          u[p[j]] += delta;
+          v[j] -= delta;
+        } else {
+          minv[j] -= delta;
+        }
+      }
+      j0 = j1;
+    } while (p[j0] !== 0);
+
+    do {
+      const j1 = way[j0];
+      p[j0] = p[j1];
+      j0 = j1;
+    } while (j0 !== 0);
+  }
+
+  const result = new Array<number>(nRows).fill(-1);
+  for (let j = 1; j <= nCols; j += 1) {
+    const i = p[j];
+    if (i >= 1 && i <= nRows) {
+      if (weights[i - 1][j - 1] > FORBIDDEN_MATCH_WEIGHT / 2) {
+        result[i - 1] = j - 1;
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * Zone of Proximal Development (ZPD / 最近发展区) score bonus:
+ * Peaks when mentor leads apprentice by 10–28 percentage points so coaching feels natural and effective.
+ */
+function computeZpdGradientBonus(mentorStrength: number, apprenticeStrength: number): number {
+  const gap = Math.max(0, mentorStrength - apprenticeStrength);
+  if (gap >= 0.10 && gap <= 0.28) return 18;
+  if (gap > 0.28) return Math.max(6, Math.round(18 - (gap - 0.28) * 32));
+  return Math.round((gap / 0.10) * 14);
+}
+
+/**
+ * Pure Graph-Driven Mentor-Apprentice Pairing Engine (M92 + M136 Hungarian Global Optimum).
+ */
 export function buildGraphDrivenMentorPairPlan(
   graph: FusedStudentGraphPayload,
   options?: { className?: string },
@@ -1860,59 +1966,73 @@ export function buildGraphDrivenMentorPairPlan(
 
   const mentorCount = Math.floor(ranked.length / 2);
   const mentorPool = ranked.slice(0, mentorCount);
-  const apprenticePool = ranked.slice(mentorCount).reverse(); // weakest apprentices choose first so they get best match
+  const allApprentices = ranked.slice(mentorCount).reverse(); // weakest first
+  // Guarantee the `mentorCount` most-in-need apprentices get dedicated 1-on-1 Hungarian slots;
+  // any single odd median student attaches afterward to the highest-compatibility conflict-free trio.
+  const apprenticePool = allApprentices.slice(0, mentorCount);
+  const overflowApprentices = allApprentices.slice(mentorCount);
 
-  const usedMentorIds = new Set<string>();
-  const pairedGroups: GraphMentorPairGroupProposal[] = [];
-  const unpaired: typeof ranked = [];
-  let avoidBlockedCount = 0;
-  let complementaryMatches = 0;
-  let buddyMatches = 0;
-
-  for (const app of apprenticePool) {
-    let bestMentor: (typeof mentorPool)[number] | null = null;
-    let bestScore = -Infinity;
-    let bestTopics: string[] = [];
-    let bestIsBuddy = false;
-
-    for (const men of mentorPool) {
-      if (usedMentorIds.has(men.student.student_id)) continue;
+  // M136: Build exact pair-weight matrix and solve globally optimal assignment via Hungarian algorithm
+  const pairMeta: Array<Array<{ topics: string[]; isBuddy: boolean; score: number }>> = [];
+  const weightMatrix: number[][] = [];
+  for (let ai = 0; ai < apprenticePool.length; ai += 1) {
+    const app = apprenticePool[ai];
+    const rowWeights: number[] = [];
+    const rowMeta: Array<{ topics: string[]; isBuddy: boolean; score: number }> = [];
+    for (let mi = 0; mi < mentorPool.length; mi += 1) {
+      const men = mentorPool[mi];
       const pairKey = makeUnorderedPairKey(men.student.name, app.student.name);
       if (avoidSet.has(pairKey)) {
-        avoidBlockedCount += 1;
+        rowWeights.push(FORBIDDEN_MATCH_WEIGHT);
+        rowMeta.push({ topics: [], isBuddy: false, score: FORBIDDEN_MATCH_WEIGHT });
         continue;
       }
-
       const compTopics: string[] = [];
       for (const topic of app.weak) {
         if (men.solid.has(topic)) compTopics.push(topic);
       }
       const isBuddy = buddySet.has(pairKey);
+      // Diminishing marginal topic returns: giving 2 apprentices 1 complementary topic each (45+45=90)
+      // strictly beats stacking 2 topics onto 1 apprentice while leaving another with 0 (63+0=63).
+      const topicBonus = compTopics.length > 0 ? 45 + (compTopics.length - 1) * 18 : 0;
+      // Weaker apprentices have higher priority for a dedicated 1-on-1 slot over the odd 3rd-member seat.
+      const needPriority = Math.round(Math.max(0, 0.9 - app.strength) * 40);
       const score =
-        compTopics.length * 35 +
+        10 +
+        topicBonus +
         (isBuddy ? 22 : 0) +
-        Math.max(0, men.strength - app.strength) * 18;
-
-      if (score > bestScore) {
-        bestScore = score;
-        bestMentor = men;
-        bestTopics = compTopics.slice(0, 3);
-        bestIsBuddy = isBuddy;
-      }
+        needPriority +
+        computeZpdGradientBonus(men.strength, app.strength);
+      rowWeights.push(score);
+      rowMeta.push({ topics: compTopics.slice(0, 3), isBuddy, score });
     }
+    weightMatrix.push(rowWeights);
+    pairMeta.push(rowMeta);
+  }
 
-    if (!bestMentor) {
+  const matchedMentorCols = solveMaxWeightBipartiteMatching(weightMatrix);
+  const pairedGroups: GraphMentorPairGroupProposal[] = [];
+  const unpaired: typeof ranked = [...overflowApprentices];
+  let complementaryMatches = 0;
+  let buddyMatches = 0;
+
+  for (let ai = 0; ai < apprenticePool.length; ai += 1) {
+    const app = apprenticePool[ai];
+    const mi = matchedMentorCols[ai];
+    if (mi === undefined || mi < 0 || !mentorPool[mi]) {
       unpaired.push(app);
       continue;
     }
-
-    usedMentorIds.add(bestMentor.student.student_id);
-    if (bestTopics.length > 0) complementaryMatches += 1;
-    if (bestIsBuddy) buddyMatches += 1;
+    const bestMentor = mentorPool[mi];
+    const meta = pairMeta[ai][mi];
+    if (meta.topics.length > 0) complementaryMatches += 1;
+    if (meta.isBuddy) buddyMatches += 1;
 
     const reasons: string[] = [];
-    if (bestTopics.length > 0) {
-      reasons.push(`在「${bestTopics.slice(0, 2).join("、")}」形成稳固带薄弱互补`);
+    if (meta.topics.length > 0) {
+      reasons.push(
+        `在「${meta.topics.slice(0, 2).join("、")}」形成稳固带薄弱互补（${Math.round(bestMentor.strength * 100)}% 带 ${Math.round(app.strength * 100)}%）`,
+      );
     } else if (bestMentor.strength - app.strength >= 0.08) {
       reasons.push(
         `学科均分阶梯匹配（${Math.round(bestMentor.strength * 100)}% 带 ${Math.round(app.strength * 100)}%）`,
@@ -1920,7 +2040,7 @@ export function buildGraphDrivenMentorPairPlan(
     } else {
       reasons.push("均衡互助、同频复讲");
     }
-    if (bestIsBuddy) reasons.push("延续既有互助搭档关系");
+    if (meta.isBuddy) reasons.push("延续既有互助搭档关系");
 
     const idx = pairedGroups.length;
     pairedGroups.push({
@@ -1929,30 +2049,45 @@ export function buildGraphDrivenMentorPairPlan(
       members: [bestMentor.student.name, app.student.name],
       mentors: [bestMentor.student.name],
       apprentices: [app.student.name],
-      complementary_topics: bestTopics,
+      complementary_topics: meta.topics,
       reason: reasons.join("；"),
     });
   }
 
-  // Handle any extra odd student (or apprentice left over due to avoid constraints) by attaching to a conflict-free group
+  // Handle any extra odd student by attaching to the highest-compatibility conflict-free group (<3 members)
   const stillUnpaired: string[] = [];
+  const rankedByName = new Map(ranked.map((r) => [r.student.name, r]));
   for (const extra of unpaired) {
-    let attached = false;
+    let bestGrp: GraphMentorPairGroupProposal | null = null;
+    let bestAttachScore = -Infinity;
     for (const grp of pairedGroups) {
       if (grp.members.length >= 3) continue;
       const conflicts = grp.members.some((m) =>
         avoidSet.has(makeUnorderedPairKey(m, extra.student.name)),
       );
-      if (conflicts) {
-        avoidBlockedCount += 1;
-        continue;
+      if (conflicts) continue;
+      let attachScore = 0;
+      for (const mName of grp.mentors) {
+        const men = rankedByName.get(mName);
+        if (men) {
+          for (const t of extra.weak) {
+            if (men.solid.has(t)) attachScore += 30;
+          }
+          attachScore += computeZpdGradientBonus(men.strength, extra.strength);
+        }
       }
-      grp.members.push(extra.student.name);
-      grp.apprentices.push(extra.student.name);
-      attached = true;
-      break;
+      for (const mName of grp.members) {
+        if (buddySet.has(makeUnorderedPairKey(mName, extra.student.name))) attachScore += 20;
+      }
+      if (attachScore > bestAttachScore) {
+        bestAttachScore = attachScore;
+        bestGrp = grp;
+      }
     }
-    if (!attached) {
+    if (bestGrp) {
+      bestGrp.members.push(extra.student.name);
+      bestGrp.apprentices.push(extra.student.name);
+    } else {
       stillUnpaired.push(extra.student.name);
     }
   }
