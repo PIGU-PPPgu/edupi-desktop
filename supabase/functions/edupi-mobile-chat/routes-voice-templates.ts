@@ -208,7 +208,7 @@ export async function handleVoiceTemplatesPost(
             authz.using_custom_key && authz.effective_kind === "qwen" ? authz.custom_api_key : null,
             { allowServerFallback: authz.allow_server_fallback },
           );
-          if (httpAsr && httpAsr.transcript) {
+          if (httpAsr && (httpAsr.transcript || httpAsr.model.includes("@relay"))) {
             return json({
               ok: true,
               transcript: httpAsr.transcript,

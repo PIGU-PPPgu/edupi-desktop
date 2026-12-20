@@ -22,17 +22,21 @@ import base64
 from collections import deque
 import datetime
 import hashlib
+import hmac
 import json
 import logging
 import math
 import os
 import re
+import shutil
 import signal
 import socket
 import ssl
 import struct
 import subprocess
+import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -79,6 +83,39 @@ PROVIDERS = {
     "openai-pro": {"kind": "openai", "model": "gpt-realtime-2.1", "default_voice": "coral"},
     "qwen": {"kind": "qwen", "model": "qwen-audio-3.0-realtime-plus", "default_voice": "longanqian"},
 }
+
+OPENAI_QUOTA_COOLDOWN_SEC = 900.0
+OPENAI_QUOTA_DEAD_UNTIL: float = 0.0
+
+
+def is_openai_quota_error(exc_or_msg) -> bool:
+    s = str(exc_or_msg or "").lower()
+    return any(
+        tok in s
+        for tok in (
+            "insufficient_quota",
+            "credit_balance",
+            "exceeded your current quota",
+            "billing_hard_limit",
+            "http error 429",
+            "http 429",
+            "status 429",
+        )
+    )
+
+
+def mark_openai_quota_exhausted(reason: str = "") -> None:
+    global OPENAI_QUOTA_DEAD_UNTIL
+    OPENAI_QUOTA_DEAD_UNTIL = time.monotonic() + OPENAI_QUOTA_COOLDOWN_SEC
+    log.warning(
+        "OpenAI voice quota exhausted; auto-routing server voice traffic to Qwen for %.0fs (%s)",
+        OPENAI_QUOTA_COOLDOWN_SEC,
+        str(reason)[:140],
+    )
+
+
+def is_openai_server_key_cooling_down() -> bool:
+    return time.monotonic() < OPENAI_QUOTA_DEAD_UNTIL
 
 
 def load_runtime_config() -> dict:
@@ -416,8 +453,8 @@ class VoiceAcousticGate:
 
 
 def resolve_provider_and_voice(cfg: dict, req_provider: str | None, req_voice: str | None) -> tuple[str, str, str]:
-    """Returns (provider_id, kind, voice_id) with automatic fallback if a provider key is absent."""
-    has_openai = bool(cfg.get("OPENAI_REALTIME_API_KEY"))
+    """Returns (provider_id, kind, voice_id) with automatic fallback if a provider key is absent or OpenAI quota is cooling down."""
+    has_openai = bool(cfg.get("OPENAI_REALTIME_API_KEY")) and not is_openai_server_key_cooling_down()
     has_qwen = bool(cfg.get("QWEN_AUDIO_API_KEY"))
 
     pid = (req_provider or "").strip()
@@ -428,7 +465,7 @@ def resolve_provider_and_voice(cfg: dict, req_provider: str | None, req_voice: s
     if spec["kind"] == "openai" and not has_openai and has_qwen:
         pid = "qwen"
         spec = PROVIDERS[pid]
-    elif spec["kind"] == "qwen" and not has_qwen and has_openai:
+    elif spec["kind"] == "qwen" and not has_qwen and bool(cfg.get("OPENAI_REALTIME_API_KEY")):
         pid = "openai-mini"
         spec = PROVIDERS[pid]
 
@@ -697,7 +734,14 @@ async def synth_openai_greeting_chunks(cfg: dict, voice: str) -> list[str]:
     )
     pcm = bytearray()
     try:
-        await asyncio.wait_for(ws_recv_message(reader, writer, is_client_side=True), timeout=8.0)
+        first = await asyncio.wait_for(ws_recv_message(reader, writer, is_client_side=True), timeout=8.0)
+        if first and first[0] == 1:
+            first_ev = json.loads(first[1].decode("utf-8", errors="ignore"))
+            if first_ev.get("type") == "error":
+                err_txt = json.dumps(first_ev.get("error") or {}, ensure_ascii=False)
+                if is_openai_quota_error(err_txt):
+                    mark_openai_quota_exhausted(err_txt)
+                return []
         await ws_send_json(
             writer,
             {
@@ -3887,38 +3931,58 @@ def execute_voice_tool_sync(
             if not q_str:
                 return {"ok": False, "error": "缺少检索关键词"}
             va = voice_auth if isinstance(voice_auth, dict) else {}
-            if va.get("using_custom_key") and va.get("effective_kind") == "openai" and va.get("custom_api_key"):
+            using_own_oa = bool(va.get("using_custom_key") and va.get("effective_kind") == "openai" and va.get("custom_api_key"))
+            if using_own_oa:
                 oa_key = str(va["custom_api_key"]).strip()
             elif va.get("is_owner") is True:
                 oa_key = (cfg.get("OPENAI_REALTIME_API_KEY") or os.environ.get("OPENAI_REALTIME_API_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
             else:
-                return {"ok": False, "code": "byok_required", "error": "内测版实时语音联网检索需自备 OpenAI API Key"}
-            if not oa_key:
-                return {"ok": False, "error": "当前语音服务未配置实时联网检索密钥"}
-            oa_res = _http_json(
-                "https://api.openai.com/v1/responses",
-                headers={"Authorization": f"Bearer {oa_key}", "Content-Type": "application/json"},
-                body={
-                    "model": "gpt-4.1-mini",
-                    "tools": [{"type": "web_search_preview", "search_context_size": "low"}],
-                    "input": f"请简洁联网检索以下教研/实时问题，用 2-3 句中文直接给核心结论：{q_str}",
-                },
-                method="POST",
-                timeout=12.0,
-            ) or {}
-            answer_parts = []
-            if isinstance(oa_res.get("output_text"), str) and oa_res["output_text"].strip():
-                answer_parts.append(oa_res["output_text"].strip())
-            else:
-                for item in (oa_res.get("output") or []):
-                    if isinstance(item, dict) and item.get("type") == "message":
-                        for c in (item.get("content") or []):
-                            if isinstance(c, dict) and isinstance(c.get("text"), str):
-                                answer_parts.append(c["text"].strip())
-            summary_txt = "\n".join(p for p in answer_parts if p)[:600]
-            if not summary_txt:
-                return {"ok": False, "error": "联网检索未返回有效摘要"}
-            return {"ok": True, "summary": summary_txt, "ms": int((time.time() - t0) * 1000)}
+                oa_key = ""
+            if oa_key and (using_own_oa or not is_openai_server_key_cooling_down()):
+                try:
+                    oa_res = _http_json(
+                        "https://api.openai.com/v1/responses",
+                        headers={"Authorization": f"Bearer {oa_key}", "Content-Type": "application/json"},
+                        body={
+                            "model": "gpt-4.1-mini",
+                            "tools": [{"type": "web_search_preview", "search_context_size": "low"}],
+                            "input": f"请简洁联网检索以下教研/实时问题，用 2-3 句中文直接给核心结论：{q_str}",
+                        },
+                        method="POST",
+                        timeout=12.0,
+                    ) or {}
+                    answer_parts = []
+                    if isinstance(oa_res.get("output_text"), str) and oa_res["output_text"].strip():
+                        answer_parts.append(oa_res["output_text"].strip())
+                    else:
+                        for item in (oa_res.get("output") or []):
+                            if isinstance(item, dict) and item.get("type") == "message":
+                                for c in (item.get("content") or []):
+                                    if isinstance(c, dict) and isinstance(c.get("text"), str):
+                                        answer_parts.append(c["text"].strip())
+                    summary_txt = "\n".join(p for p in answer_parts if p)[:600]
+                    if summary_txt:
+                        return {"ok": True, "summary": summary_txt, "ms": int((time.time() - t0) * 1000)}
+                except Exception as oa_err:
+                    if not using_own_oa and is_openai_quota_error(oa_err):
+                        mark_openai_quota_exhausted(str(oa_err))
+            # Zero-OpenAI-credit fallback: route through local edupi-doc-studio /search/web
+            studio_url = (cfg.get("EDUPI_DOC_STUDIO_URL") or "http://127.0.0.1:18766").rstrip("/")
+            svc_key = cfg.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+            if svc_key:
+                try:
+                    ds_res = _http_json(
+                        f"{studio_url}/search/web",
+                        headers={"Content-Type": "application/json", "X-EduPi-Service-Key": svc_key},
+                        body={"query": q_str, "mode": "general", "allow_server_key": True},
+                        method="POST",
+                        timeout=15.0,
+                    ) or {}
+                    if ds_res.get("ok") and ds_res.get("summary"):
+                        return {"ok": True, "summary": str(ds_res["summary"])[:600], "ms": int((time.time() - t0) * 1000)}
+                except Exception:
+                    pass
+            return {"ok": False, "error": "联网检索暂未返回有效摘要"}
 
         # === Full-Access WSLH (万事留痕) Read Tools ===
         if fn_name == "wslh_attendance_query":
@@ -4234,6 +4298,238 @@ def persist_voice_turn_sync(
 # Ultra-Fast Walkie-Talkie HTTP Command Engine (~1.5s ASR + Tool Router + DB!)
 # ============================================================================
 
+def _detect_compressed_ext(raw: bytes, hint: str = "") -> str | None:
+    if len(raw) >= 12:
+        if raw[4:8] == b"ftyp":
+            return "m4a"
+        if raw[:3] == b"ID3" or (raw[0] == 0xFF and (raw[1] & 0xE0) == 0xE0):
+            return "mp3"
+        if raw[:4] == b"OggS":
+            return "ogg"
+        if raw[:4] == b"\x1a\x45\xdf\xa3":
+            return "webm"
+        if raw[:4] == b"RIFF" and raw[8:12] == b"WAVE":
+            return None
+    h = (hint or "").lower().strip().lstrip(".")
+    if h in ("m4a", "mp4", "aac", "mp3", "ogg", "webm"):
+        return h
+    return None
+
+
+def _wav_to_pcm16_16k_pure(raw: bytes) -> bytes:
+    """Pure-Python RIFF WAV -> 16kHz mono PCM16 fallback when ffmpeg is absent."""
+    if len(raw) <= 44 or raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
+        usable = len(raw) - (len(raw) % 2)
+        return raw[:usable]
+    channels = 1
+    sample_rate = 16000
+    bits_per_sample = 16
+    data_bytes = raw[44:]
+    off = 12
+    while off + 8 <= len(raw):
+        cid = raw[off : off + 4]
+        csz = struct.unpack_from("<I", raw, off + 4)[0]
+        cstart = off + 8
+        cend = min(len(raw), cstart + csz)
+        if cid == b"fmt " and cstart + 16 <= len(raw):
+            channels = max(1, struct.unpack_from("<H", raw, cstart + 2)[0])
+            sample_rate = max(8000, struct.unpack_from("<I", raw, cstart + 4)[0])
+            bits_per_sample = max(8, struct.unpack_from("<H", raw, cstart + 14)[0])
+        elif cid == b"data":
+            data_bytes = raw[cstart : (len(raw) if csz in (0, 0xFFFFFFFF) else cend)]
+            break
+        if csz == 0 and off + 8 >= len(raw):
+            break
+        off = cstart + csz + (csz % 2)
+    if bits_per_sample == 16 and channels == 1 and sample_rate == 16000:
+        usable = len(data_bytes) - (len(data_bytes) % 2)
+        return data_bytes[:usable]
+    if bits_per_sample != 16:
+        usable = len(data_bytes) - (len(data_bytes) % 2)
+        return data_bytes[:usable]
+    usable = len(data_bytes) - (len(data_bytes) % (2 * channels))
+    src = array.array("h")
+    src.frombytes(data_bytes[:usable])
+    if channels > 1:
+        mono = array.array("h", (sum(src[i : i + channels]) // channels for i in range(0, len(src), channels)))
+    else:
+        mono = src
+    if sample_rate == 16000 or not mono:
+        return mono.tobytes()
+    out_len = max(1, int(round(len(mono) * 16000.0 / sample_rate)))
+    out = array.array("h")
+    ratio = sample_rate / 16000.0
+    n_mono = len(mono)
+    for i in range(out_len):
+        pos = i * ratio
+        idx = int(pos)
+        frac = pos - idx
+        s0 = mono[idx] if idx < n_mono else mono[-1]
+        s1 = mono[idx + 1] if (idx + 1) < n_mono else s0
+        out.append(max(-32768, min(32767, int(s0 + (s1 - s0) * frac))))
+    return out.tobytes()
+
+
+def decode_audio_to_pcm16_16k_sync(audio_b64: str, audio_format: str = "m4a") -> bytes:
+    """Decodes m4a/mp4/mp3/ogg/webm/wav/pcm16 base64 into exact 16kHz mono signed PCM16."""
+    clean_b64 = re.sub(r"^data:[^;]+;base64,", "", str(audio_b64 or "").strip())
+    clean_b64 = re.sub(r"\s+", "", clean_b64)
+    raw = base64.b64decode(clean_b64)
+    if not raw:
+        return b""
+    fmt = (audio_format or "").lower().strip().lstrip(".")
+    compressed_ext = _detect_compressed_ext(raw, fmt)
+    if fmt == "pcm16" and not compressed_ext and not (len(raw) > 12 and raw[:4] == b"RIFF"):
+        usable = len(raw) - (len(raw) % 2)
+        return raw[:usable]
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if compressed_ext or (ffmpeg_bin and len(raw) > 44 and raw[:4] == b"RIFF"):
+        if not ffmpeg_bin:
+            raise RuntimeError("云端音频解码组件 ffmpeg 未安装，暂无法解析压缩录音")
+        ext = compressed_ext or "wav"
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(prefix="edupi_asr_", suffix=f".{ext}", delete=False) as tf:
+                tf.write(raw)
+                tmp_path = tf.name
+            proc = subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    tmp_path,
+                    "-f",
+                    "s16le",
+                    "-acodec",
+                    "pcm_s16le",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    "16000",
+                    "pipe:1",
+                ],
+                capture_output=True,
+                timeout=12.0,
+                check=False,
+            )
+            if proc.returncode != 0 or not proc.stdout:
+                err_s = (proc.stderr or b"").decode("utf-8", errors="ignore").strip()[:160]
+                raise RuntimeError(f"音频解码失败：{err_s or 'empty output'}")
+            usable = len(proc.stdout) - (len(proc.stdout) % 2)
+            return proc.stdout[:usable]
+        finally:
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+    return _wav_to_pcm16_16k_pure(raw)
+
+
+async def _transcribe_pcm16_via_qwen_realtime(cfg: dict, pcm16: bytes, api_key: str) -> str:
+    url = f"{cfg['QWEN_AUDIO_REALTIME_WS_URL']}?model={urllib.parse.quote(cfg['QWEN_AUDIO_REALTIME_MODEL'])}"
+    ur, uw = await open_upstream_ws(url, api_key, timeout=9.0)
+    try:
+        created = await asyncio.wait_for(ws_recv_message(ur, uw, is_client_side=True), timeout=7.0)
+        if not created or created[0] != 1:
+            raise RuntimeError("通义语音转写建连失败")
+        created_ev = json.loads(created[1].decode("utf-8", errors="ignore"))
+        if created_ev.get("type") == "error":
+            raise RuntimeError(str((created_ev.get("error") or {}).get("message") or "通义语音服务拒绝连接"))
+
+        await ws_send_json(
+            uw,
+            {
+                "type": "session.update",
+                "session": {
+                    "modalities": ["text"],
+                    "input_audio_format": "pcm16",
+                    "turn_detection": None,
+                    "input_audio_transcription": {"model": "fun-asr"},
+                },
+            },
+            mask_client=True,
+        )
+        upd_deadline = time.time() + 7.0
+        while time.time() < upd_deadline:
+            m = await asyncio.wait_for(ws_recv_message(ur, uw, is_client_side=True), timeout=6.0)
+            if not m or m[0] == 8:
+                raise RuntimeError("通义语音转写初始化中断")
+            if m[0] == 1:
+                ev = json.loads(m[1].decode("utf-8", errors="ignore"))
+                if ev.get("type") == "session.updated":
+                    break
+                if ev.get("type") == "error":
+                    raise RuntimeError(str((ev.get("error") or {}).get("message") or "通义转写参数错误"))
+
+        # Append 0.5s trailing digital silence so fun-asr deterministically flushes the last phrase
+        padded = pcm16 + (b"\x00" * 16000)
+        for off in range(0, len(padded), 16000):
+            await ws_send_json(
+                uw,
+                {
+                    "type": "input_audio_buffer.append",
+                    "audio": base64.b64encode(padded[off : off + 16000]).decode("ascii"),
+                },
+                mask_client=True,
+            )
+        await ws_send_json(uw, {"type": "input_audio_buffer.commit"}, mask_client=True)
+
+        final_transcript = ""
+        partial_stash = ""
+        deadline = time.time() + 14.0
+        while time.time() < deadline:
+            rem = max(0.5, min(6.0, deadline - time.time()))
+            try:
+                m = await asyncio.wait_for(ws_recv_message(ur, uw, is_client_side=True), timeout=rem)
+            except asyncio.TimeoutError:
+                break
+            if not m or m[0] == 8:
+                break
+            if m[0] != 1:
+                continue
+            ev = json.loads(m[1].decode("utf-8", errors="ignore"))
+            et = str(ev.get("type") or "")
+            if et == "conversation.item.input_audio_transcription.completed":
+                final_transcript = str(ev.get("transcript") or "").strip()
+                break
+            if et == "conversation.item.input_audio_transcription.delta":
+                st = str(ev.get("stash") or ev.get("text") or "").strip()
+                if st:
+                    partial_stash = st
+            elif et == "error":
+                raise RuntimeError(str((ev.get("error") or {}).get("message") or "通义语音转写报错"))
+        return final_transcript or partial_stash
+    finally:
+        try:
+            uw.close()
+        except Exception:
+            pass
+
+
+def transcribe_audio_qwen_realtime_sync(
+    cfg: dict,
+    audio_b64: str,
+    audio_format: str = "m4a",
+    api_key_override: str | None = None,
+    allow_server_fallback: bool = True,
+) -> str:
+    api_key = (
+        (api_key_override or "").strip()
+        or (cfg.get("QWEN_AUDIO_API_KEY", "").strip() if allow_server_fallback else "")
+    )
+    if not api_key:
+        raise RuntimeError("云端未配置通义语音转写密钥")
+    pcm16 = decode_audio_to_pcm16_16k_sync(audio_b64, audio_format=audio_format)
+    if len(pcm16) < 3200 or compute_pcm16_rms(pcm16) < 0.0018:
+        return ""
+    return asyncio.run(_transcribe_pcm16_via_qwen_realtime(cfg, pcm16, api_key))
+
+
 def transcribe_audio_openai_sync(
     cfg: dict,
     audio_b64: str,
@@ -4279,9 +4575,13 @@ def transcribe_audio_openai_sync(
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=15.0) as resp:
-        parsed = json.loads(resp.read().decode("utf-8"))
-        return str(parsed.get("text") or "").strip()
+    try:
+        with urllib.request.urlopen(req, timeout=15.0) as resp:
+            parsed = json.loads(resp.read().decode("utf-8"))
+            return str(parsed.get("text") or "").strip()
+    except urllib.error.HTTPError as herr:
+        err_body = herr.read().decode("utf-8", errors="ignore")[:240]
+        raise RuntimeError(f"OpenAI ASR HTTP {herr.code}: {err_body}") from herr
 
 
 def _format_chat_tools(raw_tools: list[dict]) -> list[dict]:
@@ -4351,17 +4651,34 @@ def run_walkie_talkie_command_sync(cfg: dict, req_body: dict) -> dict:
         cfg,
         token,
         workspace_id,
-        provider_id="openai",
-        kind="openai",
+        provider_id="qwen" if is_openai_server_key_cooling_down() else "openai",
+        kind="qwen" if is_openai_server_key_cooling_down() else "openai",
         consume_quota=True,
     )
-    if voice_auth.get("using_custom_key") and voice_auth.get("effective_kind") == "openai" and voice_auth.get("custom_api_key"):
-        api_key = str(voice_auth["custom_api_key"]).strip()
-    elif voice_auth.get("allow_server_fallback") is True:
-        api_key = cfg.get("OPENAI_REALTIME_API_KEY", "").strip()
-    else:
-        return {"ok": False, "code": "byok_required", "error": "对讲机极速指令需自备 OpenAI API Key"}
-    if not api_key:
+    using_custom_openai = bool(
+        voice_auth.get("using_custom_key")
+        and voice_auth.get("effective_kind") == "openai"
+        and voice_auth.get("custom_api_key")
+    )
+    using_custom_qwen = bool(
+        voice_auth.get("using_custom_key")
+        and voice_auth.get("effective_kind") == "qwen"
+        and voice_auth.get("custom_api_key")
+    )
+    allow_server = voice_auth.get("allow_server_fallback") is True
+    openai_key = (
+        str(voice_auth["custom_api_key"]).strip()
+        if using_custom_openai
+        else (cfg.get("OPENAI_REALTIME_API_KEY", "").strip() if allow_server else "")
+    )
+    qwen_key = (
+        str(voice_auth["custom_api_key"]).strip()
+        if using_custom_qwen
+        else (cfg.get("QWEN_AUDIO_API_KEY", "").strip() if allow_server else "")
+    )
+    if not openai_key and not qwen_key:
+        if not allow_server:
+            return {"ok": False, "code": "byok_required", "error": "对讲机极速指令需自备语音 API Key 或剩余体验次数"}
         return {"ok": False, "error": "云端未配置指令路由模型密钥"}
 
     ms_asr = 0
@@ -4369,13 +4686,32 @@ def run_walkie_talkie_command_sync(cfg: dict, req_body: dict) -> dict:
         transcript = direct_text[:600]
     elif audio_b64:
         t_asr = time.time()
-        transcript = transcribe_audio_openai_sync(
-            cfg,
-            audio_b64,
-            audio_format=audio_format,
-            api_key_override=api_key,
-            allow_server_fallback=False,
-        )
+        transcript = ""
+        try_openai_asr = bool(openai_key) and (using_custom_openai or not is_openai_server_key_cooling_down())
+        asr_err: Exception | None = None
+        if try_openai_asr:
+            try:
+                transcript = transcribe_audio_openai_sync(
+                    cfg,
+                    audio_b64,
+                    audio_format=audio_format,
+                    api_key_override=openai_key,
+                    allow_server_fallback=False,
+                )
+            except Exception as exc:
+                asr_err = exc
+                if not using_custom_openai and is_openai_quota_error(exc):
+                    mark_openai_quota_exhausted(str(exc))
+                if not qwen_key:
+                    raise
+        if (not try_openai_asr or asr_err is not None) and qwen_key:
+            transcript = transcribe_audio_qwen_realtime_sync(
+                cfg,
+                audio_b64,
+                audio_format=audio_format,
+                api_key_override=qwen_key,
+                allow_server_fallback=False,
+            )
         ms_asr = int((time.time() - t_asr) * 1000)
     else:
         return {"ok": False, "error": "未收到语音或指令内容"}
@@ -4391,33 +4727,97 @@ def run_walkie_talkie_command_sync(cfg: dict, req_body: dict) -> dict:
     chat_tools = _format_chat_tools(active_tools)
 
     t_llm = time.time()
-    llm_body: dict = {
-        "model": "gpt-4.1-mini",
-        "temperature": 0.1,
-        "max_tokens": 512,
-        "messages": [
-            {
-                "role": "system",
-                "content": briefing
-                + "\n你当前处于「对讲机极速执行模式」：如果老师的这句话需要建任务、改任务、设提醒、查学生/记观察、查/加日程、记教学记忆、查班情、记行为分/表扬/留痕/跟进、控制 App 开关/配色/界面、或派后台起草，请直接调用对应工具（支持一次调多个）；如果只是简单问答，直接用 1 句 35 字以内中文回答。绝不自动发家长群/微信通知。",
-            },
-            {"role": "user", "content": transcript},
-        ],
-    }
-    if chat_tools:
-        llm_body["tools"] = chat_tools
-        llm_body["tool_choice"] = "auto"
-
-    llm_res = _http_json(
-        "https://api.openai.com/v1/chat/completions",
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
+    base_messages = [
+        {
+            "role": "system",
+            "content": briefing
+            + "\n你当前处于「对讲机极速执行模式」：如果老师的这句话需要建任务、改任务、设提醒、查学生/记观察、查/加日程、记教学记忆、查班情、记行为分/表扬/留痕/跟进、控制 App 开关/配色/界面、或派后台起草，请直接调用对应工具（支持一次调多个）；如果只是简单问答，直接用 1 句 35 字以内中文回答。绝不自动发家长群/微信通知。",
         },
-        body=llm_body,
-        method="POST",
-        timeout=12.0,
-    ) or {}
+        {"role": "user", "content": transcript},
+    ]
+
+    llm_res: dict = {}
+    llm_err: Exception | None = None
+    try_openai_llm = bool(openai_key) and (using_custom_openai or not is_openai_server_key_cooling_down())
+    if try_openai_llm:
+        oai_body: dict = {
+            "model": "gpt-4.1-mini",
+            "temperature": 0.1,
+            "max_tokens": 512,
+            "messages": base_messages,
+        }
+        if chat_tools:
+            oai_body["tools"] = chat_tools
+            oai_body["tool_choice"] = "auto"
+        try:
+            llm_res = _http_json(
+                "https://api.openai.com/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {openai_key}",
+                    "Content-Type": "application/json",
+                },
+                body=oai_body,
+                method="POST",
+                timeout=12.0,
+            ) or {}
+        except Exception as exc:
+            llm_err = exc
+            if not using_custom_openai and is_openai_quota_error(exc):
+                mark_openai_quota_exhausted(str(exc))
+
+    if not llm_res and qwen_key:
+        qwen_base = (cfg.get("QWEN_AUDIO_BASE_URL") or "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1").rstrip("/")
+        qwen_model = (cfg.get("QWEN_AUDIO_WALKIE_LLM_MODEL") or "qwen3.8-flash").strip()
+        qwen_body: dict = {
+            "model": qwen_model,
+            "temperature": 0.1,
+            "max_tokens": 512,
+            "messages": base_messages,
+        }
+        if chat_tools:
+            qwen_body["tools"] = chat_tools
+            qwen_body["tool_choice"] = "auto"
+        try:
+            llm_res = _http_json(
+                f"{qwen_base}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {qwen_key}",
+                    "Content-Type": "application/json",
+                },
+                body=qwen_body,
+                method="POST",
+                timeout=14.0,
+            ) or {}
+            llm_err = None
+        except Exception as qexc:
+            llm_err = qexc
+
+    if not llm_res and allow_server and cfg.get("EDUPI_CLOUD_LLM_API_KEY") and cfg.get("EDUPI_CLOUD_LLM_BASE_URL"):
+        c_base = cfg["EDUPI_CLOUD_LLM_BASE_URL"].rstrip("/")
+        c_model = (cfg.get("EDUPI_CLOUD_LLM_MODEL") or "deepseek-chat").strip()
+        c_body: dict = {
+            "model": c_model,
+            "temperature": 0.1,
+            "max_tokens": 512,
+            "messages": base_messages,
+        }
+        if chat_tools:
+            c_body["tools"] = chat_tools
+            c_body["tool_choice"] = "auto"
+        llm_res = _http_json(
+            f"{c_base}/chat/completions",
+            headers={
+                "Authorization": f"Bearer {cfg['EDUPI_CLOUD_LLM_API_KEY']}",
+                "Content-Type": "application/json",
+            },
+            body=c_body,
+            method="POST",
+            timeout=14.0,
+        ) or {}
+        llm_err = None
+
+    if not llm_res and llm_err is not None:
+        raise llm_err
     ms_llm = int((time.time() - t_llm) * 1000)
 
     choice_msg = (((llm_res.get("choices") or [{}])[0]).get("message") or {})
@@ -4612,6 +5012,53 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                 await _send_http_json(c_writer, 204, {})
                 return
 
+            if http_method == "POST" and http_path.endswith("/internal-asr"):
+                svc_expected = cfg.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+                svc_given = headers.get("x-edupi-service-key", "").strip()
+                if headers.get("x-forwarded-for") or not svc_expected or not svc_given or not hmac.compare_digest(svc_expected, svc_given):
+                    await _send_http_json(c_writer, 401, {"ok": False, "error": "Unauthorized internal ASR request"})
+                    return
+                try:
+                    content_len = int(headers.get("content-length") or "0")
+                except ValueError:
+                    content_len = 0
+                if content_len <= 0 or content_len > 16 * 1024 * 1024:
+                    await _send_http_json(c_writer, 400, {"ok": False, "error": "音频请求体大小无效"})
+                    return
+                body_bytes = await asyncio.wait_for(c_reader.readexactly(content_len), timeout=15.0)
+                req_body = json.loads(body_bytes.decode("utf-8"))
+                audio_b64 = str(req_body.get("audio_b64") or "").strip()
+                audio_format = str(req_body.get("audio_format") or "m4a").strip()
+                api_key_override = str(req_body.get("api_key_override") or "").strip() or None
+                allow_srv = req_body.get("allow_server_fallback", True) is not False
+                if not audio_b64:
+                    await _send_http_json(c_writer, 400, {"ok": False, "error": "缺少音频数据"})
+                    return
+                loop = asyncio.get_running_loop()
+                try:
+                    transcript = await loop.run_in_executor(
+                        None,
+                        transcribe_audio_qwen_realtime_sync,
+                        cfg,
+                        audio_b64,
+                        audio_format,
+                        api_key_override,
+                        allow_srv,
+                    )
+                    await _send_http_json(
+                        c_writer,
+                        200,
+                        {
+                            "ok": True,
+                            "transcript": transcript,
+                            "model": f"{cfg['QWEN_AUDIO_REALTIME_MODEL']}:fun-asr@relay",
+                        },
+                    )
+                except Exception as exc:
+                    log.warning("Internal ASR failed: %s", exc)
+                    await _send_http_json(c_writer, 502, {"ok": False, "error": str(exc)[:180]})
+                return
+
             if http_method == "POST" and http_path.endswith("/command"):
                 try:
                     content_len = int(headers.get("content-length") or "0")
@@ -4662,7 +5109,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                 return
 
             avail = []
-            if cfg.get("OPENAI_REALTIME_API_KEY"):
+            if cfg.get("OPENAI_REALTIME_API_KEY") and not is_openai_server_key_cooling_down():
                 avail.extend(["openai-mini", "openai-pro"])
             if cfg.get("QWEN_AUDIO_API_KEY"):
                 avail.append("qwen")
@@ -4673,6 +5120,8 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     "ok": True,
                     "service": "edupi-voice-relay",
                     "providers": avail,
+                    "openai_cooling_down": is_openai_server_key_cooling_down(),
+                    "ffmpeg_available": bool(shutil.which("ffmpeg")),
                     "cached_greetings": sorted(GREETING_CACHE.keys()),
                     "features": [
                         "aec_skip_greeting",
@@ -4682,6 +5131,8 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                         "wslh_voice_tools",
                         "walkie_talkie",
                         "undo_5s",
+                        "openai_to_qwen_failover",
+                        "internal_m4a_asr",
                     ],
                 },
             )
@@ -4765,39 +5216,10 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
         if voice_auth.get("using_custom_key") and eff_kind in ("openai", "qwen") and eff_kind != kind:
             provider_id, kind, voice = resolve_provider_and_voice(
                 cfg,
-                "qwen-realtime" if eff_kind == "qwen" else "openai-mini",
+                "qwen" if eff_kind == "qwen" else "openai-mini",
                 auth_req.get("voice"),
             )
         model_id = PROVIDERS[provider_id]["model"]
-
-        if voice_auth.get("using_custom_key"):
-            upstream_key = str(voice_auth.get("custom_api_key") or "").strip()
-        elif voice_auth.get("allow_server_fallback") is True:
-            upstream_key = cfg.get("OPENAI_REALTIME_API_KEY", "").strip() if kind == "openai" else cfg.get("QWEN_AUDIO_API_KEY", "").strip()
-        else:
-            upstream_key = ""
-
-        if kind == "openai":
-            upstream_url = f"wss://api.openai.com/v1/realtime?model={urllib.parse.quote(model_id)}"
-        else:
-            upstream_url = f"{cfg['QWEN_AUDIO_REALTIME_WS_URL']}?model={urllib.parse.quote(cfg['QWEN_AUDIO_REALTIME_MODEL'])}"
-
-        if not upstream_key:
-            await ws_send_json(c_writer, {"type": "error", "code": "byok_required", "message": "请先在「模型与密钥」中配置对应的语音 API Key"}, lock=c_lock)
-            return
-
-        try:
-            u_reader, u_writer = await open_upstream_ws(upstream_url, upstream_key, timeout=10.0)
-        except Exception as exc:
-            log.error("Upstream connect error (%s %s): %s", provider_id, peer, exc)
-            await ws_send_json(c_writer, {"type": "error", "message": f"实时语音通道连接失败：{exc}"}, lock=c_lock)
-            return
-
-        # Wait for session.created
-        created_msg = await asyncio.wait_for(ws_recv_message(u_reader, u_writer, is_client_side=True, write_lock=u_lock), timeout=8.0)
-        if not created_msg or created_msg[0] != 1:
-            await ws_send_json(c_writer, {"type": "error", "message": "语音会话初始化失败"}, lock=c_lock)
-            return
 
         if opening_briefing:
             instructions = (
@@ -4812,79 +5234,144 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                 + "3. 老师回应后，正常进入实时双工对话协助处理。"
             )
 
-        # Send provider-specific session.update with fast server_vad + native EduPi & Wslh Realtime Tools!
         ws_tool_preset = await loop.run_in_executor(None, _get_workspace_tool_preset_sync, cfg, workspace_id)
         if ws_tool_preset == "none":
             active_realtime_tools = [t for t in REALTIME_OPENAI_TOOLS if t.get("name") == "end_call"]
         else:
             active_realtime_tools = list(REALTIME_OPENAI_TOOLS) + (list(WSLH_VOICE_TOOLS) if wslh_token else [])
-        if kind == "openai":
-            session_payload = {
-                "type": "session.update",
-                "session": {
-                    "type": "realtime",
-                    "instructions": instructions,
-                    "output_modalities": ["audio"],
-                    "tools": active_realtime_tools,
-                    "tool_choice": "auto",
-                    "audio": {
-                        "input": {
-                            "format": {"type": "audio/pcm", "rate": 24000},
-                            "noise_reduction": {"type": "far_field"},
-                            "transcription": {"model": "gpt-4o-mini-transcribe", "language": "zh"},
-                            "turn_detection": {
-                                "type": "server_vad",
-                                "threshold": 0.65,
-                                "prefix_padding_ms": 300,
-                                "silence_duration_ms": 580,
-                                "create_response": True,
-                                "interrupt_response": True,
+
+        can_failover_to_qwen = bool(
+            not voice_auth.get("using_custom_key")
+            and voice_auth.get("allow_server_fallback") is True
+            and cfg.get("QWEN_AUDIO_API_KEY", "").strip()
+        )
+        if kind == "openai" and can_failover_to_qwen and is_openai_server_key_cooling_down():
+            provider_id, kind, voice = resolve_provider_and_voice(cfg, "qwen", auth_req.get("voice"))
+            model_id = PROVIDERS[provider_id]["model"]
+
+        u_reader = None
+        last_connect_err = "实时语音通道连接失败"
+        for attempt in range(2):
+            model_id = PROVIDERS[provider_id]["model"]
+            if voice_auth.get("using_custom_key"):
+                upstream_key = str(voice_auth.get("custom_api_key") or "").strip()
+            elif voice_auth.get("allow_server_fallback") is True:
+                upstream_key = cfg.get("OPENAI_REALTIME_API_KEY", "").strip() if kind == "openai" else cfg.get("QWEN_AUDIO_API_KEY", "").strip()
+            else:
+                upstream_key = ""
+
+            if not upstream_key:
+                await ws_send_json(c_writer, {"type": "error", "code": "byok_required", "message": "请先在「模型与密钥」中配置对应的语音 API Key"}, lock=c_lock)
+                return
+
+            if kind == "openai":
+                upstream_url = f"wss://api.openai.com/v1/realtime?model={urllib.parse.quote(model_id)}"
+            else:
+                upstream_url = f"{cfg['QWEN_AUDIO_REALTIME_WS_URL']}?model={urllib.parse.quote(cfg['QWEN_AUDIO_REALTIME_MODEL'])}"
+
+            try:
+                u_reader, u_writer = await open_upstream_ws(upstream_url, upstream_key, timeout=10.0)
+                created_msg = await asyncio.wait_for(ws_recv_message(u_reader, u_writer, is_client_side=True, write_lock=u_lock), timeout=8.0)
+                if not created_msg or created_msg[0] != 1:
+                    raise RuntimeError("语音会话初始化失败")
+                created_ev = json.loads(created_msg[1].decode("utf-8", errors="ignore"))
+                if created_ev.get("type") == "error":
+                    err_obj = created_ev.get("error") or {}
+                    err_txt = str(err_obj.get("message") or err_obj.get("code") or "语音上游拒绝连接")
+                    raise RuntimeError(f"{err_obj.get('code') or ''} {err_txt}".strip())
+
+                if kind == "openai":
+                    session_payload = {
+                        "type": "session.update",
+                        "session": {
+                            "type": "realtime",
+                            "instructions": instructions,
+                            "output_modalities": ["audio"],
+                            "tools": active_realtime_tools,
+                            "tool_choice": "auto",
+                            "audio": {
+                                "input": {
+                                    "format": {"type": "audio/pcm", "rate": 24000},
+                                    "noise_reduction": {"type": "far_field"},
+                                    "transcription": {"model": "gpt-4o-mini-transcribe", "language": "zh"},
+                                    "turn_detection": {
+                                        "type": "server_vad",
+                                        "threshold": 0.65,
+                                        "prefix_padding_ms": 300,
+                                        "silence_duration_ms": 580,
+                                        "create_response": True,
+                                        "interrupt_response": True,
+                                    },
+                                },
+                                "output": {
+                                    "format": {"type": "audio/pcm", "rate": 24000},
+                                    "voice": voice,
+                                },
                             },
                         },
-                        "output": {
-                            "format": {"type": "audio/pcm", "rate": 24000},
+                    }
+                else:
+                    session_payload = {
+                        "type": "session.update",
+                        "session": {
+                            "modalities": ["text", "audio"],
+                            "instructions": instructions,
                             "voice": voice,
+                            "tools": active_realtime_tools,
+                            "tool_choice": "auto",
+                            "input_audio_format": "pcm16",
+                            "output_audio_format": "pcm16",
+                            "turn_detection": {
+                                "type": "server_vad",
+                                "threshold": 0.60,
+                                "prefix_padding_ms": 300,
+                                "silence_duration_ms": 650,
+                            },
+                            "input_audio_transcription": {"model": "fun-asr"},
                         },
-                    },
-                },
-            }
-        else:
-            session_payload = {
-                "type": "session.update",
-                "session": {
-                    "modalities": ["text", "audio"],
-                    "instructions": instructions,
-                    "voice": voice,
-                    "tools": active_realtime_tools,
-                    "tool_choice": "auto",
-                    "input_audio_format": "pcm16",
-                    "output_audio_format": "pcm16",
-                    "turn_detection": {
-                        "type": "server_vad",
-                        "threshold": 0.60,
-                        "prefix_padding_ms": 300,
-                        "silence_duration_ms": 650,
-                    },
-                    "input_audio_transcription": {"model": "fun-asr"},
-                },
-            }
+                    }
 
-        await ws_send_json(u_writer, session_payload, mask_client=True)
-
-        deadline = time.time() + 8.0
-        while time.time() < deadline:
-            upd = await asyncio.wait_for(ws_recv_message(u_reader, u_writer, is_client_side=True), timeout=8.0)
-            if not upd or upd[0] == 8:
-                await ws_send_json(c_writer, {"type": "error", "message": "语音参数同步中断"})
+                await ws_send_json(u_writer, session_payload, mask_client=True)
+                deadline = time.time() + 8.0
+                session_ready = False
+                while time.time() < deadline:
+                    upd = await asyncio.wait_for(ws_recv_message(u_reader, u_writer, is_client_side=True), timeout=8.0)
+                    if not upd or upd[0] == 8:
+                        raise RuntimeError("语音参数同步中断")
+                    if upd[0] == 1:
+                        ev = json.loads(upd[1].decode("utf-8", errors="ignore"))
+                        if ev.get("type") == "session.updated":
+                            session_ready = True
+                            break
+                        if ev.get("type") == "error":
+                            err_obj = ev.get("error") or {}
+                            err_m = str(err_obj.get("message") or err_obj.get("code") or "语音会话配置失败")
+                            raise RuntimeError(f"{err_obj.get('code') or ''} {err_m}".strip())
+                if not session_ready:
+                    raise RuntimeError("语音会话参数同步超时")
+                break
+            except Exception as exc:
+                last_connect_err = str(exc)
+                if u_writer:
+                    try:
+                        u_writer.close()
+                    except Exception:
+                        pass
+                    u_writer = None
+                    u_reader = None
+                if kind == "openai" and can_failover_to_qwen and attempt == 0:
+                    if is_openai_quota_error(exc):
+                        mark_openai_quota_exhausted(last_connect_err)
+                    log.warning("OpenAI Realtime failed (%s); auto-failing over call to Qwen Realtime ws=%s", last_connect_err[:120], workspace_id[:8])
+                    provider_id, kind, voice = resolve_provider_and_voice(cfg, "qwen", auth_req.get("voice"))
+                    continue
+                log.error("Upstream connect error (%s %s): %s", provider_id, peer, last_connect_err)
+                await ws_send_json(c_writer, {"type": "error", "message": f"实时语音通道连接失败：{last_connect_err[:140]}"}, lock=c_lock)
                 return
-            if upd[0] == 1:
-                ev = json.loads(upd[1].decode("utf-8"))
-                if ev.get("type") == "session.updated":
-                    break
-                if ev.get("type") == "error":
-                    err_m = (ev.get("error") or {}).get("message") or "语音会话配置失败"
-                    await ws_send_json(c_writer, {"type": "error", "message": err_m})
-                    return
+
+        if not u_reader or not u_writer:
+            await ws_send_json(c_writer, {"type": "error", "message": last_connect_err[:140]}, lock=c_lock)
+            return
 
         # Deliver compact ready (~200B); skip forced 2.5s greeting when client uses instant AEC chime!
         greeting_chunks = (
@@ -5530,13 +6017,22 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
 
 async def main():
     cfg = load_runtime_config()
-    server = await asyncio.start_server(lambda r, w: handle_client(cfg, r, w), HOST, PORT)
+    servers = [await asyncio.start_server(lambda r, w: handle_client(cfg, r, w), HOST, PORT)]
+    extra_bridge = os.environ.get("VOICE_RELAY_BRIDGE_HOST", "172.18.0.1").strip()
+    bound_hosts = [HOST]
+    if extra_bridge and extra_bridge not in bound_hosts:
+        try:
+            servers.append(await asyncio.start_server(lambda r, w: handle_client(cfg, r, w), extra_bridge, PORT))
+            bound_hosts.append(extra_bridge)
+        except OSError as exc:
+            log.info("Bridge bind %s:%d skipped (%s)", extra_bridge, PORT, exc)
     log.info(
-        "EduPi Realtime Voice Relay listening on %s:%d (openai=%s, qwen=%s)",
-        HOST,
+        "EduPi Realtime Voice Relay listening on %s:%d (openai=%s, qwen=%s, ffmpeg=%s)",
+        ",".join(bound_hosts),
         PORT,
         bool(cfg.get("OPENAI_REALTIME_API_KEY")),
         bool(cfg.get("QWEN_AUDIO_API_KEY")),
+        bool(shutil.which("ffmpeg")),
     )
     asyncio.create_task(warm_greeting_cache(cfg))
 
@@ -5548,8 +6044,12 @@ async def main():
         except NotImplementedError:
             pass
 
-    async with server:
+    try:
         await stop.wait()
+    finally:
+        for srv in servers:
+            srv.close()
+        await asyncio.gather(*(srv.wait_closed() for srv in servers), return_exceptions=True)
 
 
 if __name__ == "__main__":

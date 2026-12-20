@@ -164,8 +164,8 @@ export function RealtimeCallModal({
 
   const [callState, setCallState] = useState<BotCallState>('connecting');
   const [appearance, setAppearance] = useState<BotAvatarAppearance>(DEFAULT_BOT_APPEARANCE);
-  const [provider, setProvider] = useState<RealtimeProviderId>('openai-mini');
-  const [voice, setVoice] = useState<string>('coral');
+  const [provider, setProvider] = useState<RealtimeProviderId>('qwen');
+  const [voice, setVoice] = useState<string>('longanqian');
   const [autoGreeting, setAutoGreeting] = useState(false);
   const [hardwareAecActive, setHardwareAecActive] = useState(false);
   const [muted, setMuted] = useState(false);

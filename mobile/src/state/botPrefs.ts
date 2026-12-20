@@ -28,8 +28,8 @@ export interface BotVoicePreferences extends BotAvatarAppearance {
 
 export const DEFAULT_BOT_VOICE_PREFS: BotVoicePreferences = {
   ...DEFAULT_BOT_APPEARANCE,
-  provider: 'openai-mini',
-  voice: 'coral',
+  provider: 'qwen',
+  voice: 'longanqian',
   autoGreeting: false,
 };
 
@@ -89,7 +89,7 @@ export async function hydrateBotPrefs(): Promise<BotVoicePreferences> {
         parsed.provider === 'openai-pro' ||
         parsed.provider === 'qwen'
           ? parsed.provider
-          : 'openai-mini';
+          : 'qwen';
       const voice = resolveVoiceForProvider(provider, parsed.voice);
       const autoGreeting =
         parsed.chimeDefaultV2 && typeof parsed.autoGreeting === 'boolean'

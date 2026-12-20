@@ -37,6 +37,27 @@ export function resolveVoicePair(requested?: string, fallbackId = "longanqian"):
   return { id: def.id, realtimeId: def.realtimeId, ttsId: def.ttsId };
 }
 
+let openAiVoiceQuotaDeadUntilMs = 0;
+const OPENAI_VOICE_QUOTA_COOLDOWN_MS = 15 * 60_000;
+
+export function isOpenAiVoiceQuotaError(raw: string): boolean {
+  const s = String(raw || "").toLowerCase();
+  return (
+    s.includes("insufficient_quota") ||
+    s.includes("credit_balance") ||
+    s.includes("exceeded your current quota") ||
+    s.includes("billing_hard_limit")
+  );
+}
+
+export function isOpenAiServerVoiceCoolingDown(): boolean {
+  return Date.now() < openAiVoiceQuotaDeadUntilMs;
+}
+
+export function markOpenAiServerVoiceQuotaExhausted(): void {
+  openAiVoiceQuotaDeadUntilMs = Date.now() + OPENAI_VOICE_QUOTA_COOLDOWN_MS;
+}
+
 export function resolveOpenAiVoiceKey(): string | null {
   const k = Deno.env.get("OPENAI_REALTIME_API_KEY")?.trim() || "";
   return k || null;
@@ -81,6 +102,8 @@ export async function transcribeWithOpenAiFast(
   audio_stats: { source_sample_rate: number; source_channels: number; duration_ms: number; rms: number };
 } | null> {
   const allowFallback = options?.allowServerFallback !== false;
+  const usingCustomKey = Boolean((apiKeyOverride || "").trim());
+  if (!usingCustomKey && isOpenAiServerVoiceCoolingDown()) return null;
   const apiKey = (apiKeyOverride || "").trim() || (allowFallback ? resolveOpenAiVoiceKey() : "");
   if (!apiKey) return null;
   const rawBytes = base64ToBytes(audioBase64);
@@ -138,6 +161,9 @@ export async function transcribeWithOpenAiFast(
       };
     }
     const errText = await resp.text().catch(() => "");
+    if (!usingCustomKey && (resp.status === 429 || isOpenAiVoiceQuotaError(errText))) {
+      markOpenAiServerVoiceQuotaExhausted();
+    }
     lastErr = new Error(`OpenAI ASR (${model}) HTTP ${resp.status}: ${errText.slice(0, 120)}`);
     if (resp.status === 401 || resp.status === 429) break;
   }
@@ -162,15 +188,51 @@ export async function transcribeCompressedWithQwenHttp(
   options?: { allowServerFallback?: boolean },
 ): Promise<{ transcript: string; model: string } | null> {
   const allowFallback = options?.allowServerFallback !== false;
-  const apiKey = (apiKeyOverride || "").trim() || (allowFallback ? (Deno.env.get("QWEN_AUDIO_API_KEY")?.trim() || "") : "");
-  const baseUrl = (Deno.env.get("QWEN_AUDIO_BASE_URL")?.trim() || "").replace(/\/+$/, "");
-  if (!apiKey || !baseUrl) return null;
+  const customKey = (apiKeyOverride || "").trim();
+  const apiKey = customKey || (allowFallback ? (Deno.env.get("QWEN_AUDIO_API_KEY")?.trim() || "") : "");
   const cleanB64 = audioBase64.replace(/^data:[^;]+;base64,/, "").replace(/\s+/g, "");
   const rawBytes = base64ToBytes(cleanB64);
   const compressed = detectCompressedAudioContainer(rawBytes);
   const fmt = compressed?.ext === "mp3" ? "mp3" : compressed?.ext === "m4a" ? "mp4" : "wav";
   const mime = compressed?.mime || "audio/wav";
-  const model = (Deno.env.get("QWEN_AUDIO_ASR_MODEL")?.trim() || "qwen3-asr-flash");
+  const model = (Deno.env.get("QWEN_AUDIO_ASR_MODEL")?.trim() || "qwen-audio-3.0-asr-flash");
+
+  // Preferred internal WorkClaw Voice Relay ASR (ffmpeg decode + Qwen Realtime fun-asr):
+  // Handles compressed iOS .m4a / .mp3 / .ogg / .webm & .wav reliably with <1ms local hop!
+  const svcKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() || "";
+  const relayBase = (Deno.env.get("EDUPI_VOICE_RELAY_INTERNAL_URL")?.trim() || "http://172.18.0.1:18765").replace(/\/+$/, "");
+  if (svcKey && (apiKey || allowFallback)) {
+    try {
+      const relayResp = await fetch(`${relayBase}/voice-realtime/internal-asr`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-EduPi-Service-Key": svcKey,
+        },
+        body: JSON.stringify({
+          audio_b64: cleanB64,
+          audio_format: compressed?.ext || "wav",
+          ...(customKey ? { api_key_override: customKey } : {}),
+          allow_server_fallback: allowFallback,
+        }),
+        signal: AbortSignal.timeout(22_000),
+      });
+      if (relayResp.ok) {
+        const data = (await relayResp.json()) as { ok?: boolean; transcript?: string; model?: string };
+        if (data && data.ok === true && typeof data.transcript === "string") {
+          return {
+            transcript: data.transcript.trim(),
+            model: String(data.model || "qwen-fun-asr@relay"),
+          };
+        }
+      }
+    } catch {
+      // Fall through cleanly to CN proxy / direct endpoint
+    }
+  }
+
+  const baseUrl = (Deno.env.get("QWEN_AUDIO_BASE_URL")?.trim() || "").replace(/\/+$/, "");
+  if (!apiKey || !baseUrl) return null;
 
   const reqPayload = {
     model,
@@ -256,6 +318,8 @@ export async function synthesizeWithOpenAiFast(
   bytes: number;
 } | null> {
   const allowFallback = opts?.allowServerFallback !== false;
+  const usingCustomKey = Boolean((opts?.apiKeyOverride || "").trim());
+  if (!usingCustomKey && isOpenAiServerVoiceCoolingDown()) return null;
   const apiKey = (opts?.apiKeyOverride || "").trim() || (allowFallback ? resolveOpenAiVoiceKey() : "");
   if (!apiKey) return null;
   const spokenText = opts?.skipRewrite ? rawText.trim().slice(0, 900) : rewriteMarkdownForSpeech(rawText, 900);
@@ -285,6 +349,10 @@ export async function synthesizeWithOpenAiFast(
     signal: AbortSignal.timeout(12_000),
   });
   if (!resp.ok) {
+    const errBody = await resp.text().catch(() => "");
+    if (!usingCustomKey && (resp.status === 429 || isOpenAiVoiceQuotaError(errBody))) {
+      markOpenAiServerVoiceQuotaExhausted();
+    }
     throw new Error(`OpenAI TTS HTTP ${resp.status}`);
   }
   const buf = new Uint8Array(await resp.arrayBuffer());
@@ -938,6 +1006,9 @@ export async function runQwenRealtimeAudio(
 
   if (params.audioBase64) {
     const rawBytes = base64ToBytes(params.audioBase64);
+    if (detectCompressedAudioContainer(rawBytes)) {
+      throw new Error("压缩音频未能完成转码，请稍后重试");
+    }
     normalizedAudio = normalizeWavOrPcmTo16kMono(rawBytes);
     // Short-circuit dead silence or tiny <150ms clips in <50ms instead of stalling upstream ASR/Realtime
     if (normalizedAudio.durationMs < 150 || normalizedAudio.rms < 0.0025) {

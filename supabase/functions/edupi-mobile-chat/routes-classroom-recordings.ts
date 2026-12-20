@@ -1204,6 +1204,22 @@ export async function handleClassroomRecordingsPost(
           }
           if (qcfg) {
             try {
+              const qHttp = await transcribeCompressedWithQwenHttp(
+                b64,
+                voiceAuth.using_custom_key && voiceAuth.effective_kind === "qwen" ? voiceAuth.custom_api_key : null,
+                { allowServerFallback: voiceAuth.allow_server_fallback },
+              );
+              if (qHttp?.transcript?.trim()) {
+                asrParts.push(qHttp.transcript.trim());
+                continue;
+              }
+              if (qHttp && qHttp.model.includes("@relay")) {
+                continue;
+              }
+            } catch {
+              // fallback to Qwen Realtime WAV ASR
+            }
+            try {
               const qRes = await runQwenRealtimeAudio(qcfg, { mode: "asr_only", audioBase64: b64 });
               if (qRes.user_transcript?.trim()) asrParts.push(qRes.user_transcript.trim());
             } catch {
