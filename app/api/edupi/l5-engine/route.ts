@@ -109,10 +109,33 @@ function sanitizeSingleSkillProposalForResponse(raw: unknown): unknown {
   return arr[0];
 }
 
+const REDACTED_DELETED_STUDENT_SUMMARY =
+  "该历史运行涉及已删除学生，为保护隐私已隐藏详细内容";
+
 function sanitizeSuspendPayloadArtifacts(
   sp: Record<string, unknown>,
   allowedDir: string | null
 ): Record<string, unknown> {
+  if (sp.redactedDeletedStudent === true) {
+    return {
+      workflowNotice: "",
+      teacherId: typeof sp.teacherId === "string" ? sp.teacherId : "",
+      preparedCount: 0,
+      interceptedCount: 0,
+      readyPackDocxPath: null,
+      readyPackPptxPath: null,
+      readyPackXlsxPath: null,
+      readyPackMarkdownPath: null,
+      docxVerified: false,
+      gvrVerified: false,
+      redactedDeletedStudent: true,
+      status: "redacted_deleted_student",
+      readySummary: REDACTED_DELETED_STUDENT_SUMMARY,
+      studentOutlineBulletCounts: {},
+      external_send: false,
+      fact_write: false,
+    };
+  }
   return {
     ...sp,
     readyPackDocxPath: sanitizeArtifactPath(
@@ -140,6 +163,7 @@ function sanitizeSuspendPayloadArtifacts(
 
 function isServerVerifiedAutoTaskEligible(sp: Record<string, unknown>): boolean {
   if (sp.external_send !== false || sp.fact_write !== false) return false;
+  if (sp.redactedDeletedStudent === true) return false;
   const elig =
     sp.autoTaskEligibility &&
     typeof sp.autoTaskEligibility === "object" &&
@@ -362,29 +386,10 @@ function sanitizeInboxArtifacts(
       item.suspendPayload
         ? {
             ...item,
-            suspendPayload: {
-              ...item.suspendPayload,
-              readyPackDocxPath: sanitizeArtifactPath(
-                item.suspendPayload.readyPackDocxPath,
-                ".docx",
-                allowedReadyPacksDir
-              ),
-              readyPackPptxPath: sanitizeArtifactPath(
-                item.suspendPayload.readyPackPptxPath,
-                ".pptx",
-                allowedReadyPacksDir
-              ),
-              readyPackXlsxPath: sanitizeArtifactPath(
-                item.suspendPayload.readyPackXlsxPath,
-                ".xlsx",
-                allowedReadyPacksDir
-              ),
-              readyPackMarkdownPath: sanitizeArtifactPath(
-                item.suspendPayload.readyPackMarkdownPath,
-                ".md",
-                allowedReadyPacksDir
-              ),
-            },
+            suspendPayload: sanitizeSuspendPayloadArtifacts(
+              item.suspendPayload as unknown as Record<string, unknown>,
+              allowedReadyPacksDir
+            ) as unknown as typeof item.suspendPayload,
           }
         : item
     ),
@@ -392,29 +397,40 @@ function sanitizeInboxArtifacts(
       item.output
         ? {
             ...item,
-            output: {
-              ...item.output,
-              readyPackDocxPath: sanitizeArtifactPath(
-                item.output.readyPackDocxPath,
-                ".docx",
-                allowedReadyPacksDir
-              ),
-              readyPackPptxPath: sanitizeArtifactPath(
-                item.output.readyPackPptxPath,
-                ".pptx",
-                allowedReadyPacksDir
-              ),
-              readyPackXlsxPath: sanitizeArtifactPath(
-                item.output.readyPackXlsxPath,
-                ".xlsx",
-                allowedReadyPacksDir
-              ),
-              readyPackMarkdownPath: sanitizeArtifactPath(
-                item.output.readyPackMarkdownPath,
-                ".md",
-                allowedReadyPacksDir
-              ),
-            },
+            output: (item.output as unknown as Record<string, unknown>).redactedDeletedStudent === true
+              ? ({
+                  redactedDeletedStudent: true,
+                  status: "redacted_deleted_student",
+                  readyPackDocxPath: null,
+                  readyPackPptxPath: null,
+                  readyPackXlsxPath: null,
+                  readyPackMarkdownPath: null,
+                  external_send: false,
+                  fact_write: false,
+                } as unknown as typeof item.output)
+              : {
+                  ...item.output,
+                  readyPackDocxPath: sanitizeArtifactPath(
+                    item.output.readyPackDocxPath,
+                    ".docx",
+                    allowedReadyPacksDir
+                  ),
+                  readyPackPptxPath: sanitizeArtifactPath(
+                    item.output.readyPackPptxPath,
+                    ".pptx",
+                    allowedReadyPacksDir
+                  ),
+                  readyPackXlsxPath: sanitizeArtifactPath(
+                    item.output.readyPackXlsxPath,
+                    ".xlsx",
+                    allowedReadyPacksDir
+                  ),
+                  readyPackMarkdownPath: sanitizeArtifactPath(
+                    item.output.readyPackMarkdownPath,
+                    ".md",
+                    allowedReadyPacksDir
+                  ),
+                },
           }
         : item
     ),
@@ -509,8 +525,16 @@ function buildL5AutoCommittedTaskPayload(
   const clientUuid = deterministicUuidForL5Run(autoRunId);
   const taskId = `teacher-task-${clientUuid}`;
   const summaryLines = Array.isArray(sanitizedSp.readySummary)
-    ? sanitizedSp.readySummary.filter((x): x is string => typeof x === "string")
-    : [];
+    ? sanitizedSp.readySummary
+        .filter((x): x is string => typeof x === "string")
+        .map((line) => line.trim())
+        .filter(Boolean)
+    : typeof sanitizedSp.readySummary === "string"
+      ? sanitizedSp.readySummary
+          .split(/\r?\n/u)
+          .map((line) => line.trim())
+          .filter(Boolean)
+      : [];
   const firstLine = (summaryLines[0] || "L5 低风险主动备货待办")
     .replace(/^\[[^\]]+\]\s*/, "")
     .trim();
@@ -656,6 +680,53 @@ function buildSanitizedInboxSnapshot(
   return sanitizedInbox;
 }
 
+function isScopedInboxQuery(query: {
+  className?: string;
+  subject?: string;
+  includeAllScopes?: boolean;
+}): boolean {
+  return Boolean(!query.includeAllScopes && (query.className || query.subject));
+}
+
+async function resolveAllScopesInboxForAutoCommit(params: {
+  scopedSnapshot: L5EngineInboxSnapshot;
+  isScopedRequest: boolean;
+  clientOpts: { baseUrl: string; authToken?: string; signal?: AbortSignal };
+  resolved: ReturnType<typeof resolveAutoSupervisedL5Config>;
+}): Promise<L5EngineInboxSnapshot> {
+  if (!params.isScopedRequest || !params.scopedSnapshot.connected) {
+    return params.scopedSnapshot;
+  }
+  try {
+    const allScopesRaw = await fetchL5EngineInbox({
+      ...params.clientOpts,
+      includeAllScopes: true,
+    });
+    if (allScopesRaw.connected) {
+      return buildSanitizedInboxSnapshot(allScopesRaw, params.resolved);
+    }
+  } catch {
+    // Never fail or block the scoped UI snapshot if the background all-scopes lookup fails
+  }
+  return params.scopedSnapshot;
+}
+
+function parseInboxScopeQuery(url: URL): {
+  className?: string;
+  subject?: string;
+  includeAllScopes?: boolean;
+} {
+  const className = optString(url.searchParams.get("className"), 48);
+  const subject = optString(url.searchParams.get("subject"), 32);
+  const rawAll = url.searchParams.get("includeAllScopes");
+  const includeAllScopes = rawAll === "1" || rawAll === "true";
+  return {
+    ...(className ? { className } : {}),
+    ...(subject ? { subject } : {}),
+    ...(includeAllScopes ? { includeAllScopes: true } : {}),
+  };
+}
+
 function computeInboxStreamSignature(inbox: L5EngineInboxSnapshot): string {
   return JSON.stringify({
     c: inbox.connected,
@@ -663,10 +734,34 @@ function computeInboxStreamSignature(inbox: L5EngineInboxSnapshot): string {
     at: inbox.lastCycleAt ?? null,
     err: inbox.lastError ?? null,
     inf: Boolean(inbox.inFlight),
-    p: Array.isArray(inbox.pendingApprovals) ? inbox.pendingApprovals.map((x) => x.runId) : [],
+    p: Array.isArray(inbox.pendingApprovals)
+      ? inbox.pendingApprovals.map((x) => {
+          const u = Array.isArray(x.suspendPayload?.urgentReminders)
+            ? x.suspendPayload!.urgentReminders.map((ur) => ur.id).join(",")
+            : "";
+          const ov = Array.isArray(x.suspendPayload?.deferredOverflow)
+            ? x.suspendPayload!.deferredOverflow.length
+            : 0;
+          return `${x.runId}:${u}:${ov}:${x.suspendPayload?.redactedDeletedStudent ? "1" : "0"}`;
+        })
+      : [],
     sp: Array.isArray(inbox.skillProposals) ? inbox.skillProposals.map((x) => `${x.proposalId}:${x.status}`) : [],
-    sm: Array.isArray(inbox.styleMemories) ? inbox.styleMemories.length : 0,
-    ch: Array.isArray(inbox.activeChains) ? inbox.activeChains.map((x) => `${x.chainId}:${x.completedStages}`) : [],
+    sm: Array.isArray(inbox.styleMemories) ? inbox.styleMemories.map((m) => `${m.id}:${m.hitCount}`) : [],
+    ch: Array.isArray(inbox.activeChains)
+      ? inbox.activeChains.map(
+          (x) =>
+            `${x.chainId}:${x.completedStages}:${(x.stages || []).map((st) => `${st.stageKey}=${st.status}`).join(",")}`
+        )
+      : [],
+    ab: inbox.workspaceAttentionBudget
+      ? `${inbox.workspaceAttentionBudget.usedLast24h}/${inbox.workspaceAttentionBudget.maxSurfaceNowPerDay}/${inbox.workspaceAttentionBudget.remainingLast24h}`
+      : null,
+    cal: inbox.predictionCalibration
+      ? `${inbox.predictionCalibration.totalPredictions}:${inbox.predictionCalibration.settledCount}`
+      : null,
+    sc: inbox.inboxScope
+      ? `${inbox.inboxScope.className ?? ""}|${inbox.inboxScope.subject ?? ""}|${inbox.inboxScope.includeAllScopes ? "1" : "0"}`
+      : null,
   });
 }
 
@@ -863,6 +958,8 @@ export async function GET(request: Request) {
     }
 
     const resolved = resolveAutoSupervisedL5Config();
+    const inboxScopeQuery = parseInboxScopeQuery(url);
+    const isScopedRequest = isScopedInboxQuery(inboxScopeQuery);
 
     // Lightweight SSE push stream (`GET /api/edupi/l5-engine?stream=1`):
     // Recover any offline-spooled Desktop perception events whenever the daemon is live
@@ -928,6 +1025,7 @@ export async function GET(request: Request) {
                 baseUrl: target.baseUrl,
                 authToken: target.authToken,
                 signal: request.signal,
+                ...inboxScopeQuery,
               });
               if (closed || request.signal.aborted) return;
               const snap = buildSanitizedInboxSnapshot(rawInbox, resolved);
@@ -938,11 +1036,24 @@ export async function GET(request: Request) {
               } else {
                 controller.enqueue(encoder.encode(`: keepalive\n\n`));
               }
-              await autoCommitEligibleBackgroundRuns({
-                request,
-                inbox: snap,
-                clientOpts: { baseUrl: target.baseUrl, authToken: target.authToken },
-              });
+              if (process.env.EDUPI_L5_DISABLE_BG_AUTO_TASK !== "1") {
+                const autoCommitInbox = await resolveAllScopesInboxForAutoCommit({
+                  scopedSnapshot: snap,
+                  isScopedRequest,
+                  clientOpts: {
+                    baseUrl: target.baseUrl,
+                    authToken: target.authToken,
+                    signal: request.signal,
+                  },
+                  resolved,
+                });
+                if (closed || request.signal.aborted) return;
+                await autoCommitEligibleBackgroundRuns({
+                  request,
+                  inbox: autoCommitInbox,
+                  clientOpts: { baseUrl: target.baseUrl, authToken: target.authToken },
+                });
+              }
             } catch {
               if (!closed && !request.signal.aborted) {
                 try {
@@ -976,13 +1087,21 @@ export async function GET(request: Request) {
       return new NextResponse(stream, { status: 200, headers: sseHeaders });
     }
 
-    const inbox = await fetchL5EngineInbox(clientOpts);
+    const inbox = await fetchL5EngineInbox({ ...clientOpts, ...inboxScopeQuery });
     const sanitizedInbox = buildSanitizedInboxSnapshot(inbox, resolved);
-    await autoCommitEligibleBackgroundRuns({
-      request,
-      inbox: sanitizedInbox,
-      clientOpts,
-    });
+    if (process.env.EDUPI_L5_DISABLE_BG_AUTO_TASK !== "1") {
+      const autoCommitInbox = await resolveAllScopesInboxForAutoCommit({
+        scopedSnapshot: sanitizedInbox,
+        isScopedRequest,
+        clientOpts,
+        resolved,
+      });
+      await autoCommitEligibleBackgroundRuns({
+        request,
+        inbox: autoCommitInbox,
+        clientOpts,
+      });
+    }
     return NextResponse.json(sanitizedInbox, {
       headers: AUTONOMY_NO_STORE_HEADERS,
     });
@@ -997,6 +1116,29 @@ export async function GET(request: Request) {
       },
       { status: 500, headers: AUTONOMY_NO_STORE_HEADERS }
     );
+  }
+}
+
+async function checkRunRedactionStatus(
+  runId: string,
+  clientOpts: { signal?: AbortSignal; baseUrl: string; authToken?: string }
+): Promise<"redacted" | "clear" | "unavailable"> {
+  try {
+    const inbox = await fetchL5EngineInbox({ ...clientOpts, includeAllScopes: true, timeoutMs: 2_500 });
+    if (!inbox.connected) return "unavailable";
+    const pendingMatch = inbox.pendingApprovals.find((item) => item.runId === runId);
+    if (pendingMatch) {
+      return pendingMatch.suspendPayload?.redactedDeletedStudent === true ? "redacted" : "clear";
+    }
+    const completedMatch = inbox.recentCompleted.find((item) => item.runId === runId);
+    if (completedMatch) {
+      const out = completedMatch.output as unknown as Record<string, unknown> | null | undefined;
+      return out?.redactedDeletedStudent === true ? "redacted" : "clear";
+    }
+    // Fail closed for runs outside the visible inbox window whose redaction status cannot be verified
+    return "unavailable";
+  } catch {
+    return "unavailable";
   }
 }
 
@@ -1065,6 +1207,44 @@ export async function POST(request: Request) {
       const dismissedCategory = optString(body.dismissedCategory, 80);
       const rewrite = typeof body.rewrite === "boolean" ? body.rewrite : undefined;
       const renderDocx = typeof body.renderDocx === "boolean" ? body.renderDocx : undefined;
+      if (body.permanentMute !== undefined && typeof body.permanentMute !== "boolean") {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "permanentMute 必须为布尔值",
+            external_send: false,
+            fact_write: false,
+          },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      const permanentMute =
+        decision === "dismiss" && body.permanentMute === true ? true : undefined;
+      if (decision !== "dismiss" || permanentMute === true) {
+        const redactionStatus = await checkRunRedactionStatus(runId, clientOpts);
+        if (redactionStatus === "redacted") {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: "该历史运行涉及已删除学生，仅允许普通忽略，禁止采纳、修改或静默品类",
+              external_send: false,
+              fact_write: false,
+            },
+            { status: 403, headers: AUTONOMY_NO_STORE_HEADERS }
+          );
+        }
+        if (redactionStatus === "unavailable") {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: "无法核验该运行的隐私脱敏状态，已安全拦截变更操作",
+              external_send: false,
+              fact_write: false,
+            },
+            { status: 503, headers: AUTONOMY_NO_STORE_HEADERS }
+          );
+        }
+      }
       const result = await postL5EngineAction(
         "/approve",
         {
@@ -1072,6 +1252,7 @@ export async function POST(request: Request) {
           decision,
           feedback,
           ...(dismissedCategory ? { dismissedCategory } : {}),
+          ...(permanentMute ? { permanentMute: true } : {}),
           ...(rewrite !== undefined ? { rewrite } : {}),
           ...(renderDocx !== undefined ? { renderDocx } : {}),
         },
@@ -1365,6 +1546,14 @@ export async function POST(request: Request) {
           { ok: false, error, external_send: false, fact_write: false },
           { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
         );
+      if (body.className !== undefined && body.className !== null && typeof body.className !== "string") {
+        return badReq("无效的班级范围");
+      }
+      if (body.subject !== undefined && body.subject !== null && typeof body.subject !== "string") {
+        return badReq("无效的学科范围");
+      }
+      const prefClassName = optString(body.className, 48);
+      const prefSubject = optString(body.subject, 32);
 
       if (operation === "upsert") {
         const kind = optString(body.kind, 64);
@@ -1450,6 +1639,8 @@ export async function POST(request: Request) {
             ...(value !== undefined ? { value } : {}),
             ...(scope ? { scope } : {}),
             ...(rawNote ? { note: rawNote } : {}),
+            ...(prefClassName ? { className: prefClassName } : {}),
+            ...(prefSubject ? { subject: prefSubject } : {}),
           },
           clientOpts
         );
@@ -1502,6 +1693,8 @@ export async function POST(request: Request) {
             ...(memoryId !== undefined ? { memoryId } : {}),
             ...(prefKey ? { prefKey } : {}),
             ...(prefValue ? { prefValue } : {}),
+            ...(prefClassName ? { className: prefClassName } : {}),
+            ...(prefSubject ? { subject: prefSubject } : {}),
           },
           clientOpts
         );
@@ -1520,7 +1713,12 @@ export async function POST(request: Request) {
         }
         const result = await postL5EngineAction(
           "/preferences",
-          { action: "restore_category", category },
+          {
+            action: "restore_category",
+            category,
+            ...(prefClassName ? { className: prefClassName } : {}),
+            ...(prefSubject ? { subject: prefSubject } : {}),
+          },
           clientOpts
         );
         return NextResponse.json(result.body, {
@@ -1732,6 +1930,29 @@ export async function POST(request: Request) {
           { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
         );
       }
+      const redactionStatus = await checkRunRedactionStatus(sourceRunId, clientOpts);
+      if (redactionStatus === "redacted") {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "该历史运行涉及已删除学生，为保护隐私禁止重放",
+            external_send: false,
+            fact_write: false,
+          },
+          { status: 403, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      if (redactionStatus === "unavailable") {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "无法核验该运行的隐私脱敏状态，已安全拦截重放操作",
+            external_send: false,
+            fact_write: false,
+          },
+          { status: 503, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
       const replayPayload: Record<string, unknown> = { sourceRunId };
       const runId = optString(body.runId, 120);
       const revisionFeedback = optString(body.revisionFeedback, 800);
@@ -1929,6 +2150,29 @@ export async function POST(request: Request) {
           { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
         );
       }
+      if (body.className !== undefined && body.className !== null && typeof body.className !== "string") {
+        return NextResponse.json(
+          { ok: false, error: "无效的班级范围", external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      if (body.subject !== undefined && body.subject !== null && typeof body.subject !== "string") {
+        return NextResponse.json(
+          { ok: false, error: "无效的学科范围", external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      if (body.requestId !== undefined && body.requestId !== null) {
+        if (typeof body.requestId !== "string" || body.requestId.trim().length > 512) {
+          return NextResponse.json(
+            { ok: false, error: "无效的幂等请求标识 requestId", external_send: false, fact_write: false },
+            { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+          );
+        }
+      }
+      const fbClassName = optString(body.className, 48);
+      const fbSubject = optString(body.subject, 32);
+      const requestId = optString(body.requestId, 512);
       const runId = optString(body.runId, 120);
       const originalText = optString(body.originalText, 4000);
       const editedText = optString(body.editedText, 4000);
@@ -1938,6 +2182,9 @@ export async function POST(request: Request) {
         {
           source,
           ...(rawCat ? { category: rawCat } : {}),
+          ...(fbClassName ? { className: fbClassName } : {}),
+          ...(fbSubject ? { subject: fbSubject } : {}),
+          ...(requestId ? { requestId } : {}),
           ...(runId ? { runId } : {}),
           ...(originalText ? { originalText } : {}),
           ...(editedText ? { editedText } : {}),

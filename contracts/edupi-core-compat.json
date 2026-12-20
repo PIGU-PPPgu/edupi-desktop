@@ -6,7 +6,7 @@
     "pi_durable": "1.0.2"
   },
   "core_runtime": {
-    "core_commit": "af62178199c74a55a02e4e1e8c4fadd356d81c84",
+    "core_commit": "9c67223261752abe9d041a84d5d4fbd73081f18c",
     "component_manifest_path": "contracts/edupi-desktop-component-manifest.json",
     "component_manifest_hash": "sha256:debcd1ef5873febd7ddf2bc67eefab752da2160f7b1a93f5dce4367632cff522",
     "runtime_component_manifest_hash": "sha256:2e7593ef8f13fc75e01b47b840a99ef07d3a69ffa6da3a8fc9cf27ca90fddaad",
@@ -311,7 +311,10 @@
     "https://github.com/PIGU-PPPgu/edupi/pull/510",
     "https://github.com/PIGU-PPPgu/edupi/pull/511",
     "https://github.com/PIGU-PPPgu/edupi/pull/512",
-    "https://github.com/PIGU-PPPgu/edupi-desktop/pull/628"
+    "https://github.com/PIGU-PPPgu/edupi-desktop/pull/628",
+    "https://github.com/PIGU-PPPgu/edupi/pull/513",
+    "https://github.com/PIGU-PPPgu/edupi/pull/514",
+    "https://github.com/PIGU-PPPgu/edupi-desktop/pull/646"
   ],
-  "change_note": "Pins merged Core main af621781 (PR #512, tree 0c01c9fa, paired with Desktop PR #628): ships Phase 9 full Layer-1 sensory overhaul & 3-round GPT/Codex hardening — new sensory_fusion.ts unifying Chinese/relative/rescheduling deadline extraction, statutory holidays & makeup workdays, canonical class/subject matching, asymmetric deleted-student label scrubbing, Zhixue multi-homework longitudinal slide/streak/breakthrough analysis, undated high-signal rescue, and cross-source schedule conflict detection; read-only fusion of 7 previously unread Core stores (classroom_objects, on-disk hash-verified g1_confirmed_excerpts, open task_board_state, teaching_priorities, school.json, in-class active-observation education_facts_v1, and safety_alert); per-source Shanghai TTL, ADR-038 safety_decision=allow web-intel gate, oversize/ordered perception-offline-spool drain, and persistent SQLite full-requestId feedback dedupe. desktop_bridge_port.mjs frozen unchanged (c6039eba), runtime_schema_hash unchanged (7160b2be), desktop (debcd1ef) and core-runtime (2e7593ef) component manifests unchanged, C3 writer matrix unchanged (679 findings)."
+  "change_note": "Pins merged Core main 9c672232 (PR #513 + PR #514, tree b9347d34, paired with Desktop PR #646): ships Phase 10 Layer-2 memory/BKT/skill & Layer-3 planning/VoI/chain overhaul (PR #513) and Phase 11 Layer-4 deliverables, typed GVR/chem-physics gates, strict OOXML artifact checks, and full /inbox contract (PR #514) with 11/11 Core quality gates and remote Codex zero-findings clearance. desktop_bridge_port.mjs frozen unchanged (c6039eba), runtime_schema_hash unchanged (7160b2be), desktop (debcd1ef) and core-runtime (2e7593ef) component manifests unchanged, C3 writer matrix unchanged (679 findings)."
 }

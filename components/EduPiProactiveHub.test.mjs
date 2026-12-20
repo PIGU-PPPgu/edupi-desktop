@@ -75,3 +75,141 @@ test("Core attempt two survives normalization and renders as attempt two in the 
   }
   assert.match(loadedHub({ ...raw, attempt_count: 0 }), /尚未执行/);
 });
+
+test("PR #646 Codex P2 regression: stale scope load in EduPiProactiveHub neither overwrites inbox nor emits native notifications", async () => {
+  const notified = [];
+  const inboxUpdates = [];
+  const pendingFetches = [];
+  let capturedOnScopeChange = null;
+  const refs = [];
+  const states = [];
+  const effects = [];
+
+  const exports = {};
+  const rows = ({ rows: list, renderRow }) => React.createElement(React.Fragment, null, ...list.map(renderRow));
+  const emptyJsonFetch = async () => ({ ok: true, json: async () => ({}) });
+
+  vm.runInNewContext(compiled, {
+    exports,
+    fetch: emptyJsonFetch,
+    window: { setInterval: () => 1, clearInterval: () => {} },
+    document: { visibilityState: "visible" },
+    IntersectionObserver: class { observe() {} disconnect() {} },
+    AbortController,
+    DOMException,
+    require(name) {
+      if (name === "react") {
+        let stateIdx = 0;
+        let refIdx = 0;
+        return {
+          ...React,
+          useCallback: (fn) => fn,
+          useMemo: (fn) => fn(),
+          useRef: (init) => {
+            const idx = refIdx++;
+            if (!refs[idx]) refs[idx] = { current: init };
+            return refs[idx];
+          },
+          useEffect: (fn) => {
+            effects.push(fn);
+          },
+          useState: (init) => {
+            const idx = stateIdx++;
+            if (!(idx in states)) states[idx] = typeof init === "function" ? init() : init;
+            const setter = (next) => {
+              const value = typeof next === "function" ? next(states[idx]) : next;
+              states[idx] = value;
+              // Track L5 inbox updates specifically (objects with connected boolean)
+              if (value && typeof value === "object" && "connected" in value) {
+                inboxUpdates.push(value);
+              }
+            };
+            return [states[idx], setter];
+          },
+        };
+      }
+      if (name === "react/jsx-runtime") return nativeRequire(name);
+      if (name === "@/hooks/useModalDismiss") return { useModalDismiss: () => ({ current: null }) };
+      if (name === "@/lib/edupi-kernel-client") {
+        return { ...kernelClient, readEduPiKernel: async () => ({ status: "ready", updatedAt: "", running: 0, runs: [] }) };
+      }
+      if (name === "@/lib/edupi-kernel-display") return kernelDisplay;
+      if (name === "@/lib/edupi-foreground") return foreground;
+      if (name === "./EduPiForeground") {
+        return {
+          EduPiListPreview: rows,
+          EduPiPagedRows: rows,
+          useEduPiForegroundPolicy: () => ({ today: "2026-12-20", recentDays: 7, pinnedTaskIds: [], dismissedStaleTaskIds: [] }),
+        };
+      }
+      if (name === "./EduPiL5ReadyInbox") {
+        return {
+          EduPiL5ReadyInbox: (props) => {
+            capturedOnScopeChange = props.onScopeChange;
+            return null;
+          },
+          fetchL5InboxAuthorized: async (_signal, scope) =>
+            new Promise((resolve) => {
+              pendingFetches.push({ scope, resolve });
+            }),
+          notifyUnseenL5PendingRuns: async (snap) => {
+            notified.push(snap);
+            return 1;
+          },
+        };
+      }
+      throw new Error(`Unexpected Hub import ${name}`);
+    },
+  });
+
+  // Render open Hub with loading=false (state index 4) so EduPiL5ReadyInbox mounts and exposes onScopeChange
+  states[4] = false;
+  renderToStaticMarkup(
+    exports.EduPiProactiveHub({
+      open: true,
+      onOpenChange() {},
+      onAction() {},
+      onTarget() {},
+      onOpenReminders() {},
+    })
+  );
+  assert.equal(typeof capturedOnScopeChange, "function", "onScopeChange must be wired to EduPiL5ReadyInbox");
+
+  // Trigger the open effect (second useEffect), starting an in-flight load for epoch 0
+  const openEffect = effects[1];
+  const cleanup1 = openEffect();
+  assert.equal(pendingFetches.length, 1);
+
+  // Switch scope BEFORE epoch 0 fetch resolves -> bumps l5ScopeEpochRef from 0 to 1
+  capturedOnScopeChange({ className: "八年级1班", subject: "物理" });
+
+  // Now resolve the stale epoch-0 response
+  pendingFetches[0].resolve({
+    connected: true,
+    pendingApprovals: [{ runId: "stale-class-a-run" }],
+    recentCompleted: [],
+  });
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.equal(inboxUpdates.length, 0, "Stale scope response must NOT overwrite l5EngineInbox");
+  assert.equal(notified.length, 0, "Stale scope response must NOT trigger notifyUnseenL5PendingRuns");
+
+  // Now run a fresh load at epoch 1 without switching scope -> MUST update inbox AND notify
+  const cleanup2 = openEffect();
+  assert.equal(pendingFetches.length, 2);
+  assert.deepEqual(pendingFetches[1].scope, { className: "八年级1班", subject: "物理" });
+  pendingFetches[1].resolve({
+    connected: true,
+    pendingApprovals: [{ runId: "fresh-class-b-run" }],
+    recentCompleted: [],
+  });
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.equal(inboxUpdates.length, 1);
+  assert.equal(inboxUpdates[0].pendingApprovals[0].runId, "fresh-class-b-run");
+  assert.equal(notified.length, 1);
+  assert.equal(notified[0].pendingApprovals[0].runId, "fresh-class-b-run");
+
+  cleanup1?.();
+  cleanup2?.();
+});
