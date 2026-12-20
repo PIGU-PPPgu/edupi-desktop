@@ -134,7 +134,7 @@ test("GET and POST forward daemon auth token, enforce desktop token, and handle 
       return;
     }
 
-    if (req.url === "/inbox") {
+    if ((req.url || "").startsWith("/inbox")) {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
@@ -648,7 +648,7 @@ test("Wave D: serves .pptx/.xlsx with strict PK magic & OOXML MIME, sanitizes ar
     req.on("end", () => {
       const rawBody = Buffer.concat(chunks).toString("utf8");
       received.push({ method: req.method, url: req.url, body: rawBody ? JSON.parse(rawBody) : null });
-      if (req.url === "/inbox") {
+      if ((req.url || "").startsWith("/inbox")) {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
@@ -835,7 +835,7 @@ test("Wave E: validates set_autonomy (hard-forbids private auto_task), update_bu
       const parsed = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : null;
       received.push({ method: req.method, url: req.url, body: parsed });
       res.writeHead(200, { "content-type": "application/json" });
-      if (req.method === "GET" && req.url === "/inbox") {
+      if (req.method === "GET" && (req.url || "").startsWith("/inbox")) {
         res.end(
           JSON.stringify({
             ok: true,
@@ -1379,6 +1379,68 @@ test("PR #646 Codex P1 regression: GET /api/edupi/l5-engine strips explainabilit
       403
     );
     assert.equal((await postReq({ action: "approve", runId: "r-redacted-1", decision: "dismiss" })).status, 200);
+  } finally {
+    if (prevUrl === undefined) delete process.env.EDUPI_L5_ENGINE_URL;
+    else process.env.EDUPI_L5_ENGINE_URL = prevUrl;
+    if (prevAuth === undefined) delete process.env.EDUPI_L5_AUTH_TOKEN;
+    else process.env.EDUPI_L5_AUTH_TOKEN = prevAuth;
+    if (prevDesktopToken === undefined) delete process.env.PI_DESKTOP_API_TOKEN;
+    else process.env.PI_DESKTOP_API_TOKEN = prevDesktopToken;
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("PR #646 Codex P1 regression: approve/modify/permanentMute/replay fail closed with 503 when /inbox lookup is unavailable", async () => {
+  let forwardedMutations = 0;
+  const server = http.createServer((req, res) => {
+    if (req.method === "GET" && (req.url || "").startsWith("/inbox")) {
+      res.writeHead(503, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "inbox_unavailable" }));
+      return;
+    }
+    if (req.method === "POST" && (req.url === "/approve" || req.url === "/replay")) {
+      forwardedMutations += 1;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, external_send: false, fact_write: false }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const prevUrl = process.env.EDUPI_L5_ENGINE_URL;
+  const prevAuth = process.env.EDUPI_L5_AUTH_TOKEN;
+  const prevDesktopToken = process.env.PI_DESKTOP_API_TOKEN;
+  process.env.EDUPI_L5_ENGINE_URL = `http://127.0.0.1:${port}`;
+  process.env.EDUPI_L5_AUTH_TOKEN = "p1-fc-tok-0123456789abcdef";
+  process.env.PI_DESKTOP_API_TOKEN = "desktop-p1-fc-token-0123456789abcdef";
+
+  try {
+    const authHdrs = {
+      "x-pi-desktop-token": "desktop-p1-fc-token-0123456789abcdef",
+      "content-type": "application/json",
+    };
+    const postReq = (body) =>
+      POST(
+        makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+          method: "POST",
+          headers: authHdrs,
+          body: JSON.stringify(body),
+        })
+      );
+    assert.equal((await postReq({ action: "replay_run", sourceRunId: "r-any" })).status, 503);
+    assert.equal((await postReq({ action: "approve", runId: "r-any", decision: "approve" })).status, 503);
+    assert.equal((await postReq({ action: "approve", runId: "r-any", decision: "modify", feedback: "改" })).status, 503);
+    assert.equal(
+      (await postReq({ action: "approve", runId: "r-any", decision: "dismiss", permanentMute: true })).status,
+      503
+    );
+    assert.equal(forwardedMutations, 0, "fail-closed 503 must never forward mutations to daemon");
+    // Plain non-mutating dismiss remains permitted even if /inbox is busy
+    assert.equal((await postReq({ action: "approve", runId: "r-any", decision: "dismiss" })).status, 200);
+    assert.equal(forwardedMutations, 1);
   } finally {
     if (prevUrl === undefined) delete process.env.EDUPI_L5_ENGINE_URL;
     else process.env.EDUPI_L5_ENGINE_URL = prevUrl;

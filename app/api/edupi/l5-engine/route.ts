@@ -1066,25 +1066,25 @@ export async function GET(request: Request) {
   }
 }
 
-async function isRunRedactedDeletedStudent(
+async function checkRunRedactionStatus(
   runId: string,
   clientOpts: { signal?: AbortSignal; baseUrl: string; authToken?: string }
-): Promise<boolean> {
+): Promise<"redacted" | "clear" | "unavailable"> {
   try {
     const inbox = await fetchL5EngineInbox({ ...clientOpts, includeAllScopes: true, timeoutMs: 2_500 });
-    if (!inbox.connected) return false;
+    if (!inbox.connected) return "unavailable";
     const pendingMatch = inbox.pendingApprovals.find((item) => item.runId === runId);
-    if (pendingMatch?.suspendPayload?.redactedDeletedStudent === true) return true;
+    if (pendingMatch?.suspendPayload?.redactedDeletedStudent === true) return "redacted";
     const completedMatch = inbox.recentCompleted.find((item) => item.runId === runId);
     if (
       completedMatch?.output &&
       (completedMatch.output as unknown as Record<string, unknown>).redactedDeletedStudent === true
     ) {
-      return true;
+      return "redacted";
     }
-    return false;
+    return "clear";
   } catch {
-    return false;
+    return "unavailable";
   }
 }
 
@@ -1167,7 +1167,8 @@ export async function POST(request: Request) {
       const permanentMute =
         decision === "dismiss" && body.permanentMute === true ? true : undefined;
       if (decision !== "dismiss" || permanentMute === true) {
-        if (await isRunRedactedDeletedStudent(runId, clientOpts)) {
+        const redactionStatus = await checkRunRedactionStatus(runId, clientOpts);
+        if (redactionStatus === "redacted") {
           return NextResponse.json(
             {
               ok: false,
@@ -1176,6 +1177,17 @@ export async function POST(request: Request) {
               fact_write: false,
             },
             { status: 403, headers: AUTONOMY_NO_STORE_HEADERS }
+          );
+        }
+        if (redactionStatus === "unavailable") {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: "无法核验该运行的隐私脱敏状态，已安全拦截变更操作",
+              external_send: false,
+              fact_write: false,
+            },
+            { status: 503, headers: AUTONOMY_NO_STORE_HEADERS }
           );
         }
       }
@@ -1864,7 +1876,8 @@ export async function POST(request: Request) {
           { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
         );
       }
-      if (await isRunRedactedDeletedStudent(sourceRunId, clientOpts)) {
+      const redactionStatus = await checkRunRedactionStatus(sourceRunId, clientOpts);
+      if (redactionStatus === "redacted") {
         return NextResponse.json(
           {
             ok: false,
@@ -1873,6 +1886,17 @@ export async function POST(request: Request) {
             fact_write: false,
           },
           { status: 403, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      if (redactionStatus === "unavailable") {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "无法核验该运行的隐私脱敏状态，已安全拦截重放操作",
+            external_send: false,
+            fact_write: false,
+          },
+          { status: 503, headers: AUTONOMY_NO_STORE_HEADERS }
         );
       }
       const replayPayload: Record<string, unknown> = { sourceRunId };
