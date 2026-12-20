@@ -7,11 +7,11 @@
 - **边界守恒**：全链路严格维持 `external_send: false`、`fact_write: false`、零飞书改动、零 Windows 构建。
 
 ## 2. 自动化门禁与回归测试摘要
+- **Core `main` 契约锁定**：已同步锁定至合并后的 `PIGU-PPPgu/edupi` `main` `9c67223261752abe9d041a84d5d4fbd73081f18c`（tree `b9347d34`，含 PR #513 与 PR #514；`desktop_bridge_port.mjs`、`runtime_schema_hash`、双组件清单与 C3 679 项写入器矩阵零漂移）。
 - `npx tsc --noEmit`：0 错误。
-- `npx eslint`（全部 5 个改动 TS/TSX 文件）：0 错误、0 警告。
-- `npm run check:branding`：2/2 PASS。
-- 桌面端 L5 全套单测（9 个测试文件，含 Phase 12 路由/组件与 Codex R1/R2 回归）：**52/52 PASS**（892ms）。
-- 守护进程纯 JS 打包与启动单测（`lib/edupi-l5-daemon-supervisor.test.mjs` 对接 Phase 11 Core）：**6/6 PASS**。
+- `npm run lint`（全仓库 ESLint + `check:branding` 2/2）：0 错误。
+- 实核合约、Core v2 端到端、模板运行态与 Supabase 对齐测试（`EDUPI_CORE_ROOT` + `EDUPI_TEACHER_TEMPLATE_CORE_ROOT` 指向合并后的 Core `9c672232`）：**62/62 PASS（0 skip）**。
+- 桌面端 L5 路由/组件/客户端/感知器/守护进程打包全套单测（6 个核心测试文件，含 Phase 12 与多轮 Codex 回归）：**53/53 PASS**（含 `edupi-l5-daemon-supervisor.test.mjs` 对接 Core `9c672232` **6/6 PASS**）。
 - 隔离 Playwright E2E（1440×900 Chromium）：**`PHASE12_PLAYWRIGHT_E2E_PASS`**，12/12 `/api/edupi/l5-engine` 请求全部 `200 OK`，`pageerror = 0`。
 
 ## 3. 实机运行截图与测试场景核验
