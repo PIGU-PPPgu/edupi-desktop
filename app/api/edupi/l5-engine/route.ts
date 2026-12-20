@@ -140,6 +140,7 @@ function sanitizeSuspendPayloadArtifacts(
 
 function isServerVerifiedAutoTaskEligible(sp: Record<string, unknown>): boolean {
   if (sp.external_send !== false || sp.fact_write !== false) return false;
+  if (sp.redactedDeletedStudent === true) return false;
   const elig =
     sp.autoTaskEligibility &&
     typeof sp.autoTaskEligibility === "object" &&
@@ -509,8 +510,16 @@ function buildL5AutoCommittedTaskPayload(
   const clientUuid = deterministicUuidForL5Run(autoRunId);
   const taskId = `teacher-task-${clientUuid}`;
   const summaryLines = Array.isArray(sanitizedSp.readySummary)
-    ? sanitizedSp.readySummary.filter((x): x is string => typeof x === "string")
-    : [];
+    ? sanitizedSp.readySummary
+        .filter((x): x is string => typeof x === "string")
+        .map((line) => line.trim())
+        .filter(Boolean)
+    : typeof sanitizedSp.readySummary === "string"
+      ? sanitizedSp.readySummary
+          .split(/\r?\n/u)
+          .map((line) => line.trim())
+          .filter(Boolean)
+      : [];
   const firstLine = (summaryLines[0] || "L5 低风险主动备货待办")
     .replace(/^\[[^\]]+\]\s*/, "")
     .trim();
