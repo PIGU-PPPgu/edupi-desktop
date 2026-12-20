@@ -132,11 +132,13 @@ export function EduPiProactiveHub({
       setL5Predictions(Array.isArray(l5Result?.predictions) ? l5Result.predictions : []);
       if (loadScopeEpoch === l5ScopeEpochRef.current) {
         setL5EngineInbox(l5EngineResult);
+        if (l5EngineResult?.connected) {
+          void notifyUnseenL5PendingRuns(l5EngineResult);
+        }
       }
-      if (l5EngineResult?.connected) {
-        void notifyUnseenL5PendingRuns(l5EngineResult);
-      }
-      setError(nextKernel.status === "unavailable" && !reminderResult && !l5EngineResult?.connected ? "主动协作状态暂不可用" : "");
+      const l5ConnectedForError =
+        loadScopeEpoch === l5ScopeEpochRef.current ? Boolean(l5EngineResult?.connected) : true;
+      setError(nextKernel.status === "unavailable" && !reminderResult && !l5ConnectedForError ? "主动协作状态暂不可用" : "");
     } catch (cause) {
       if (signal?.aborted || (cause instanceof DOMException && cause.name === "AbortError")) return;
       setError("主动协作状态暂不可用");

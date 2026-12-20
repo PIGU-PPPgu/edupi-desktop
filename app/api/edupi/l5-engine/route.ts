@@ -680,6 +680,37 @@ function buildSanitizedInboxSnapshot(
   return sanitizedInbox;
 }
 
+function isScopedInboxQuery(query: {
+  className?: string;
+  subject?: string;
+  includeAllScopes?: boolean;
+}): boolean {
+  return Boolean(!query.includeAllScopes && (query.className || query.subject));
+}
+
+async function resolveAllScopesInboxForAutoCommit(params: {
+  scopedSnapshot: L5EngineInboxSnapshot;
+  isScopedRequest: boolean;
+  clientOpts: { baseUrl: string; authToken?: string; signal?: AbortSignal };
+  resolved: ReturnType<typeof resolveAutoSupervisedL5Config>;
+}): Promise<L5EngineInboxSnapshot> {
+  if (!params.isScopedRequest || !params.scopedSnapshot.connected) {
+    return params.scopedSnapshot;
+  }
+  try {
+    const allScopesRaw = await fetchL5EngineInbox({
+      ...params.clientOpts,
+      includeAllScopes: true,
+    });
+    if (allScopesRaw.connected) {
+      return buildSanitizedInboxSnapshot(allScopesRaw, params.resolved);
+    }
+  } catch {
+    // Never fail or block the scoped UI snapshot if the background all-scopes lookup fails
+  }
+  return params.scopedSnapshot;
+}
+
 function parseInboxScopeQuery(url: URL): {
   className?: string;
   subject?: string;
@@ -928,6 +959,7 @@ export async function GET(request: Request) {
 
     const resolved = resolveAutoSupervisedL5Config();
     const inboxScopeQuery = parseInboxScopeQuery(url);
+    const isScopedRequest = isScopedInboxQuery(inboxScopeQuery);
 
     // Lightweight SSE push stream (`GET /api/edupi/l5-engine?stream=1`):
     // Recover any offline-spooled Desktop perception events whenever the daemon is live
@@ -1004,11 +1036,24 @@ export async function GET(request: Request) {
               } else {
                 controller.enqueue(encoder.encode(`: keepalive\n\n`));
               }
-              await autoCommitEligibleBackgroundRuns({
-                request,
-                inbox: snap,
-                clientOpts: { baseUrl: target.baseUrl, authToken: target.authToken },
-              });
+              if (process.env.EDUPI_L5_DISABLE_BG_AUTO_TASK !== "1") {
+                const autoCommitInbox = await resolveAllScopesInboxForAutoCommit({
+                  scopedSnapshot: snap,
+                  isScopedRequest,
+                  clientOpts: {
+                    baseUrl: target.baseUrl,
+                    authToken: target.authToken,
+                    signal: request.signal,
+                  },
+                  resolved,
+                });
+                if (closed || request.signal.aborted) return;
+                await autoCommitEligibleBackgroundRuns({
+                  request,
+                  inbox: autoCommitInbox,
+                  clientOpts: { baseUrl: target.baseUrl, authToken: target.authToken },
+                });
+              }
             } catch {
               if (!closed && !request.signal.aborted) {
                 try {
@@ -1044,11 +1089,19 @@ export async function GET(request: Request) {
 
     const inbox = await fetchL5EngineInbox({ ...clientOpts, ...inboxScopeQuery });
     const sanitizedInbox = buildSanitizedInboxSnapshot(inbox, resolved);
-    await autoCommitEligibleBackgroundRuns({
-      request,
-      inbox: sanitizedInbox,
-      clientOpts,
-    });
+    if (process.env.EDUPI_L5_DISABLE_BG_AUTO_TASK !== "1") {
+      const autoCommitInbox = await resolveAllScopesInboxForAutoCommit({
+        scopedSnapshot: sanitizedInbox,
+        isScopedRequest,
+        clientOpts,
+        resolved,
+      });
+      await autoCommitEligibleBackgroundRuns({
+        request,
+        inbox: autoCommitInbox,
+        clientOpts,
+      });
+    }
     return NextResponse.json(sanitizedInbox, {
       headers: AUTONOMY_NO_STORE_HEADERS,
     });

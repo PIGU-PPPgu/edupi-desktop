@@ -11,7 +11,7 @@
 - `npx tsc --noEmit`：0 错误。
 - `npm run lint`（全仓库 ESLint + `check:branding` 2/2）：0 错误。
 - 实核合约、Core v2 端到端、模板运行态与 Supabase 对齐测试（`EDUPI_CORE_ROOT` + `EDUPI_TEACHER_TEMPLATE_CORE_ROOT` 指向合并后的 Core `9c672232`）：**62/62 PASS（0 skip）**。
-- 桌面端 L5 路由/组件/客户端/感知器/守护进程打包全套单测（6 个核心测试文件，含 Phase 12 与多轮 Codex 回归）：**53/53 PASS**（含 `edupi-l5-daemon-supervisor.test.mjs` 对接 Core `9c672232` **6/6 PASS**）。
+- 桌面端 L5 路由/组件/客户端/感知器/守护进程打包全套单测（6 个核心测试文件，含 Phase 12 与多轮 Codex 回归）：**54/54 PASS**（含 `edupi-l5-daemon-supervisor.test.mjs` 对接 Core `9c672232` **6/6 PASS**）。
 - 隔离 Playwright E2E（1440×900 Chromium）：**`PHASE12_PLAYWRIGHT_E2E_PASS`**，12/12 `/api/edupi/l5-engine` 请求全部 `200 OK`，`pageerror = 0`。
 
 ## 3. 实机运行截图与测试场景核验
