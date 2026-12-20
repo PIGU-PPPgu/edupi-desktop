@@ -1074,15 +1074,16 @@ async function checkRunRedactionStatus(
     const inbox = await fetchL5EngineInbox({ ...clientOpts, includeAllScopes: true, timeoutMs: 2_500 });
     if (!inbox.connected) return "unavailable";
     const pendingMatch = inbox.pendingApprovals.find((item) => item.runId === runId);
-    if (pendingMatch?.suspendPayload?.redactedDeletedStudent === true) return "redacted";
-    const completedMatch = inbox.recentCompleted.find((item) => item.runId === runId);
-    if (
-      completedMatch?.output &&
-      (completedMatch.output as unknown as Record<string, unknown>).redactedDeletedStudent === true
-    ) {
-      return "redacted";
+    if (pendingMatch) {
+      return pendingMatch.suspendPayload?.redactedDeletedStudent === true ? "redacted" : "clear";
     }
-    return "clear";
+    const completedMatch = inbox.recentCompleted.find((item) => item.runId === runId);
+    if (completedMatch) {
+      const out = completedMatch.output as unknown as Record<string, unknown> | null | undefined;
+      return out?.redactedDeletedStudent === true ? "redacted" : "clear";
+    }
+    // Fail closed for runs outside the visible inbox window whose redaction status cannot be verified
+    return "unavailable";
   } catch {
     return "unavailable";
   }

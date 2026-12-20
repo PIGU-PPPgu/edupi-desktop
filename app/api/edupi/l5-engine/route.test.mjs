@@ -840,7 +840,15 @@ test("Wave E: validates set_autonomy (hard-forbids private auto_task), update_bu
           JSON.stringify({
             ok: true,
             pendingApprovals: [],
-            recentCompleted: [],
+            recentCompleted: [
+              {
+                runId: "r-orig",
+                status: "success",
+                createdAt: "2026-12-20T00:00:00Z",
+                updatedAt: "2026-12-20T00:00:00Z",
+                output: { preparedCount: 1, external_send: false, fact_write: false },
+              },
+            ],
             recentTraces: [],
             learnedPreferences: {
               maxParentOutlineBullets: null,
@@ -1379,6 +1387,13 @@ test("PR #646 Codex P1 regression: GET /api/edupi/l5-engine strips explainabilit
       403
     );
     assert.equal((await postReq({ action: "approve", runId: "r-redacted-1", decision: "dismiss" })).status, 200);
+    // Unlisted run outside visible inbox window must also fail closed (503) for replay/mutating approvals
+    assert.equal((await postReq({ action: "replay_run", sourceRunId: "r-unlisted-old-999" })).status, 503);
+    assert.equal((await postReq({ action: "approve", runId: "r-unlisted-old-999", decision: "approve" })).status, 503);
+    assert.equal(
+      (await postReq({ action: "approve", runId: "r-unlisted-old-999", decision: "dismiss", permanentMute: true })).status,
+      503
+    );
   } finally {
     if (prevUrl === undefined) delete process.env.EDUPI_L5_ENGINE_URL;
     else process.env.EDUPI_L5_ENGINE_URL = prevUrl;
