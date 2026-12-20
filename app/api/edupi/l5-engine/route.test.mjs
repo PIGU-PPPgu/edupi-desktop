@@ -1316,6 +1316,16 @@ test("PR #646 Codex P1 regression: GET /api/edupi/l5-engine strips explainabilit
       );
       return;
     }
+    if (req.method === "POST" && req.url === "/approve") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, status: "dismissed", external_send: false, fact_write: false }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/replay") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, replayed: true, external_send: false, fact_write: false }));
+      return;
+    }
     res.writeHead(404);
     res.end();
   });
@@ -1330,6 +1340,10 @@ test("PR #646 Codex P1 regression: GET /api/edupi/l5-engine strips explainabilit
   process.env.PI_DESKTOP_API_TOKEN = "desktop-p1-red-token-0123456789abcdef";
 
   try {
+    const authHdrs = {
+      "x-pi-desktop-token": "desktop-p1-red-token-0123456789abcdef",
+      "content-type": "application/json",
+    };
     const res = await GET(
       makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
         headers: { "x-pi-desktop-token": "desktop-p1-red-token-0123456789abcdef" },
@@ -1346,6 +1360,25 @@ test("PR #646 Codex P1 regression: GET /api/edupi/l5-engine strips explainabilit
     assert.equal(json.pendingApprovals[0].suspendPayload.readyPackDocxPath, null);
     assert.equal(json.recentCompleted[0].output.urgentReminders, undefined);
     assert.equal(json.recentCompleted[0].output.readyPackDocxPath, null);
+
+    // Server-side fail-closed guard: replay_run & approve/modify/permanentMute on redacted runs return 403; plain dismiss succeeds
+    const postReq = (body) =>
+      POST(
+        makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+          method: "POST",
+          headers: authHdrs,
+          body: JSON.stringify(body),
+        })
+      );
+    assert.equal((await postReq({ action: "replay_run", sourceRunId: "r-redacted-1" })).status, 403);
+    assert.equal((await postReq({ action: "replay_run", sourceRunId: "r-redacted-2" })).status, 403);
+    assert.equal((await postReq({ action: "approve", runId: "r-redacted-1", decision: "approve" })).status, 403);
+    assert.equal((await postReq({ action: "approve", runId: "r-redacted-1", decision: "modify", feedback: "改" })).status, 403);
+    assert.equal(
+      (await postReq({ action: "approve", runId: "r-redacted-1", decision: "dismiss", permanentMute: true })).status,
+      403
+    );
+    assert.equal((await postReq({ action: "approve", runId: "r-redacted-1", decision: "dismiss" })).status, 200);
   } finally {
     if (prevUrl === undefined) delete process.env.EDUPI_L5_ENGINE_URL;
     else process.env.EDUPI_L5_ENGINE_URL = prevUrl;

@@ -3567,71 +3567,75 @@ export function EduPiL5ReadyInbox({
                 ) : null}
 
                 <div className="edupi-l5-ready__actions">
-                  <button
-                    type="button"
-                    className="edupi-l5-ready__btn is-primary"
-                    disabled={isItemBusy}
-                    onClick={() => void submitDecision(item, "approve")}
-                  >
-                    {busyKey === `decision:${item.runId}:approve` ? "处理中…" : "采纳"}
-                  </button>
-                  <button
-                    type="button"
-                    className="edupi-l5-ready__btn"
-                    disabled={isItemBusy}
-                    aria-expanded={isEditing}
-                    onClick={() => {
-                      setEditingRunId(isEditing ? null : item.runId);
-                      setFeedbackText("");
-                    }}
-                  >
-                    修改意见
-                  </button>
-                  {onContinueInChat ? (
-                    <button
-                      type="button"
-                      className="edupi-l5-ready__btn"
-                      disabled={isItemBusy}
-                      onClick={() => {
-                        emitContinueInChatTrace(item.runId, payload?.primaryCategory);
-                        onContinueInChat(
-                          buildL5ContinueInChatPrompt({
-                            title: payload?.workflowNotice,
-                            summaryLines,
-                            revision: payload?.revision,
-                            revisionFeedback: payload?.revisionFeedback,
-                            docxPath: payload?.readyPackDocxPath,
-                            pptxPath: payload?.readyPackPptxPath,
-                            xlsxPath: payload?.readyPackXlsxPath,
-                            markdownPath: payload?.readyPackMarkdownPath,
-                            runId: item.runId,
-                            category: payload?.primaryCategory ?? null,
-                          })
-                        );
-                      }}
-                    >
-                      带入对话
-                    </button>
+                  {!isRedactedDeleted ? (
+                    <>
+                      <button
+                        type="button"
+                        className="edupi-l5-ready__btn is-primary"
+                        disabled={isItemBusy}
+                        onClick={() => void submitDecision(item, "approve")}
+                      >
+                        {busyKey === `decision:${item.runId}:approve` ? "处理中…" : "采纳"}
+                      </button>
+                      <button
+                        type="button"
+                        className="edupi-l5-ready__btn"
+                        disabled={isItemBusy}
+                        aria-expanded={isEditing}
+                        onClick={() => {
+                          setEditingRunId(isEditing ? null : item.runId);
+                          setFeedbackText("");
+                        }}
+                      >
+                        修改意见
+                      </button>
+                      {onContinueInChat ? (
+                        <button
+                          type="button"
+                          className="edupi-l5-ready__btn"
+                          disabled={isItemBusy}
+                          onClick={() => {
+                            emitContinueInChatTrace(item.runId, payload?.primaryCategory);
+                            onContinueInChat(
+                              buildL5ContinueInChatPrompt({
+                                title: payload?.workflowNotice,
+                                summaryLines,
+                                revision: payload?.revision,
+                                revisionFeedback: payload?.revisionFeedback,
+                                docxPath: payload?.readyPackDocxPath,
+                                pptxPath: payload?.readyPackPptxPath,
+                                xlsxPath: payload?.readyPackXlsxPath,
+                                markdownPath: payload?.readyPackMarkdownPath,
+                                runId: item.runId,
+                                category: payload?.primaryCategory ?? null,
+                              })
+                            );
+                          }}
+                        >
+                          带入对话
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="edupi-l5-ready__btn is-ghost"
+                        disabled={isItemBusy}
+                        onClick={() =>
+                          void postWaveEAction(
+                            `replay:${item.runId}`,
+                            { action: "replay_run", sourceRunId: item.runId },
+                            "已基于该运行快照重放生成新草稿"
+                          )
+                        }
+                      >
+                        {busyKey === `replay:${item.runId}` ? "重放中…" : "重放"}
+                      </button>
+                    </>
                   ) : null}
                   <button
                     type="button"
                     className="edupi-l5-ready__btn is-ghost"
                     disabled={isItemBusy}
-                    onClick={() =>
-                      void postWaveEAction(
-                        `replay:${item.runId}`,
-                        { action: "replay_run", sourceRunId: item.runId },
-                        "已基于该运行快照重放生成新草稿"
-                      )
-                    }
-                  >
-                    {busyKey === `replay:${item.runId}` ? "重放中…" : "重放"}
-                  </button>
-                  <button
-                    type="button"
-                    className="edupi-l5-ready__btn is-ghost"
-                    disabled={isItemBusy}
-                    title="仅本周暂不提醒（7 天后自动恢复）"
+                    title={isRedactedDeleted ? "清除该脱敏占位记录" : "仅本周暂不提醒（7 天后自动恢复）"}
                     onClick={() => void submitDecision(item, "dismiss")}
                   >
                     忽略
@@ -3653,7 +3657,7 @@ export function EduPiL5ReadyInbox({
                   ) : null}
                 </div>
 
-                {isEditing ? (
+                {isEditing && !isRedactedDeleted ? (
                   <form
                     className="edupi-l5-ready__modify"
                     onSubmit={(event) => {
@@ -3711,20 +3715,30 @@ export function EduPiL5ReadyInbox({
         </div>
       ) : (
         <div className="edupi-l5-ready__idle-wrap">
-          <p className="edupi-l5-ready__idle">
-            {latestCompleted?.output
-              ? `已处理最近备货（准备 ${latestCompleted.output.preparedCount ?? 0} 项 · 拦截 ${latestCompleted.output.interceptedCount ?? 0} 条${
-                  typeof latestCompleted.output.revision === "number" && latestCompleted.output.revision > 1
-                    ? ` · v${latestCompleted.output.revision}`
-                    : ""
-                }）`
-              : "暂无待确认备货"}
-          </p>
-          {latestCompleted?.output?.readyPackMarkdownPath ||
-          latestCompleted?.output?.readyPackDocxPath ||
-          latestCompleted?.output?.readyPackPptxPath ||
-          latestCompleted?.output?.readyPackXlsxPath ||
-          latestCompleted?.runId ? (
+          {(() => {
+            const isLatestRedacted = Boolean(
+              latestCompleted?.output &&
+                (latestCompleted.output as unknown as Record<string, unknown>).redactedDeletedStudent === true
+            );
+            return (
+              <>
+                <p className="edupi-l5-ready__idle">
+                  {isLatestRedacted
+                    ? "最近一条历史备货涉及已删除学生，已按隐私门禁自动脱敏"
+                    : latestCompleted?.output
+                      ? `已处理最近备货（准备 ${latestCompleted.output.preparedCount ?? 0} 项 · 拦截 ${latestCompleted.output.interceptedCount ?? 0} 条${
+                          typeof latestCompleted.output.revision === "number" && latestCompleted.output.revision > 1
+                            ? ` · v${latestCompleted.output.revision}`
+                            : ""
+                        }）`
+                      : "暂无待确认备货"}
+                </p>
+                {!isLatestRedacted &&
+                (latestCompleted?.output?.readyPackMarkdownPath ||
+                  latestCompleted?.output?.readyPackDocxPath ||
+                  latestCompleted?.output?.readyPackPptxPath ||
+                  latestCompleted?.output?.readyPackXlsxPath ||
+                  latestCompleted?.runId) ? (
             <div className="edupi-l5-ready__artifacts">
               {latestCompleted.output?.readyPackMarkdownPath ? (
                 <button
@@ -3836,6 +3850,7 @@ export function EduPiL5ReadyInbox({
             </div>
           ) : null}
           {latestCompleted?.output?.readyPackMarkdownPath &&
+          !(latestCompleted.output as unknown as Record<string, unknown>).redactedDeletedStudent &&
           previewFile === basenameOf(latestCompleted.output.readyPackMarkdownPath) ? (
             <pre className="edupi-l5-ready__preview" aria-label="成品内容预览">
               {previewLoading && !previewCache[previewFile]
@@ -3843,6 +3858,9 @@ export function EduPiL5ReadyInbox({
                 : previewCache[previewFile] || ""}
             </pre>
           ) : null}
+              </>
+            );
+          })()}
         </div>
       )}
 
@@ -3861,75 +3879,88 @@ export function EduPiL5ReadyInbox({
             <div className="edupi-l5-ready__history-list">
               {current.recentCompleted.slice(0, 6).map((rec) => {
                 const out = rec.output;
-                const cats = Array.isArray(out?.deliverableTypes)
-                  ? out!.deliverableTypes.map((c) => formatL5DeliverableCategoryLabel(c)).join(" / ")
-                  : "";
-                const historyMdFile = out?.readyPackMarkdownPath
-                  ? basenameOf(out.readyPackMarkdownPath)
-                  : null;
+                const isHistRedacted = Boolean(
+                  out && (out as unknown as Record<string, unknown>).redactedDeletedStudent === true
+                );
+                const cats =
+                  !isHistRedacted && Array.isArray(out?.deliverableTypes)
+                    ? out!.deliverableTypes.map((c) => formatL5DeliverableCategoryLabel(c)).join(" / ")
+                    : "";
+                const historyMdFile =
+                  !isHistRedacted && out?.readyPackMarkdownPath
+                    ? basenameOf(out.readyPackMarkdownPath)
+                    : null;
                 const isHistoryPreviewOpen = Boolean(historyMdFile && previewFile === historyMdFile);
                 return (
                   <div key={`hist-${rec.runId}`} className="edupi-l5-ready__history-item">
                     <div className="edupi-l5-ready__history-row">
                       <div>
-                        <strong>{cats || `备货包 ${rec.runId.slice(0, 14)}`}</strong>
+                        <strong>
+                          {isHistRedacted
+                            ? "已脱敏历史记录（已删学生）"
+                            : cats || `备货包 ${rec.runId.slice(0, 14)}`}
+                        </strong>
                         <small>
-                          {rec.updatedAt.slice(0, 16).replace("T", " ")} · 准备 {out?.preparedCount ?? 0} 项
+                          {isHistRedacted
+                            ? `${rec.updatedAt.slice(0, 16).replace("T", " ")} · 隐私门禁已隐藏明细`
+                            : `${rec.updatedAt.slice(0, 16).replace("T", " ")} · 准备 ${out?.preparedCount ?? 0} 项`}
                         </small>
                       </div>
-                      <div className="edupi-l5-ready__artifacts">
-                        {out?.readyPackMarkdownPath ? (
+                      {!isHistRedacted ? (
+                        <div className="edupi-l5-ready__artifacts">
+                          {out?.readyPackMarkdownPath ? (
+                            <button
+                              type="button"
+                              className="edupi-l5-ready__artifact-btn"
+                              aria-expanded={isHistoryPreviewOpen}
+                              onClick={() => void togglePreviewArtifact(out.readyPackMarkdownPath!)}
+                            >
+                              {isHistoryPreviewOpen ? "收起预览" : "预览"}
+                            </button>
+                          ) : null}
+                          {out?.readyPackDocxPath ? (
+                            <button
+                              type="button"
+                              className="edupi-l5-ready__artifact-btn"
+                              onClick={() => void openOrDownloadOffice(out.readyPackDocxPath!, ".docx", "Word")}
+                            >
+                              Word
+                            </button>
+                          ) : null}
+                          {out?.readyPackPptxPath ? (
+                            <button
+                              type="button"
+                              className="edupi-l5-ready__artifact-btn"
+                              onClick={() => void openOrDownloadOffice(out.readyPackPptxPath!, ".pptx", "PPT")}
+                            >
+                              PPT
+                            </button>
+                          ) : null}
+                          {out?.readyPackXlsxPath ? (
+                            <button
+                              type="button"
+                              className="edupi-l5-ready__artifact-btn"
+                              onClick={() => void openOrDownloadOffice(out.readyPackXlsxPath!, ".xlsx", "Excel")}
+                            >
+                              Excel
+                            </button>
+                          ) : null}
                           <button
                             type="button"
                             className="edupi-l5-ready__artifact-btn"
-                            aria-expanded={isHistoryPreviewOpen}
-                            onClick={() => void togglePreviewArtifact(out.readyPackMarkdownPath!)}
+                            disabled={Boolean(busyKey)}
+                            onClick={() =>
+                              void postWaveEAction(
+                                `hist-replay:${rec.runId}`,
+                                { action: "replay_run", sourceRunId: rec.runId },
+                                "已基于历史成品重放生成新草稿"
+                              )
+                            }
                           >
-                            {isHistoryPreviewOpen ? "收起预览" : "预览"}
+                            重放
                           </button>
-                        ) : null}
-                        {out?.readyPackDocxPath ? (
-                          <button
-                            type="button"
-                            className="edupi-l5-ready__artifact-btn"
-                            onClick={() => void openOrDownloadOffice(out.readyPackDocxPath!, ".docx", "Word")}
-                          >
-                            Word
-                          </button>
-                        ) : null}
-                        {out?.readyPackPptxPath ? (
-                          <button
-                            type="button"
-                            className="edupi-l5-ready__artifact-btn"
-                            onClick={() => void openOrDownloadOffice(out.readyPackPptxPath!, ".pptx", "PPT")}
-                          >
-                            PPT
-                          </button>
-                        ) : null}
-                        {out?.readyPackXlsxPath ? (
-                          <button
-                            type="button"
-                            className="edupi-l5-ready__artifact-btn"
-                            onClick={() => void openOrDownloadOffice(out.readyPackXlsxPath!, ".xlsx", "Excel")}
-                          >
-                            Excel
-                          </button>
-                        ) : null}
-                        <button
-                          type="button"
-                          className="edupi-l5-ready__artifact-btn"
-                          disabled={Boolean(busyKey)}
-                          onClick={() =>
-                            void postWaveEAction(
-                              `hist-replay:${rec.runId}`,
-                              { action: "replay_run", sourceRunId: rec.runId },
-                              "已基于历史成品重放生成新草稿"
-                            )
-                          }
-                        >
-                          重放
-                        </button>
-                      </div>
+                        </div>
+                      ) : null}
                     </div>
                     {isHistoryPreviewOpen && historyMdFile ? (
                       <pre className="edupi-l5-ready__preview" aria-label="历史成品内容预览">

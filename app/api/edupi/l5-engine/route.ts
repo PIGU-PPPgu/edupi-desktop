@@ -1066,6 +1066,28 @@ export async function GET(request: Request) {
   }
 }
 
+async function isRunRedactedDeletedStudent(
+  runId: string,
+  clientOpts: { signal?: AbortSignal; baseUrl: string; authToken?: string }
+): Promise<boolean> {
+  try {
+    const inbox = await fetchL5EngineInbox({ ...clientOpts, includeAllScopes: true, timeoutMs: 2_500 });
+    if (!inbox.connected) return false;
+    const pendingMatch = inbox.pendingApprovals.find((item) => item.runId === runId);
+    if (pendingMatch?.suspendPayload?.redactedDeletedStudent === true) return true;
+    const completedMatch = inbox.recentCompleted.find((item) => item.runId === runId);
+    if (
+      completedMatch?.output &&
+      (completedMatch.output as unknown as Record<string, unknown>).redactedDeletedStudent === true
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export async function POST(request: Request) {
   if (!isL5EngineApiRequestAllowed(request)) {
     return NextResponse.json(
@@ -1144,6 +1166,19 @@ export async function POST(request: Request) {
       }
       const permanentMute =
         decision === "dismiss" && body.permanentMute === true ? true : undefined;
+      if (decision !== "dismiss" || permanentMute === true) {
+        if (await isRunRedactedDeletedStudent(runId, clientOpts)) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: "该历史运行涉及已删除学生，仅允许普通忽略，禁止采纳、修改或静默品类",
+              external_send: false,
+              fact_write: false,
+            },
+            { status: 403, headers: AUTONOMY_NO_STORE_HEADERS }
+          );
+        }
+      }
       const result = await postL5EngineAction(
         "/approve",
         {
@@ -1827,6 +1862,17 @@ export async function POST(request: Request) {
         return NextResponse.json(
           { ok: false, error: "需要有效的 sourceRunId", external_send: false, fact_write: false },
           { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      if (await isRunRedactedDeletedStudent(sourceRunId, clientOpts)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "该历史运行涉及已删除学生，为保护隐私禁止重放",
+            external_send: false,
+            fact_write: false,
+          },
+          { status: 403, headers: AUTONOMY_NO_STORE_HEADERS }
         );
       }
       const replayPayload: Record<string, unknown> = { sourceRunId };

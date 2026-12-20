@@ -1925,4 +1925,9 @@ test("PR #646 Codex P1 regression: redactedDeletedStudent strictly suppresses ex
   assert.ok(!html.includes("赵转出"), "redactedDeletedStudent card must never render any leaked deleted-student text");
   assert.ok(!html.includes("推荐时机"), "redactedDeletedStudent card must suppress VoI explainability");
   assert.ok(!html.includes("决策依据与顺延"), "redactedDeletedStudent card must suppress explainability drawer");
+  assert.ok(!html.includes(">采纳<"), "redactedDeletedStudent card must not render approve action");
+  assert.ok(!html.includes(">修改意见<"), "redactedDeletedStudent card must not render modify action");
+  assert.ok(!html.includes(">重放<"), "redactedDeletedStudent card must not render replay action");
+  assert.ok(!html.includes(">带入对话<"), "redactedDeletedStudent card must not render continue-in-chat action");
+  assert.ok(html.includes(">忽略<"), "redactedDeletedStudent card must still allow safe non-mutating dismiss");
 });
