@@ -204,8 +204,63 @@ export interface L5StyleMemoryItem {
   sourceFeedback: string;
   decision: string;
   hitCount: number;
+  className?: string | null;
+  subject?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export type L5UrgentReminderKind =
+  | "safety_alert"
+  | "auth_expired"
+  | "overdue_board_task"
+  | "schedule_conflict";
+
+export interface L5UrgentReminderItem {
+  id: string;
+  kind: L5UrgentReminderKind;
+  title: string;
+  detail: string;
+  dueDate?: string;
+}
+
+export interface L5CandidateReasonItem {
+  id: string;
+  sourceId: string;
+  category: string;
+  title: string;
+  dueDate: string;
+  whyNow: string;
+  evidence: string[];
+  urgency: number;
+  confidence: number;
+}
+
+export interface L5InterceptedSummaryItem {
+  id: string;
+  title: string;
+  reason: string;
+}
+
+export interface L5DeferredOverflowItem {
+  id: string;
+  taskKey: string;
+  category: string;
+  title: string;
+  dueDate: string;
+}
+
+export interface L5WorkspaceAttentionBudget {
+  maxSurfaceNowPerDay: number;
+  usedLast24h: number;
+  remainingLast24h: number;
+  inQuietHours: boolean;
+}
+
+export interface L5InboxScope {
+  className?: string | null;
+  subject?: string | null;
+  includeAllScopes?: boolean;
 }
 
 export interface L5MathVerificationItem {
@@ -297,7 +352,13 @@ export interface L5SuspendPayload {
   mathVerification?: L5MathVerificationReport;
   appliedSkills?: L5AppliedSkill[];
   questionBankHints?: L5QuestionBankHint[];
-  readySummary: string[];
+  candidateReasons?: L5CandidateReasonItem[];
+  interceptedSummary?: L5InterceptedSummaryItem[];
+  urgentReminders?: L5UrgentReminderItem[];
+  deferredOverflow?: L5DeferredOverflowItem[];
+  redactedDeletedStudent?: boolean;
+  status?: string;
+  readySummary: string[] | string;
   studentOutlineBulletCounts: Record<string, number>;
   gvrVerified: boolean;
   gvrIssues?: string[];
@@ -413,6 +474,8 @@ export interface L5EngineInboxSnapshot {
       mathVerification?: L5MathVerificationReport;
       appliedSkills?: L5AppliedSkill[];
       questionBankHints?: L5QuestionBankHint[];
+      urgentReminders?: L5UrgentReminderItem[];
+      redactedDeletedStudent?: boolean;
       interceptedItems?: Array<{ id: string; title: string; reason: string }>;
       studentOutlineBulletCounts?: Record<string, number>;
     } | null;
@@ -420,6 +483,8 @@ export interface L5EngineInboxSnapshot {
   learnedPreferences: L5LearnedPreferences;
   styleProfile?: L5TeacherStyleProfile;
   styleMemories?: L5StyleMemoryItem[];
+  inboxScope?: L5InboxScope;
+  workspaceAttentionBudget?: L5WorkspaceAttentionBudget | null;
   skillCatalogSummary?: L5SkillCatalogSummary;
   questionBankProviders?: L5QuestionBankProviderStatus[];
   autonomyPolicies?: L5AutonomyPolicyRecord[];
@@ -519,6 +584,9 @@ export async function fetchL5EngineInbox(options: {
   timeoutMs?: number;
   baseUrl?: string;
   authToken?: string;
+  className?: string;
+  subject?: string;
+  includeAllScopes?: boolean;
 } = {}): Promise<L5EngineInboxSnapshot> {
   const baseUrl = options.baseUrl || resolveL5EngineBaseUrl();
   const controller = new AbortController();
@@ -526,7 +594,14 @@ export async function fetchL5EngineInbox(options: {
   const onAbort = () => controller.abort();
   options.signal?.addEventListener("abort", onAbort, { once: true });
   try {
-    const res = await fetch(`${baseUrl}/inbox`, {
+    const query = new URLSearchParams();
+    const cleanClass = typeof options.className === "string" ? options.className.trim().slice(0, 48) : "";
+    const cleanSubject = typeof options.subject === "string" ? options.subject.trim().slice(0, 32) : "";
+    if (cleanClass) query.set("className", cleanClass);
+    if (cleanSubject) query.set("subject", cleanSubject);
+    if (options.includeAllScopes) query.set("includeAllScopes", "1");
+    const qs = query.toString();
+    const res = await fetch(`${baseUrl}/inbox${qs ? `?${qs}` : ""}`, {
       method: "GET",
       headers: daemonAuthHeaders(options.authToken),
       signal: controller.signal,
@@ -546,13 +621,73 @@ export async function fetchL5EngineInbox(options: {
         data.styleProfile && typeof data.styleProfile === "object" && !Array.isArray(data.styleProfile)
           ? data.styleProfile
           : undefined,
-      styleMemories: Array.isArray(data.styleMemories) ? data.styleMemories : undefined,
+      styleMemories: Array.isArray(data.styleMemories)
+        ? data.styleMemories.filter(
+            (m): m is L5StyleMemoryItem =>
+              Boolean(
+                m &&
+                  typeof m === "object" &&
+                  !Array.isArray(m) &&
+                  typeof m.summary === "string" &&
+                  typeof m.scope === "string"
+              )
+          )
+        : undefined,
+      inboxScope:
+        data.inboxScope && typeof data.inboxScope === "object" && !Array.isArray(data.inboxScope)
+          ? {
+              className: typeof data.inboxScope.className === "string" ? data.inboxScope.className : null,
+              subject: typeof data.inboxScope.subject === "string" ? data.inboxScope.subject : null,
+              includeAllScopes: Boolean(data.inboxScope.includeAllScopes),
+            }
+          : undefined,
+      workspaceAttentionBudget:
+        data.workspaceAttentionBudget &&
+        typeof data.workspaceAttentionBudget === "object" &&
+        !Array.isArray(data.workspaceAttentionBudget)
+          ? data.workspaceAttentionBudget
+          : null,
       autonomyPolicies: Array.isArray(data.autonomyPolicies) ? data.autonomyPolicies : undefined,
       budgetStatus:
         data.budgetStatus && typeof data.budgetStatus === "object" && !Array.isArray(data.budgetStatus)
           ? data.budgetStatus
           : undefined,
-      activeChains: Array.isArray(data.activeChains) ? data.activeChains : undefined,
+      activeChains: Array.isArray(data.activeChains)
+        ? data.activeChains
+            .filter(
+              (c): c is L5AffairChain =>
+                Boolean(
+                  c &&
+                    typeof c === "object" &&
+                    !Array.isArray(c) &&
+                    typeof c.chainId === "string" &&
+                    typeof c.title === "string"
+                )
+            )
+            .map((c) => {
+              const safeStage = (st: unknown): L5ChainStage | null => {
+                if (!st || typeof st !== "object" || Array.isArray(st)) return null;
+                const rec = st as Record<string, unknown>;
+                if (typeof rec.stageKey !== "string" || typeof rec.label !== "string") return null;
+                return {
+                  ...(rec as unknown as L5ChainStage),
+                  stageKey: rec.stageKey,
+                  label: rec.label,
+                  status: (typeof rec.status === "string" ? rec.status : "pending") as L5ChainStageStatus,
+                  targetDate: typeof rec.targetDate === "string" ? rec.targetDate : "",
+                  updatedAt: typeof rec.updatedAt === "string" ? rec.updatedAt : "",
+                };
+              };
+              const safeStages = Array.isArray(c.stages)
+                ? c.stages.map(safeStage).filter((s): s is L5ChainStage => s !== null)
+                : [];
+              return {
+                ...c,
+                stages: safeStages,
+                nextUpcomingStage: safeStage(c.nextUpcomingStage),
+              };
+            })
+        : undefined,
       skillProposals: Array.isArray(data.skillProposals) ? data.skillProposals : undefined,
       external_send: false,
       fact_write: false,

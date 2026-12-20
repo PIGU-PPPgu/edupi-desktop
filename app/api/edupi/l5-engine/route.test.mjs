@@ -1014,3 +1014,248 @@ test("Wave E: validates set_autonomy (hard-forbids private auto_task), update_bu
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test("Phase 12: forwards scoped /inbox query, permanentMute on dismiss only, className/subject/requestId, reset_stage, and workspaceAttentionBudget", async () => {
+  const received = [];
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const bodyText = Buffer.concat(chunks).toString("utf8");
+      const parsed = bodyText ? JSON.parse(bodyText) : null;
+      received.push({ method: req.method, url: req.url, body: parsed });
+      res.writeHead(200, { "content-type": "application/json" });
+      if (req.url && req.url.startsWith("/inbox")) {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            mode: "deterministic_local",
+            pendingApprovals: [
+              {
+                runId: "p12-run-1",
+                status: "suspended",
+                createdAt: "2026-12-20T01:00:00Z",
+                updatedAt: "2026-12-20T01:00:00Z",
+                suspendPayload: {
+                  preparedCount: 1,
+                  interceptedCount: 2,
+                  primaryCategory: "exam_prep_review",
+                  readySummary: ["已备好八年级1班物理考前复习单"],
+                  urgentReminders: [
+                    {
+                      id: "ur-1",
+                      kind: "safety_alert",
+                      title: "实验安全检查提醒",
+                      detail: "实验课前核对器材清单",
+                      dueDate: "2026-12-21",
+                    },
+                  ],
+                  candidateReasons: [
+                    {
+                      id: "cr-1",
+                      sourceId: "cal-1",
+                      category: "exam_prep_review",
+                      title: "物理月考复习",
+                      dueDate: "2026-12-22",
+                      whyNow: "距物理月考仅剩 2 天",
+                      evidence: ["电路错题率偏高"],
+                      urgency: 0.9,
+                      confidence: 0.85,
+                    },
+                  ],
+                  interceptedSummary: [
+                    { id: "ic-1", title: "闲聊消息", reason: "无明确教学动作" },
+                  ],
+                  deferredOverflow: [
+                    {
+                      id: "df-1",
+                      taskKey: "tk-weekly",
+                      category: "weekly_class_brief",
+                      title: "班级周报",
+                      dueDate: "2026-12-25",
+                    },
+                  ],
+                  external_send: false,
+                  fact_write: false,
+                },
+              },
+            ],
+            recentCompleted: [],
+            learnedPreferences: {
+              maxParentOutlineBullets: 3,
+              suppressExamSuggestionsFridayAfternoon: false,
+              dismissedCategories: [],
+              recentFeedbackNotes: [],
+            },
+            styleMemories: [
+              {
+                id: 11,
+                teacherId: "teacher-lin",
+                scope: "exam_prep_review",
+                polarity: "prefer",
+                summary: "物理例题先讲受力分析",
+                sourceFeedback: "物理例题先讲受力分析",
+                decision: "modify",
+                hitCount: 2,
+                className: "八年级1班",
+                subject: "物理",
+                createdAt: "2026-12-20T00:00:00Z",
+                updatedAt: "2026-12-20T00:00:00Z",
+              },
+            ],
+            inboxScope: { className: "八年级1班", subject: "物理", includeAllScopes: false },
+            workspaceAttentionBudget: {
+              maxSurfaceNowPerDay: 6,
+              usedLast24h: 2,
+              remainingLast24h: 4,
+              inQuietHours: false,
+            },
+            predictionCalibration: {
+              totalPredictions: 10,
+              settledCount: 8,
+              meanAbsError: 0.14,
+              hitRatePct: 87.5,
+              byCategory: [
+                { category: "exam_prep_review", settledCount: 5, meanAbsError: 0.12, hitRatePct: 90 },
+              ],
+            },
+            recentTraces: [],
+            external_send: false,
+            fact_write: false,
+          })
+        );
+        return;
+      }
+      res.end(JSON.stringify({ ok: true, status: "success", echo: parsed }));
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const prevUrl = process.env.EDUPI_L5_ENGINE_URL;
+  const prevAuth = process.env.EDUPI_L5_AUTH_TOKEN;
+  const prevDesktopToken = process.env.PI_DESKTOP_API_TOKEN;
+  process.env.EDUPI_L5_ENGINE_URL = `http://127.0.0.1:${port}`;
+  process.env.EDUPI_L5_AUTH_TOKEN = "p12-tok-0123456789abcdef";
+  process.env.PI_DESKTOP_API_TOKEN = "desktop-p12-token-0123456789abcdef";
+  const authHeaders = {
+    "x-pi-desktop-token": "desktop-p12-token-0123456789abcdef",
+    "content-type": "application/json",
+  };
+  const postJson = (body) =>
+    POST(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify(body),
+      })
+    );
+
+  try {
+    // 1. Scoped GET /inbox
+    const scopedGet = await GET(
+      makeRequest(
+        `http://127.0.0.1:30141/api/edupi/l5-engine?className=${encodeURIComponent("八年级1班")}&subject=${encodeURIComponent("物理")}`,
+        { headers: { "x-pi-desktop-token": authHeaders["x-pi-desktop-token"] } }
+      )
+    );
+    assert.equal(scopedGet.status, 200);
+    const inbox = await scopedGet.json();
+    assert.equal(
+      received[0].url,
+      `/inbox?className=${encodeURIComponent("八年级1班")}&subject=${encodeURIComponent("物理")}`
+    );
+    assert.equal(inbox.workspaceAttentionBudget.remainingLast24h, 4);
+    assert.equal(inbox.inboxScope.className, "八年级1班");
+    assert.equal(inbox.pendingApprovals[0].suspendPayload.urgentReminders[0].kind, "safety_alert");
+    assert.equal(inbox.pendingApprovals[0].suspendPayload.deferredOverflow[0].taskKey, "tk-weekly");
+    assert.equal(inbox.styleMemories[0].subject, "物理");
+
+    // 2. permanentMute validation & dismiss-only forwarding
+    assert.equal(
+      (await postJson({ action: "approve", runId: "p12-run-1", decision: "dismiss", permanentMute: "yes" })).status,
+      400
+    );
+    const approveWithMute = await postJson({
+      action: "approve",
+      runId: "p12-run-1",
+      decision: "approve",
+      permanentMute: true,
+    });
+    assert.equal(approveWithMute.status, 200);
+    assert.equal(received.at(-1).body.permanentMute, undefined, "permanentMute must NOT forward on approve");
+
+    const dismissWithMute = await postJson({
+      action: "approve",
+      runId: "p12-run-1",
+      decision: "dismiss",
+      dismissedCategory: "exam_prep_review",
+      permanentMute: true,
+    });
+    assert.equal(dismissWithMute.status, 200);
+    assert.equal(received.at(-1).body.permanentMute, true);
+
+    // 3. manage_preference className & subject validation + forwarding
+    assert.equal(
+      (await postJson({ action: "manage_preference", operation: "upsert", kind: "feedback_note", note: "测试", className: 123 })).status,
+      400
+    );
+    const prefUpsert = await postJson({
+      action: "manage_preference",
+      operation: "upsert",
+      kind: "feedback_note",
+      note: "物理例题先画受力图",
+      className: "八年级1班",
+      subject: "物理",
+    });
+    assert.equal(prefUpsert.status, 200);
+    assert.equal(received.at(-1).body.className, "八年级1班");
+    assert.equal(received.at(-1).body.subject, "物理");
+
+    // 4. record_implicit_feedback className, subject & requestId validation + forwarding
+    assert.equal(
+      (await postJson({ action: "record_implicit_feedback", source: "inline_edit", requestId: "x".repeat(513) })).status,
+      400
+    );
+    const fbOk = await postJson({
+      action: "record_implicit_feedback",
+      source: "inline_edit",
+      category: "exam_prep_review",
+      className: "八年级1班",
+      subject: "物理",
+      requestId: "req-idem-001",
+      runId: "p12-run-1",
+      originalText: "原稿",
+      editedText: "改稿",
+      decision: "modify",
+    });
+    assert.equal(fbOk.status, 200);
+    assert.equal(received.at(-1).body.className, "八年级1班");
+    assert.equal(received.at(-1).body.subject, "物理");
+    assert.equal(received.at(-1).body.requestId, "req-idem-001");
+
+    // 5. manage_chain reset_stage requires stageKey and forwards cleanly
+    assert.equal(
+      (await postJson({ action: "manage_chain", operation: "reset_stage", chainId: "ch-1" })).status,
+      400
+    );
+    const resetOk = await postJson({
+      action: "manage_chain",
+      operation: "reset_stage",
+      chainId: "ch-1",
+      stageKey: "exam_t3_review",
+    });
+    assert.equal(resetOk.status, 200);
+    assert.equal(received.at(-1).url, "/chains");
+    assert.equal(received.at(-1).body.action, "reset_stage");
+    assert.equal(received.at(-1).body.stageKey, "exam_t3_review");
+  } finally {
+    if (prevUrl === undefined) delete process.env.EDUPI_L5_ENGINE_URL;
+    else process.env.EDUPI_L5_ENGINE_URL = prevUrl;
+    if (prevAuth === undefined) delete process.env.EDUPI_L5_AUTH_TOKEN;
+    else process.env.EDUPI_L5_AUTH_TOKEN = prevAuth;
+    if (prevDesktopToken === undefined) delete process.env.PI_DESKTOP_API_TOKEN;
+    else process.env.PI_DESKTOP_API_TOKEN = prevDesktopToken;
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

@@ -8,7 +8,7 @@ import { readEduPiKernel, type EduPiKernelRun, type EduPiKernelState } from "@/l
 import { kernelRunAction, kernelRunDetail, kernelRunTitle, type KernelRunAction, type KernelRunDisplayInput } from "@/lib/edupi-kernel-display";
 import type { Reminder } from "@/lib/edupi-reminder-store";
 import { compareForegroundReminders, dateOnly, isForegroundDate, isReminderForeground, isTaskForeground, shanghaiDate, type ForegroundContext, type ForegroundPolicy } from "@/lib/edupi-foreground";
-import type { L5EngineInboxSnapshot } from "@/lib/edupi-l5-engine-client";
+import type { L5EngineInboxSnapshot, L5InboxScope } from "@/lib/edupi-l5-engine-client";
 import { EduPiListPreview, EduPiPagedRows, useEduPiForegroundPolicy } from "./EduPiForeground";
 import { EduPiL5ReadyInbox, fetchL5InboxAuthorized, notifyUnseenL5PendingRuns } from "./EduPiL5ReadyInbox";
 
@@ -98,6 +98,9 @@ export function EduPiProactiveHub({
   const [l5SurfaceItems, setL5SurfaceItems] = useState<L5SurfaceItem[]>([]);
   const [l5Predictions, setL5Predictions] = useState<Array<{ prediction_id: string; workspace_item_id: string; status: string }>>([]);
   const [l5EngineInbox, setL5EngineInbox] = useState<L5EngineInboxSnapshot | null>(null);
+  const [l5InboxScope, setL5InboxScope] = useState<L5InboxScope | null>(null);
+  const l5InboxScopeRef = useRef<L5InboxScope | null>(null);
+  const l5ScopeEpochRef = useRef(0);
   const visibleL5Items = Array.isArray(l5SurfaceItems) ? l5SurfaceItems : [];
   const connectedL5Inbox = l5EngineInbox && typeof l5EngineInbox === "object" && l5EngineInbox.connected ? l5EngineInbox : null;
   const l5EnginePendingCount = Array.isArray(connectedL5Inbox?.pendingApprovals) ? connectedL5Inbox.pendingApprovals.length : 0;
@@ -107,13 +110,15 @@ export function EduPiProactiveHub({
 
   const load = useCallback(async (signal?: AbortSignal, showLoading = false) => {
     if (showLoading && !hasLoadedRef.current) setLoading(true);
+    const loadScopeEpoch = l5ScopeEpochRef.current;
+    const queryScope: L5InboxScope = l5InboxScopeRef.current ?? { includeAllScopes: true };
     try {
       const [nextKernel, reminderResult, workspaceResult, l5Result, l5EngineResult] = await Promise.all([
         readEduPiKernel(signal),
         fetch("/api/edupi/reminders", { cache: "no-store", signal }).then(async (response) => response.ok ? await response.json() as { items?: Reminder[] } : null).catch(() => null),
         fetch("/api/edupi/workspace", { cache: "no-store", signal }).then(async response => response.ok ? await response.json() as { data?: EducationContract } : null).catch(() => null),
         fetch("/api/edupi/l5-workspace", { cache: "no-store", signal }).then(async response => response.ok ? await response.json() as L5HubPayload : null).catch(() => null),
-        fetchL5InboxAuthorized(signal),
+        fetchL5InboxAuthorized(signal, queryScope),
       ]);
       if (signal?.aborted) return;
       hasLoadedRef.current = true;
@@ -125,7 +130,9 @@ export function EduPiProactiveHub({
         : [];
       setL5SurfaceItems(surfaced);
       setL5Predictions(Array.isArray(l5Result?.predictions) ? l5Result.predictions : []);
-      setL5EngineInbox(l5EngineResult);
+      if (loadScopeEpoch === l5ScopeEpochRef.current) {
+        setL5EngineInbox(l5EngineResult);
+      }
       if (l5EngineResult?.connected) {
         void notifyUnseenL5PendingRuns(l5EngineResult);
       }
@@ -258,6 +265,12 @@ export function EduPiProactiveHub({
           <EduPiL5ReadyInbox
             open={open}
             inbox={connectedL5Inbox}
+            selectedScope={l5InboxScope}
+            onScopeChange={(nextScope) => {
+              l5ScopeEpochRef.current += 1;
+              l5InboxScopeRef.current = nextScope;
+              setL5InboxScope(nextScope);
+            }}
             onInboxChange={setL5EngineInbox}
             onContinueInChat={
               onContinueInChat

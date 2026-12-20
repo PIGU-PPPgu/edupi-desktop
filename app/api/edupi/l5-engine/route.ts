@@ -656,6 +656,22 @@ function buildSanitizedInboxSnapshot(
   return sanitizedInbox;
 }
 
+function parseInboxScopeQuery(url: URL): {
+  className?: string;
+  subject?: string;
+  includeAllScopes?: boolean;
+} {
+  const className = optString(url.searchParams.get("className"), 48);
+  const subject = optString(url.searchParams.get("subject"), 32);
+  const rawAll = url.searchParams.get("includeAllScopes");
+  const includeAllScopes = rawAll === "1" || rawAll === "true";
+  return {
+    ...(className ? { className } : {}),
+    ...(subject ? { subject } : {}),
+    ...(includeAllScopes ? { includeAllScopes: true } : {}),
+  };
+}
+
 function computeInboxStreamSignature(inbox: L5EngineInboxSnapshot): string {
   return JSON.stringify({
     c: inbox.connected,
@@ -663,10 +679,34 @@ function computeInboxStreamSignature(inbox: L5EngineInboxSnapshot): string {
     at: inbox.lastCycleAt ?? null,
     err: inbox.lastError ?? null,
     inf: Boolean(inbox.inFlight),
-    p: Array.isArray(inbox.pendingApprovals) ? inbox.pendingApprovals.map((x) => x.runId) : [],
+    p: Array.isArray(inbox.pendingApprovals)
+      ? inbox.pendingApprovals.map((x) => {
+          const u = Array.isArray(x.suspendPayload?.urgentReminders)
+            ? x.suspendPayload!.urgentReminders.map((ur) => ur.id).join(",")
+            : "";
+          const ov = Array.isArray(x.suspendPayload?.deferredOverflow)
+            ? x.suspendPayload!.deferredOverflow.length
+            : 0;
+          return `${x.runId}:${u}:${ov}:${x.suspendPayload?.redactedDeletedStudent ? "1" : "0"}`;
+        })
+      : [],
     sp: Array.isArray(inbox.skillProposals) ? inbox.skillProposals.map((x) => `${x.proposalId}:${x.status}`) : [],
-    sm: Array.isArray(inbox.styleMemories) ? inbox.styleMemories.length : 0,
-    ch: Array.isArray(inbox.activeChains) ? inbox.activeChains.map((x) => `${x.chainId}:${x.completedStages}`) : [],
+    sm: Array.isArray(inbox.styleMemories) ? inbox.styleMemories.map((m) => `${m.id}:${m.hitCount}`) : [],
+    ch: Array.isArray(inbox.activeChains)
+      ? inbox.activeChains.map(
+          (x) =>
+            `${x.chainId}:${x.completedStages}:${(x.stages || []).map((st) => `${st.stageKey}=${st.status}`).join(",")}`
+        )
+      : [],
+    ab: inbox.workspaceAttentionBudget
+      ? `${inbox.workspaceAttentionBudget.usedLast24h}/${inbox.workspaceAttentionBudget.maxSurfaceNowPerDay}/${inbox.workspaceAttentionBudget.remainingLast24h}`
+      : null,
+    cal: inbox.predictionCalibration
+      ? `${inbox.predictionCalibration.totalPredictions}:${inbox.predictionCalibration.settledCount}`
+      : null,
+    sc: inbox.inboxScope
+      ? `${inbox.inboxScope.className ?? ""}|${inbox.inboxScope.subject ?? ""}|${inbox.inboxScope.includeAllScopes ? "1" : "0"}`
+      : null,
   });
 }
 
@@ -863,6 +903,7 @@ export async function GET(request: Request) {
     }
 
     const resolved = resolveAutoSupervisedL5Config();
+    const inboxScopeQuery = parseInboxScopeQuery(url);
 
     // Lightweight SSE push stream (`GET /api/edupi/l5-engine?stream=1`):
     // Recover any offline-spooled Desktop perception events whenever the daemon is live
@@ -928,6 +969,7 @@ export async function GET(request: Request) {
                 baseUrl: target.baseUrl,
                 authToken: target.authToken,
                 signal: request.signal,
+                ...inboxScopeQuery,
               });
               if (closed || request.signal.aborted) return;
               const snap = buildSanitizedInboxSnapshot(rawInbox, resolved);
@@ -976,7 +1018,7 @@ export async function GET(request: Request) {
       return new NextResponse(stream, { status: 200, headers: sseHeaders });
     }
 
-    const inbox = await fetchL5EngineInbox(clientOpts);
+    const inbox = await fetchL5EngineInbox({ ...clientOpts, ...inboxScopeQuery });
     const sanitizedInbox = buildSanitizedInboxSnapshot(inbox, resolved);
     await autoCommitEligibleBackgroundRuns({
       request,
@@ -1065,6 +1107,19 @@ export async function POST(request: Request) {
       const dismissedCategory = optString(body.dismissedCategory, 80);
       const rewrite = typeof body.rewrite === "boolean" ? body.rewrite : undefined;
       const renderDocx = typeof body.renderDocx === "boolean" ? body.renderDocx : undefined;
+      if (body.permanentMute !== undefined && typeof body.permanentMute !== "boolean") {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "permanentMute 必须为布尔值",
+            external_send: false,
+            fact_write: false,
+          },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      const permanentMute =
+        decision === "dismiss" && body.permanentMute === true ? true : undefined;
       const result = await postL5EngineAction(
         "/approve",
         {
@@ -1072,6 +1127,7 @@ export async function POST(request: Request) {
           decision,
           feedback,
           ...(dismissedCategory ? { dismissedCategory } : {}),
+          ...(permanentMute ? { permanentMute: true } : {}),
           ...(rewrite !== undefined ? { rewrite } : {}),
           ...(renderDocx !== undefined ? { renderDocx } : {}),
         },
@@ -1365,6 +1421,14 @@ export async function POST(request: Request) {
           { ok: false, error, external_send: false, fact_write: false },
           { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
         );
+      if (body.className !== undefined && body.className !== null && typeof body.className !== "string") {
+        return badReq("无效的班级范围");
+      }
+      if (body.subject !== undefined && body.subject !== null && typeof body.subject !== "string") {
+        return badReq("无效的学科范围");
+      }
+      const prefClassName = optString(body.className, 48);
+      const prefSubject = optString(body.subject, 32);
 
       if (operation === "upsert") {
         const kind = optString(body.kind, 64);
@@ -1450,6 +1514,8 @@ export async function POST(request: Request) {
             ...(value !== undefined ? { value } : {}),
             ...(scope ? { scope } : {}),
             ...(rawNote ? { note: rawNote } : {}),
+            ...(prefClassName ? { className: prefClassName } : {}),
+            ...(prefSubject ? { subject: prefSubject } : {}),
           },
           clientOpts
         );
@@ -1502,6 +1568,8 @@ export async function POST(request: Request) {
             ...(memoryId !== undefined ? { memoryId } : {}),
             ...(prefKey ? { prefKey } : {}),
             ...(prefValue ? { prefValue } : {}),
+            ...(prefClassName ? { className: prefClassName } : {}),
+            ...(prefSubject ? { subject: prefSubject } : {}),
           },
           clientOpts
         );
@@ -1520,7 +1588,12 @@ export async function POST(request: Request) {
         }
         const result = await postL5EngineAction(
           "/preferences",
-          { action: "restore_category", category },
+          {
+            action: "restore_category",
+            category,
+            ...(prefClassName ? { className: prefClassName } : {}),
+            ...(prefSubject ? { subject: prefSubject } : {}),
+          },
           clientOpts
         );
         return NextResponse.json(result.body, {
@@ -1929,6 +2002,29 @@ export async function POST(request: Request) {
           { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
         );
       }
+      if (body.className !== undefined && body.className !== null && typeof body.className !== "string") {
+        return NextResponse.json(
+          { ok: false, error: "无效的班级范围", external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      if (body.subject !== undefined && body.subject !== null && typeof body.subject !== "string") {
+        return NextResponse.json(
+          { ok: false, error: "无效的学科范围", external_send: false, fact_write: false },
+          { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      if (body.requestId !== undefined && body.requestId !== null) {
+        if (typeof body.requestId !== "string" || body.requestId.trim().length > 512) {
+          return NextResponse.json(
+            { ok: false, error: "无效的幂等请求标识 requestId", external_send: false, fact_write: false },
+            { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+          );
+        }
+      }
+      const fbClassName = optString(body.className, 48);
+      const fbSubject = optString(body.subject, 32);
+      const requestId = optString(body.requestId, 512);
       const runId = optString(body.runId, 120);
       const originalText = optString(body.originalText, 4000);
       const editedText = optString(body.editedText, 4000);
@@ -1938,6 +2034,9 @@ export async function POST(request: Request) {
         {
           source,
           ...(rawCat ? { category: rawCat } : {}),
+          ...(fbClassName ? { className: fbClassName } : {}),
+          ...(fbSubject ? { subject: fbSubject } : {}),
+          ...(requestId ? { requestId } : {}),
           ...(runId ? { runId } : {}),
           ...(originalText ? { originalText } : {}),
           ...(editedText ? { editedText } : {}),

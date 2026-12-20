@@ -170,6 +170,9 @@ export function DashboardView({ data, context, kernelState, runningAgentCount, o
       variant="dashboard"
       open={true}
       inbox={null}
+      defaultClassName={context?.classes?.[0] || null}
+      defaultClassNames={Array.isArray(context?.classes) ? context.classes : null}
+      defaultSubject={context?.subject || null}
       onContinueInChat={(prompt) => onStartAgent(prompt, "replace")}
       onOpenTask={(taskId) => {
         const found = data.tasks.find((item) => item.id === taskId);
