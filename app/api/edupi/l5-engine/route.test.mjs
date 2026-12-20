@@ -1259,3 +1259,100 @@ test("Phase 12: forwards scoped /inbox query, permanentMute on dismiss only, cla
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test("PR #646 Codex P1 regression: GET /api/edupi/l5-engine strips explainability, urgentReminders, drafts & summary on redactedDeletedStudent payloads", async () => {
+  const server = http.createServer((req, res) => {
+    if (req.method === "GET" && (req.url || "").startsWith("/inbox")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          connected: true,
+          pendingApprovals: [
+            {
+              runId: "r-redacted-1",
+              status: "suspended",
+              createdAt: "2026-12-20T00:00:00Z",
+              updatedAt: "2026-12-20T00:00:00Z",
+              suspendPayload: {
+                redactedDeletedStudent: true,
+                readySummary: ["已删学生赵转出旧草稿"],
+                urgentReminders: [{ id: "u1", kind: "safety_alert", title: "赵转出", detail: "详情" }],
+                candidateReasons: [{ id: "c1", sourceId: "s", category: "parent_dm_reply", title: "赵转出", dueDate: "2026-12-21", whyNow: "赵转出退步", evidence: ["赵转出"], urgency: 0.9, confidence: 0.9 }],
+                interceptedSummary: [{ id: "i1", title: "赵转出", reason: "噪音" }],
+                deferredOverflow: [{ id: "d1", taskKey: "t", category: "lesson_prep", title: "赵转出", dueDate: "2026-12-22" }],
+                copyableDrafts: [{ id: "dr1", category: "parent_dm_reply", label: "赵转出", text: "赵转出家长您好", external_send: false }],
+                readyPackDocxPath: "/tmp/ready-packs/leak.docx",
+                external_send: false,
+                fact_write: false,
+              },
+            },
+          ],
+          recentCompleted: [
+            {
+              runId: "r-redacted-2",
+              status: "success",
+              createdAt: "2026-12-19T00:00:00Z",
+              updatedAt: "2026-12-19T00:00:00Z",
+              output: {
+                redactedDeletedStudent: true,
+                urgentReminders: [{ id: "u2", kind: "safety_alert", title: "赵转出历史", detail: "详情" }],
+                readyPackDocxPath: "/tmp/ready-packs/leak2.docx",
+                external_send: false,
+                fact_write: false,
+              },
+            },
+          ],
+          learnedPreferences: {
+            maxParentOutlineBullets: null,
+            suppressExamSuggestionsFridayAfternoon: false,
+            dismissedCategories: [],
+            recentFeedbackNotes: [],
+          },
+          recentTraces: [],
+          external_send: false,
+          fact_write: false,
+        })
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const prevUrl = process.env.EDUPI_L5_ENGINE_URL;
+  const prevAuth = process.env.EDUPI_L5_AUTH_TOKEN;
+  const prevDesktopToken = process.env.PI_DESKTOP_API_TOKEN;
+  process.env.EDUPI_L5_ENGINE_URL = `http://127.0.0.1:${port}`;
+  process.env.EDUPI_L5_AUTH_TOKEN = "p1-red-tok-0123456789abcdef";
+  process.env.PI_DESKTOP_API_TOKEN = "desktop-p1-red-token-0123456789abcdef";
+
+  try {
+    const res = await GET(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+        headers: { "x-pi-desktop-token": "desktop-p1-red-token-0123456789abcdef" },
+      })
+    );
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    const serialized = JSON.stringify(json);
+    assert.equal(serialized.includes("赵转出"), false, "route must strip all leaked deleted-student fields");
+    assert.equal(json.pendingApprovals[0].suspendPayload.redactedDeletedStudent, true);
+    assert.equal(json.pendingApprovals[0].suspendPayload.candidateReasons, undefined);
+    assert.equal(json.pendingApprovals[0].suspendPayload.urgentReminders, undefined);
+    assert.equal(json.pendingApprovals[0].suspendPayload.copyableDrafts, undefined);
+    assert.equal(json.pendingApprovals[0].suspendPayload.readyPackDocxPath, null);
+    assert.equal(json.recentCompleted[0].output.urgentReminders, undefined);
+    assert.equal(json.recentCompleted[0].output.readyPackDocxPath, null);
+  } finally {
+    if (prevUrl === undefined) delete process.env.EDUPI_L5_ENGINE_URL;
+    else process.env.EDUPI_L5_ENGINE_URL = prevUrl;
+    if (prevAuth === undefined) delete process.env.EDUPI_L5_AUTH_TOKEN;
+    else process.env.EDUPI_L5_AUTH_TOKEN = prevAuth;
+    if (prevDesktopToken === undefined) delete process.env.PI_DESKTOP_API_TOKEN;
+    else process.env.PI_DESKTOP_API_TOKEN = prevDesktopToken;
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

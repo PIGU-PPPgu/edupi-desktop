@@ -109,10 +109,33 @@ function sanitizeSingleSkillProposalForResponse(raw: unknown): unknown {
   return arr[0];
 }
 
+const REDACTED_DELETED_STUDENT_SUMMARY =
+  "该历史运行涉及已删除学生，为保护隐私已隐藏详细内容";
+
 function sanitizeSuspendPayloadArtifacts(
   sp: Record<string, unknown>,
   allowedDir: string | null
 ): Record<string, unknown> {
+  if (sp.redactedDeletedStudent === true) {
+    return {
+      workflowNotice: "",
+      teacherId: typeof sp.teacherId === "string" ? sp.teacherId : "",
+      preparedCount: 0,
+      interceptedCount: 0,
+      readyPackDocxPath: null,
+      readyPackPptxPath: null,
+      readyPackXlsxPath: null,
+      readyPackMarkdownPath: null,
+      docxVerified: false,
+      gvrVerified: false,
+      redactedDeletedStudent: true,
+      status: "redacted_deleted_student",
+      readySummary: REDACTED_DELETED_STUDENT_SUMMARY,
+      studentOutlineBulletCounts: {},
+      external_send: false,
+      fact_write: false,
+    };
+  }
   return {
     ...sp,
     readyPackDocxPath: sanitizeArtifactPath(
@@ -363,29 +386,10 @@ function sanitizeInboxArtifacts(
       item.suspendPayload
         ? {
             ...item,
-            suspendPayload: {
-              ...item.suspendPayload,
-              readyPackDocxPath: sanitizeArtifactPath(
-                item.suspendPayload.readyPackDocxPath,
-                ".docx",
-                allowedReadyPacksDir
-              ),
-              readyPackPptxPath: sanitizeArtifactPath(
-                item.suspendPayload.readyPackPptxPath,
-                ".pptx",
-                allowedReadyPacksDir
-              ),
-              readyPackXlsxPath: sanitizeArtifactPath(
-                item.suspendPayload.readyPackXlsxPath,
-                ".xlsx",
-                allowedReadyPacksDir
-              ),
-              readyPackMarkdownPath: sanitizeArtifactPath(
-                item.suspendPayload.readyPackMarkdownPath,
-                ".md",
-                allowedReadyPacksDir
-              ),
-            },
+            suspendPayload: sanitizeSuspendPayloadArtifacts(
+              item.suspendPayload as unknown as Record<string, unknown>,
+              allowedReadyPacksDir
+            ) as unknown as typeof item.suspendPayload,
           }
         : item
     ),
@@ -393,29 +397,40 @@ function sanitizeInboxArtifacts(
       item.output
         ? {
             ...item,
-            output: {
-              ...item.output,
-              readyPackDocxPath: sanitizeArtifactPath(
-                item.output.readyPackDocxPath,
-                ".docx",
-                allowedReadyPacksDir
-              ),
-              readyPackPptxPath: sanitizeArtifactPath(
-                item.output.readyPackPptxPath,
-                ".pptx",
-                allowedReadyPacksDir
-              ),
-              readyPackXlsxPath: sanitizeArtifactPath(
-                item.output.readyPackXlsxPath,
-                ".xlsx",
-                allowedReadyPacksDir
-              ),
-              readyPackMarkdownPath: sanitizeArtifactPath(
-                item.output.readyPackMarkdownPath,
-                ".md",
-                allowedReadyPacksDir
-              ),
-            },
+            output: (item.output as unknown as Record<string, unknown>).redactedDeletedStudent === true
+              ? ({
+                  redactedDeletedStudent: true,
+                  status: "redacted_deleted_student",
+                  readyPackDocxPath: null,
+                  readyPackPptxPath: null,
+                  readyPackXlsxPath: null,
+                  readyPackMarkdownPath: null,
+                  external_send: false,
+                  fact_write: false,
+                } as unknown as typeof item.output)
+              : {
+                  ...item.output,
+                  readyPackDocxPath: sanitizeArtifactPath(
+                    item.output.readyPackDocxPath,
+                    ".docx",
+                    allowedReadyPacksDir
+                  ),
+                  readyPackPptxPath: sanitizeArtifactPath(
+                    item.output.readyPackPptxPath,
+                    ".pptx",
+                    allowedReadyPacksDir
+                  ),
+                  readyPackXlsxPath: sanitizeArtifactPath(
+                    item.output.readyPackXlsxPath,
+                    ".xlsx",
+                    allowedReadyPacksDir
+                  ),
+                  readyPackMarkdownPath: sanitizeArtifactPath(
+                    item.output.readyPackMarkdownPath,
+                    ".md",
+                    allowedReadyPacksDir
+                  ),
+                },
           }
         : item
     ),

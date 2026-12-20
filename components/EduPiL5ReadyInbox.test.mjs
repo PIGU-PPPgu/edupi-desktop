@@ -1864,3 +1864,65 @@ test("Phase 12 Codex R2 regression: notifyUnseenL5PendingRuns handles non-string
   assert.equal(notified.length, 1);
   assert.ok(notified[0].body.includes("有 1 项主动备货等待确认"));
 });
+
+test("PR #646 Codex P1 regression: redactedDeletedStudent strictly suppresses explainability, urgentReminders, drafts, and raw summary leaks", () => {
+  const leakyRedactedInbox = sampleInbox({
+    pendingApprovals: [
+      {
+        runId: "l5-redacted-leaky",
+        status: "suspended",
+        createdAt: "2026-12-20T01:00:00Z",
+        updatedAt: "2026-12-20T01:00:00Z",
+        suspendPayload: {
+          workflowNotice: "已删学生赵转出旧通知",
+          teacherId: "teacher-lin",
+          preparedCount: 1,
+          interceptedCount: 1,
+          readyPackDocxPath: "/tmp/ready-packs/pack-leak.docx",
+          docxVerified: true,
+          gvrVerified: false,
+          redactedDeletedStudent: true,
+          readySummary: ["已删学生赵转出成绩退步"],
+          urgentReminders: [
+            { id: "ur-leak", kind: "safety_alert", title: "赵转出安全记录", detail: "赵转出详情" },
+          ],
+          candidateReasons: [
+            {
+              id: "cr-leak",
+              sourceId: "src-1",
+              category: "parent_dm_reply",
+              title: "赵转出家长来信",
+              dueDate: "2026-12-21",
+              whyNow: "赵转出退步15分需联系",
+              evidence: ["赵转出月考记录"],
+              urgency: 0.9,
+              confidence: 0.9,
+            },
+          ],
+          interceptedSummary: [{ id: "ic-leak", title: "赵转出群消息", reason: "已拦截" }],
+          deferredOverflow: [{ id: "df-leak", taskKey: "tk", category: "lesson_prep", title: "赵转出跟进", dueDate: "2026-12-22" }],
+          copyableDrafts: [
+            { id: "dm-leak", category: "parent_dm_reply", label: "回复赵转出家长", text: "赵转出家长您好", external_send: false },
+          ],
+          studentOutlineBulletCounts: {},
+          external_send: false,
+          fact_write: false,
+        },
+      },
+    ],
+  });
+  assert.equal(collectL5UrgentReminders(leakyRedactedInbox).length, 0);
+  assert.equal(summarizeL5CardExplainability(leakyRedactedInbox.pendingApprovals[0].suspendPayload).totalCount, 0);
+  const html = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, {
+      open: true,
+      variant: "dashboard",
+      inbox: leakyRedactedInbox,
+      onContinueInChat: () => {},
+    })
+  );
+  assert.ok(html.includes("隐私脱敏（已删学生）"));
+  assert.ok(!html.includes("赵转出"), "redactedDeletedStudent card must never render any leaked deleted-student text");
+  assert.ok(!html.includes("推荐时机"), "redactedDeletedStudent card must suppress VoI explainability");
+  assert.ok(!html.includes("决策依据与顺延"), "redactedDeletedStudent card must suppress explainability drawer");
+});

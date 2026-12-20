@@ -278,9 +278,15 @@ export function collectL5UrgentReminders(
     }
   };
   for (const pending of Array.isArray(inbox.pendingApprovals) ? inbox.pendingApprovals : []) {
+    if (pending.suspendPayload?.redactedDeletedStudent === true) continue;
     pushList(pending.suspendPayload?.urgentReminders);
   }
-  if (out.length === 0 && Array.isArray(inbox.recentCompleted) && inbox.recentCompleted[0]?.output) {
+  if (
+    out.length === 0 &&
+    Array.isArray(inbox.recentCompleted) &&
+    inbox.recentCompleted[0]?.output &&
+    (inbox.recentCompleted[0].output as unknown as Record<string, unknown>).redactedDeletedStudent !== true
+  ) {
     pushList(inbox.recentCompleted[0].output.urgentReminders);
   }
   return out.slice(0, 8);
@@ -385,6 +391,15 @@ export function summarizeL5CardExplainability(
   totalCount: number;
   leadReason: L5CandidateReasonItem | null;
 } {
+  if (!payload || payload.redactedDeletedStudent === true) {
+    return {
+      candidateReasons: [],
+      interceptedSummary: [],
+      deferredOverflow: [],
+      totalCount: 0,
+      leadReason: null,
+    };
+  }
   const candidateReasons = Array.isArray(payload?.candidateReasons)
     ? payload!.candidateReasons
         .filter(
@@ -3099,60 +3114,64 @@ export function EduPiL5ReadyInbox({
         <div className="edupi-l5-ready__list">
           {pending.map((item) => {
             const payload = item.suspendPayload;
+            const isRedactedDeleted = Boolean(payload?.redactedDeletedStudent);
             const safeWorkflowNotice =
               typeof payload?.workflowNotice === "string" && payload.workflowNotice.trim()
                 ? payload.workflowNotice.trim()
                 : "已备好待确认事项";
-            const summaryLines = normalizeL5ReadySummaryLines(
-              payload?.readySummary,
-              safeWorkflowNotice
-            );
-            const isRedactedDeleted = Boolean(payload?.redactedDeletedStudent);
-            const explainability = summarizeL5CardExplainability(payload);
-            const isExplainOpen = expandedExplainRunId === item.runId;
-            const costLabel = formatL5CostLabel(payload?.tokenSummary);
-            const bulletLabel = formatL5BulletSummary(payload?.studentOutlineBulletCounts);
-            const mathBadge = formatL5MathVerificationBadge(payload?.mathVerification);
-            const reviewBadge = formatL5ReviewVerdictBadge(payload?.reviewReport);
-            const cardChain = Array.isArray(payload?.linkedChains)
-              ? payload.linkedChains.find((c) => c && c.status === "active") ?? null
-              : null;
+            const summaryLines = isRedactedDeleted
+              ? ["该历史运行涉及已删除学生，为保护隐私已隐藏详细内容"]
+              : normalizeL5ReadySummaryLines(payload?.readySummary, safeWorkflowNotice);
+            const explainability = summarizeL5CardExplainability(isRedactedDeleted ? null : payload);
+            const isExplainOpen = !isRedactedDeleted && expandedExplainRunId === item.runId;
+            const costLabel = isRedactedDeleted ? null : formatL5CostLabel(payload?.tokenSummary);
+            const bulletLabel = isRedactedDeleted ? null : formatL5BulletSummary(payload?.studentOutlineBulletCounts);
+            const mathBadge = isRedactedDeleted ? null : formatL5MathVerificationBadge(payload?.mathVerification);
+            const reviewBadge = isRedactedDeleted ? null : formatL5ReviewVerdictBadge(payload?.reviewReport);
+            const cardChain =
+              !isRedactedDeleted && Array.isArray(payload?.linkedChains)
+                ? payload.linkedChains.find((c) => c && c.status === "active") ?? null
+                : null;
             const cardChainLine = formatL5ChainSummaryLine(cardChain);
-            const appliedSkills = Array.isArray(payload?.appliedSkills)
-              ? payload.appliedSkills
-                  .filter((s) => s && typeof s.id === "string" && typeof s.title === "string")
-                  .slice(0, 3)
-              : [];
-            const questionBankHints = Array.isArray(payload?.questionBankHints)
-              ? payload.questionBankHints
-                  .filter((h) => h && typeof h.topic === "string" && typeof h.title === "string")
-                  .slice(0, 6)
-              : [];
+            const appliedSkills =
+              !isRedactedDeleted && Array.isArray(payload?.appliedSkills)
+                ? payload.appliedSkills
+                    .filter((s) => s && typeof s.id === "string" && typeof s.title === "string")
+                    .slice(0, 3)
+                : [];
+            const questionBankHints =
+              !isRedactedDeleted && Array.isArray(payload?.questionBankHints)
+                ? payload.questionBankHints
+                    .filter((h) => h && typeof h.topic === "string" && typeof h.title === "string")
+                    .slice(0, 6)
+                : [];
             const isEditing = editingRunId === item.runId;
             const isItemBusy = Boolean(busyKey);
 
-            const deliverableTypes = Array.isArray(payload?.deliverableTypes)
-              ? Array.from(
-                  new Set(
-                    payload.deliverableTypes.filter(
-                      (cat): cat is string => typeof cat === "string" && cat.trim().length > 0
+            const deliverableTypes =
+              !isRedactedDeleted && Array.isArray(payload?.deliverableTypes)
+                ? Array.from(
+                    new Set(
+                      payload.deliverableTypes.filter(
+                        (cat): cat is string => typeof cat === "string" && cat.trim().length > 0
+                      )
                     )
-                  )
-                ).slice(0, 6)
-              : [];
-            const copyableDrafts = Array.isArray(payload?.copyableDrafts)
-              ? payload.copyableDrafts
-                  .filter(
-                    (d): d is L5CopyableDraftItem =>
-                      Boolean(d) &&
-                      typeof d.id === "string" &&
-                      d.id.length > 0 &&
-                      typeof d.label === "string" &&
-                      typeof d.text === "string" &&
-                      d.text.length > 0
-                  )
-                  .slice(0, 6)
-              : [];
+                  ).slice(0, 6)
+                : [];
+            const copyableDrafts =
+              !isRedactedDeleted && Array.isArray(payload?.copyableDrafts)
+                ? payload.copyableDrafts
+                    .filter(
+                      (d): d is L5CopyableDraftItem =>
+                        Boolean(d) &&
+                        typeof d.id === "string" &&
+                        d.id.length > 0 &&
+                        typeof d.label === "string" &&
+                        typeof d.text === "string" &&
+                        d.text.length > 0
+                    )
+                    .slice(0, 6)
+                : [];
 
             return (
               <article key={item.runId} className="edupi-l5-ready__card" data-run-id={item.runId}>
@@ -3347,11 +3366,12 @@ export function EduPiL5ReadyInbox({
                   </div>
                 ) : null}
 
-                {payload?.readyPackMarkdownPath ||
-                payload?.readyPackDocxPath ||
-                payload?.readyPackPptxPath ||
-                payload?.readyPackXlsxPath ||
-                copyableDrafts.length > 0 ? (
+                {!isRedactedDeleted &&
+                (payload?.readyPackMarkdownPath ||
+                  payload?.readyPackDocxPath ||
+                  payload?.readyPackPptxPath ||
+                  payload?.readyPackXlsxPath ||
+                  copyableDrafts.length > 0) ? (
                   <div className="edupi-l5-ready__artifacts">
                     {payload?.readyPackMarkdownPath ? (
                       <button
