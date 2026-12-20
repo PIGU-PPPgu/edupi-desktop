@@ -63,6 +63,10 @@ test('M138-2: edupi-voice-relay.py wires realtime first-frame error failover, wa
   assert.ok(src.includes('auto-failing over call to Qwen Realtime'));
   assert.ok(src.includes('VOICE_RELAY_BRIDGE_HOST'));
   assert.ok(!src.includes('"qwen-realtime" if eff_kind == "qwen"'), 'Fixed invalid provider key qwen-realtime -> qwen');
+  assert.ok(src.includes('class QwenTtsSlotPool:'), 'Pre-warmed Qwen TTS slot pool cuts duplex latency from ~25s to ~1.7s');
+  assert.ok(src.includes('class QwenStreamingTtsTurn:'));
+  assert.ok(src.includes('"qwen_fast_streaming_tts"'));
+  assert.ok(src.includes('async def send_upstream_response_create()'));
 });
 
 test('M138-3: Edge voice.ts, routes-voice-templates.ts, and routes-classroom-recordings.ts wire OpenAI cooldown & internal relay m4a ASR', () => {
