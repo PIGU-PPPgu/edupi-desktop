@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+
+test('M138-1: edupi-voice-relay.py compiles cleanly and OpenAI quota circuit-breaker auto-routes to Qwen', () => {
+  const pyOut = execFileSync(
+    'python3',
+    [
+      '-c',
+      `
+import importlib.util, py_compile, struct, math, json
+py_compile.compile(${JSON.stringify(path.join(ROOT, 'scripts/edupi-voice-relay.py'))}, doraise=True)
+spec = importlib.util.spec_from_file_location('vr', ${JSON.stringify(path.join(ROOT, 'scripts/edupi-voice-relay.py'))})
+vr = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vr)
+
+assert vr.is_openai_quota_error('insufficient_quota credit_balance_exhausted')
+assert vr.is_openai_quota_error('OpenAI ASR HTTP 429: too low')
+assert not vr.is_openai_quota_error('connection reset by peer')
+
+cfg = {'OPENAI_REALTIME_API_KEY': 'sk-test-oai', 'QWEN_AUDIO_API_KEY': 'sk-test-qwen'}
+# Before cooldown: openai-mini stays openai-mini
+assert vr.resolve_provider_and_voice(cfg, 'openai-mini', 'coral') == ('openai-mini', 'openai', 'coral')
+# After marking quota exhausted: openai-mini transparently routes to qwen + longanqian!
+vr.mark_openai_quota_exhausted('credit_balance_exhausted')
+assert vr.is_openai_server_key_cooling_down() is True
+assert vr.resolve_provider_and_voice(cfg, 'openai-mini', 'coral') == ('qwen', 'qwen', 'longanqian')
+assert vr.resolve_provider_and_voice(cfg, 'openai-pro', 'marin') == ('qwen', 'qwen', 'longanqian')
+
+# Pure-Python WAV downmix & 48kHz -> 16kHz resample sanity check
+n_frames = 4800 # 0.1s at 48kHz stereo
+stereo = []
+for i in range(n_frames):
+    val = int(12000 * math.sin(2 * math.pi * 440 * i / 48000))
+    stereo.extend([val, val])
+pcm_stereo = struct.pack('<' + 'h' * len(stereo), *stereo)
+wav48 = vr.wrap_pcm16_as_wav(pcm_stereo, sample_rate=48000, channels=2)
+pcm16 = vr._wav_to_pcm16_16k_pure(wav48)
+assert abs(len(pcm16) - 3200) <= 8, f'Expected ~3200 bytes for 0.1s 16k mono, got {len(pcm16)}'
+assert vr._detect_compressed_ext(b'\\x00\\x00\\x00\\x1cftypM4A ', 'm4a') == 'm4a'
+assert vr._detect_compressed_ext(wav48, 'wav') is None
+print(json.dumps({'ok': True, 'pcm16_len': len(pcm16)}))
+`,
+    ],
+    { encoding: 'utf8' },
+  );
+  const parsed = JSON.parse(pyOut.trim().split('\n').pop());
+  assert.equal(parsed.ok, true);
+});
+
+test('M138-2: edupi-voice-relay.py wires realtime first-frame error failover, walkie-talkie Qwen ASR/LLM, and guarded /internal-asr', () => {
+  const src = read('scripts/edupi-voice-relay.py');
+  assert.ok(src.includes('if http_method == "POST" and http_path.endswith("/internal-asr"):'));
+  assert.ok(src.includes('hmac.compare_digest(svc_expected, svc_given)'));
+  assert.ok(src.includes('headers.get("x-forwarded-for")'));
+  assert.ok(src.includes('transcribe_audio_qwen_realtime_sync'));
+  assert.ok(src.includes('qwen3.8-flash'));
+  assert.ok(src.includes('auto-failing over call to Qwen Realtime'));
+  assert.ok(src.includes('VOICE_RELAY_BRIDGE_HOST'));
+  assert.ok(!src.includes('"qwen-realtime" if eff_kind == "qwen"'), 'Fixed invalid provider key qwen-realtime -> qwen');
+  assert.ok(src.includes('class QwenTtsSlotPool:'), 'Pre-warmed Qwen TTS slot pool cuts duplex latency from ~25s to ~1.7s');
+  assert.ok(src.includes('class QwenStreamingTtsTurn:'));
+  assert.ok(src.includes('"qwen_fast_streaming_tts"'));
+  assert.ok(src.includes('async def send_upstream_response_create()'));
+});
+
+test('M138-3: Edge voice.ts, routes-voice-templates.ts, and routes-classroom-recordings.ts wire OpenAI cooldown & internal relay m4a ASR', () => {
+  const voiceSrc = read('supabase/functions/edupi-mobile-chat/voice.ts');
+  assert.ok(voiceSrc.includes('isOpenAiServerVoiceCoolingDown'));
+  assert.ok(voiceSrc.includes('markOpenAiServerVoiceQuotaExhausted'));
+  assert.ok(voiceSrc.includes('/voice-realtime/internal-asr'));
+  assert.ok(voiceSrc.includes('X-EduPi-Service-Key'));
+  assert.ok(voiceSrc.includes('qwen-audio-3.0-asr-flash'));
+  assert.ok(!voiceSrc.includes('"qwen3-asr-flash"'), 'Must not fall back to non-existent qwen3-asr-flash');
+  assert.ok(voiceSrc.includes('if (detectCompressedAudioContainer(rawBytes))'));
+
+  const routesSrc = read('supabase/functions/edupi-mobile-chat/routes-voice-templates.ts');
+  assert.ok(routesSrc.includes('httpAsr.model.includes("@relay")'));
+
+  const recSrc = read('supabase/functions/edupi-mobile-chat/routes-classroom-recordings.ts');
+  assert.ok(recSrc.includes('qHttp && qHttp.model.includes("@relay")'));
+});
+
+test('M138-4: Mobile default realtime voice provider prefers Qwen while keeping OpenAI selectable', () => {
+  const prefsSrc = read('mobile/src/state/botPrefs.ts');
+  assert.ok(prefsSrc.includes("provider: 'qwen'"));
+  assert.ok(prefsSrc.includes("voice: 'longanqian'"));
+  const modalSrc = read('mobile/src/components/RealtimeCallModal.tsx');
+  assert.ok(modalSrc.includes("useState<RealtimeProviderId>('qwen')"));
+  assert.ok(modalSrc.includes("useState<string>('longanqian')"));
+});

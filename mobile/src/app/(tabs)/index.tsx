@@ -32,6 +32,7 @@ import { AccountSheet } from '@/components/AccountSheet';
 import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
 import { ChatFileCardGroup } from '@/components/ChatFileCard';
 import { GlobalSearchSheet } from '@/components/GlobalSearchSheet';
+import { refreshHeadlessJobs } from '@/api/headlessJobs';
 import { HeadlessJobsBanner } from '@/components/HeadlessJobsBanner';
 import { L5MorningDeskSection } from '@/components/L5MorningDeskSection';
 import { PiPlanetEmblemPerch } from '@/components/PiPlanetDecor';
@@ -173,12 +174,21 @@ export default function HomeScreen() {
   const wslh = useWslhSession();
   const offlineQueue = useOfflineHomeroomQueue(wslh.linked);
   const handleOutboxAutoSynced = useCallback(
-    (ev: { synced: number }) => {
+    (ev: { synced: number; syncedKinds?: string[] }) => {
       if (ev.synced <= 0) return;
       triggerSuccessHaptic();
-      showToast(`已自动补传 ${ev.synced} 条离线记录`, 'success');
+      const hasHeadless = Array.isArray(ev.syncedKinds) && ev.syncedKinds.includes('headless_job');
+      if (hasHeadless && workspaceId) {
+        void refreshHeadlessJobs(workspaceId);
+      }
+      showToast(
+        hasHeadless
+          ? `已自动补传 ${ev.synced} 条离线记录（后台成稿已启动）`
+          : `已自动补传 ${ev.synced} 条离线记录`,
+        'success',
+      );
     },
-    [showToast],
+    [showToast, workspaceId],
   );
   const edupiOutbox = useOfflineOutbox(workspaceId, { onSynced: handleOutboxAutoSynced });
   const [offlineVoiceDrafts, setOfflineVoiceDrafts] = useState<OfflineVoiceDraftItem[]>([]);

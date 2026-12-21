@@ -952,23 +952,40 @@ export function optimizeSeatingFromFusedGraph(
     const tempState = { ...state, groups: curGroups };
     const base = computeSeatingMetrics(tempState);
     let avoidCount = 0;
+    let adjacentAvoidCount = 0;
     let buddyCount = 0;
     let frontMissed = 0;
+    let frontDistancePenalty = 0;
+    let mentoringComplementBonus = 0;
     const groupScoreMeans: number[] = [];
+    const groupPresentNames: string[][] = [];
 
     for (let gi = 0; gi < curGroups.length; gi += 1) {
       const g = curGroups[gi] || [];
       const rowNo = Math.floor(gi / cols);
       const present: number[] = [];
+      const names: string[] = [];
       for (const si of g) {
         if (si !== null && si !== undefined && students[si]) {
           present.push(si);
-          if (students[si].frontPriority && rowNo > 0) frontMissed += 1;
+          names.push(students[si].name);
+          if (students[si].frontPriority && rowNo > 0) {
+            frontMissed += 1;
+            // M136: Row-distance gradient — row 1 is strongly preferred over back rows if row 0 is full
+            frontDistancePenalty += 50 + (rowNo - 1) * 14;
+          }
         }
       }
+      groupPresentNames.push(names);
       if (present.length > 0) {
-        const mean = present.reduce((acc, si) => acc + scoreForIndex(si), 0) / present.length;
+        const scores = present.map((si) => scoreForIndex(si));
+        const mean = scores.reduce((acc, v) => acc + v, 0) / present.length;
         groupScoreMeans.push(mean);
+        // M136: Reward healthy peer-mentoring spread (10..28 pts) within a group
+        if (scores.length >= 2) {
+          const spread = Math.max(...scores) - Math.min(...scores);
+          if (spread >= 10 && spread <= 28) mentoringComplementBonus += 2.2;
+        }
       }
       for (let i = 0; i < present.length; i += 1) {
         for (let j = i + 1; j < present.length; j += 1) {
@@ -979,13 +996,31 @@ export function optimizeSeatingFromFusedGraph(
       }
     }
 
+    // M136: Same-row adjacent-group buffer so talkative avoid_pairs aren't seated 30cm across an aisle
+    if (avoidSet.size > 0) {
+      for (let gi = 0; gi < curGroups.length - 1; gi += 1) {
+        const rowA = Math.floor(gi / cols);
+        const rowB = Math.floor((gi + 1) / cols);
+        if (rowA !== rowB) continue;
+        const namesA = groupPresentNames[gi];
+        const namesB = groupPresentNames[gi + 1];
+        for (const na of namesA) {
+          for (const nb of namesB) {
+            if (avoidSet.has(pairKey(na, nb))) adjacentAvoidCount += 1;
+          }
+        }
+      }
+    }
+
     const academicSd =
       groupScoreMeans.length >= 2 ? round2(Math.sqrt(pvariance(groupScoreMeans))) : 0;
     const objective =
       base.penalty +
-      avoidCount * 80 +
-      frontMissed * 50 -
-      buddyCount * 6 +
+      avoidCount * 85 +
+      adjacentAvoidCount * 12 +
+      frontDistancePenalty -
+      buddyCount * 6 -
+      mentoringComplementBonus +
       academicSd * 2.5;
 
     return {

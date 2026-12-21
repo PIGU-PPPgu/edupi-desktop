@@ -55,6 +55,10 @@ function setup(extra = {}) {
         return { studentId: "student-a", profileRevision: 1 };
       },
     },
+    "@/lib/edupi-l5-perception-emitter": {
+      buildStudentRosterImportPerceptionEvent: () => null,
+      emitL5PerceptionEvents: async () => ({ sent: 0, buffered: 0, skipped: true }),
+    },
     ...extra,
   };
   function load(path) {

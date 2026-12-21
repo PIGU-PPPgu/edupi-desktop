@@ -134,7 +134,7 @@ test("GET and POST forward daemon auth token, enforce desktop token, and handle 
       return;
     }
 
-    if (req.url === "/inbox") {
+    if ((req.url || "").startsWith("/inbox")) {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
@@ -648,7 +648,7 @@ test("Wave D: serves .pptx/.xlsx with strict PK magic & OOXML MIME, sanitizes ar
     req.on("end", () => {
       const rawBody = Buffer.concat(chunks).toString("utf8");
       received.push({ method: req.method, url: req.url, body: rawBody ? JSON.parse(rawBody) : null });
-      if (req.url === "/inbox") {
+      if ((req.url || "").startsWith("/inbox")) {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
@@ -835,12 +835,20 @@ test("Wave E: validates set_autonomy (hard-forbids private auto_task), update_bu
       const parsed = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : null;
       received.push({ method: req.method, url: req.url, body: parsed });
       res.writeHead(200, { "content-type": "application/json" });
-      if (req.method === "GET" && req.url === "/inbox") {
+      if (req.method === "GET" && (req.url || "").startsWith("/inbox")) {
         res.end(
           JSON.stringify({
             ok: true,
             pendingApprovals: [],
-            recentCompleted: [],
+            recentCompleted: [
+              {
+                runId: "r-orig",
+                status: "success",
+                createdAt: "2026-12-20T00:00:00Z",
+                updatedAt: "2026-12-20T00:00:00Z",
+                output: { preparedCount: 1, external_send: false, fact_write: false },
+              },
+            ],
             recentTraces: [],
             learnedPreferences: {
               maxParentOutlineBullets: null,
@@ -1004,6 +1012,450 @@ test("Wave E: validates set_autonomy (hard-forbids private auto_task), update_bu
       (await postJson({ action: "distill_preferences", cues: ["周报开头先表扬全班进步"] })).status,
       200
     );
+  } finally {
+    if (prevUrl === undefined) delete process.env.EDUPI_L5_ENGINE_URL;
+    else process.env.EDUPI_L5_ENGINE_URL = prevUrl;
+    if (prevAuth === undefined) delete process.env.EDUPI_L5_AUTH_TOKEN;
+    else process.env.EDUPI_L5_AUTH_TOKEN = prevAuth;
+    if (prevDesktopToken === undefined) delete process.env.PI_DESKTOP_API_TOKEN;
+    else process.env.PI_DESKTOP_API_TOKEN = prevDesktopToken;
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("Phase 12: forwards scoped /inbox query, permanentMute on dismiss only, className/subject/requestId, reset_stage, and workspaceAttentionBudget", async () => {
+  const received = [];
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const bodyText = Buffer.concat(chunks).toString("utf8");
+      const parsed = bodyText ? JSON.parse(bodyText) : null;
+      received.push({ method: req.method, url: req.url, body: parsed });
+      res.writeHead(200, { "content-type": "application/json" });
+      if (req.url && req.url.startsWith("/inbox")) {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            mode: "deterministic_local",
+            pendingApprovals: [
+              {
+                runId: "p12-run-1",
+                status: "suspended",
+                createdAt: "2026-12-20T01:00:00Z",
+                updatedAt: "2026-12-20T01:00:00Z",
+                suspendPayload: {
+                  preparedCount: 1,
+                  interceptedCount: 2,
+                  primaryCategory: "exam_prep_review",
+                  readySummary: ["已备好八年级1班物理考前复习单"],
+                  urgentReminders: [
+                    {
+                      id: "ur-1",
+                      kind: "safety_alert",
+                      title: "实验安全检查提醒",
+                      detail: "实验课前核对器材清单",
+                      dueDate: "2026-12-21",
+                    },
+                  ],
+                  candidateReasons: [
+                    {
+                      id: "cr-1",
+                      sourceId: "cal-1",
+                      category: "exam_prep_review",
+                      title: "物理月考复习",
+                      dueDate: "2026-12-22",
+                      whyNow: "距物理月考仅剩 2 天",
+                      evidence: ["电路错题率偏高"],
+                      urgency: 0.9,
+                      confidence: 0.85,
+                    },
+                  ],
+                  interceptedSummary: [
+                    { id: "ic-1", title: "闲聊消息", reason: "无明确教学动作" },
+                  ],
+                  deferredOverflow: [
+                    {
+                      id: "df-1",
+                      taskKey: "tk-weekly",
+                      category: "weekly_class_brief",
+                      title: "班级周报",
+                      dueDate: "2026-12-25",
+                    },
+                  ],
+                  external_send: false,
+                  fact_write: false,
+                },
+              },
+            ],
+            recentCompleted: [],
+            learnedPreferences: {
+              maxParentOutlineBullets: 3,
+              suppressExamSuggestionsFridayAfternoon: false,
+              dismissedCategories: [],
+              recentFeedbackNotes: [],
+            },
+            styleMemories: [
+              {
+                id: 11,
+                teacherId: "teacher-lin",
+                scope: "exam_prep_review",
+                polarity: "prefer",
+                summary: "物理例题先讲受力分析",
+                sourceFeedback: "物理例题先讲受力分析",
+                decision: "modify",
+                hitCount: 2,
+                className: "八年级1班",
+                subject: "物理",
+                createdAt: "2026-12-20T00:00:00Z",
+                updatedAt: "2026-12-20T00:00:00Z",
+              },
+            ],
+            inboxScope: { className: "八年级1班", subject: "物理", includeAllScopes: false },
+            workspaceAttentionBudget: {
+              maxSurfaceNowPerDay: 6,
+              usedLast24h: 2,
+              remainingLast24h: 4,
+              inQuietHours: false,
+            },
+            predictionCalibration: {
+              totalPredictions: 10,
+              settledCount: 8,
+              meanAbsError: 0.14,
+              hitRatePct: 87.5,
+              byCategory: [
+                { category: "exam_prep_review", settledCount: 5, meanAbsError: 0.12, hitRatePct: 90 },
+              ],
+            },
+            recentTraces: [],
+            external_send: false,
+            fact_write: false,
+          })
+        );
+        return;
+      }
+      res.end(JSON.stringify({ ok: true, status: "success", echo: parsed }));
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const prevUrl = process.env.EDUPI_L5_ENGINE_URL;
+  const prevAuth = process.env.EDUPI_L5_AUTH_TOKEN;
+  const prevDesktopToken = process.env.PI_DESKTOP_API_TOKEN;
+  process.env.EDUPI_L5_ENGINE_URL = `http://127.0.0.1:${port}`;
+  process.env.EDUPI_L5_AUTH_TOKEN = "p12-tok-0123456789abcdef";
+  process.env.PI_DESKTOP_API_TOKEN = "desktop-p12-token-0123456789abcdef";
+  const authHeaders = {
+    "x-pi-desktop-token": "desktop-p12-token-0123456789abcdef",
+    "content-type": "application/json",
+  };
+  const postJson = (body) =>
+    POST(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify(body),
+      })
+    );
+
+  try {
+    // 1. Scoped GET /inbox
+    const scopedGet = await GET(
+      makeRequest(
+        `http://127.0.0.1:30141/api/edupi/l5-engine?className=${encodeURIComponent("八年级1班")}&subject=${encodeURIComponent("物理")}`,
+        { headers: { "x-pi-desktop-token": authHeaders["x-pi-desktop-token"] } }
+      )
+    );
+    assert.equal(scopedGet.status, 200);
+    const inbox = await scopedGet.json();
+    assert.equal(
+      received[0].url,
+      `/inbox?className=${encodeURIComponent("八年级1班")}&subject=${encodeURIComponent("物理")}`
+    );
+    assert.equal(inbox.workspaceAttentionBudget.remainingLast24h, 4);
+    assert.equal(inbox.inboxScope.className, "八年级1班");
+    assert.equal(inbox.pendingApprovals[0].suspendPayload.urgentReminders[0].kind, "safety_alert");
+    assert.equal(inbox.pendingApprovals[0].suspendPayload.deferredOverflow[0].taskKey, "tk-weekly");
+    assert.equal(inbox.styleMemories[0].subject, "物理");
+
+    // 2. permanentMute validation & dismiss-only forwarding
+    assert.equal(
+      (await postJson({ action: "approve", runId: "p12-run-1", decision: "dismiss", permanentMute: "yes" })).status,
+      400
+    );
+    const approveWithMute = await postJson({
+      action: "approve",
+      runId: "p12-run-1",
+      decision: "approve",
+      permanentMute: true,
+    });
+    assert.equal(approveWithMute.status, 200);
+    assert.equal(received.at(-1).body.permanentMute, undefined, "permanentMute must NOT forward on approve");
+
+    const dismissWithMute = await postJson({
+      action: "approve",
+      runId: "p12-run-1",
+      decision: "dismiss",
+      dismissedCategory: "exam_prep_review",
+      permanentMute: true,
+    });
+    assert.equal(dismissWithMute.status, 200);
+    assert.equal(received.at(-1).body.permanentMute, true);
+
+    // 3. manage_preference className & subject validation + forwarding
+    assert.equal(
+      (await postJson({ action: "manage_preference", operation: "upsert", kind: "feedback_note", note: "测试", className: 123 })).status,
+      400
+    );
+    const prefUpsert = await postJson({
+      action: "manage_preference",
+      operation: "upsert",
+      kind: "feedback_note",
+      note: "物理例题先画受力图",
+      className: "八年级1班",
+      subject: "物理",
+    });
+    assert.equal(prefUpsert.status, 200);
+    assert.equal(received.at(-1).body.className, "八年级1班");
+    assert.equal(received.at(-1).body.subject, "物理");
+
+    // 4. record_implicit_feedback className, subject & requestId validation + forwarding
+    assert.equal(
+      (await postJson({ action: "record_implicit_feedback", source: "inline_edit", requestId: "x".repeat(513) })).status,
+      400
+    );
+    const fbOk = await postJson({
+      action: "record_implicit_feedback",
+      source: "inline_edit",
+      category: "exam_prep_review",
+      className: "八年级1班",
+      subject: "物理",
+      requestId: "req-idem-001",
+      runId: "p12-run-1",
+      originalText: "原稿",
+      editedText: "改稿",
+      decision: "modify",
+    });
+    assert.equal(fbOk.status, 200);
+    assert.equal(received.at(-1).body.className, "八年级1班");
+    assert.equal(received.at(-1).body.subject, "物理");
+    assert.equal(received.at(-1).body.requestId, "req-idem-001");
+
+    // 5. manage_chain reset_stage requires stageKey and forwards cleanly
+    assert.equal(
+      (await postJson({ action: "manage_chain", operation: "reset_stage", chainId: "ch-1" })).status,
+      400
+    );
+    const resetOk = await postJson({
+      action: "manage_chain",
+      operation: "reset_stage",
+      chainId: "ch-1",
+      stageKey: "exam_t3_review",
+    });
+    assert.equal(resetOk.status, 200);
+    assert.equal(received.at(-1).url, "/chains");
+    assert.equal(received.at(-1).body.action, "reset_stage");
+    assert.equal(received.at(-1).body.stageKey, "exam_t3_review");
+  } finally {
+    if (prevUrl === undefined) delete process.env.EDUPI_L5_ENGINE_URL;
+    else process.env.EDUPI_L5_ENGINE_URL = prevUrl;
+    if (prevAuth === undefined) delete process.env.EDUPI_L5_AUTH_TOKEN;
+    else process.env.EDUPI_L5_AUTH_TOKEN = prevAuth;
+    if (prevDesktopToken === undefined) delete process.env.PI_DESKTOP_API_TOKEN;
+    else process.env.PI_DESKTOP_API_TOKEN = prevDesktopToken;
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("PR #646 Codex P1 regression: GET /api/edupi/l5-engine strips explainability, urgentReminders, drafts & summary on redactedDeletedStudent payloads", async () => {
+  const server = http.createServer((req, res) => {
+    if (req.method === "GET" && (req.url || "").startsWith("/inbox")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          connected: true,
+          pendingApprovals: [
+            {
+              runId: "r-redacted-1",
+              status: "suspended",
+              createdAt: "2026-12-20T00:00:00Z",
+              updatedAt: "2026-12-20T00:00:00Z",
+              suspendPayload: {
+                redactedDeletedStudent: true,
+                readySummary: ["已删学生赵转出旧草稿"],
+                urgentReminders: [{ id: "u1", kind: "safety_alert", title: "赵转出", detail: "详情" }],
+                candidateReasons: [{ id: "c1", sourceId: "s", category: "parent_dm_reply", title: "赵转出", dueDate: "2026-12-21", whyNow: "赵转出退步", evidence: ["赵转出"], urgency: 0.9, confidence: 0.9 }],
+                interceptedSummary: [{ id: "i1", title: "赵转出", reason: "噪音" }],
+                deferredOverflow: [{ id: "d1", taskKey: "t", category: "lesson_prep", title: "赵转出", dueDate: "2026-12-22" }],
+                copyableDrafts: [{ id: "dr1", category: "parent_dm_reply", label: "赵转出", text: "赵转出家长您好", external_send: false }],
+                readyPackDocxPath: "/tmp/ready-packs/leak.docx",
+                external_send: false,
+                fact_write: false,
+              },
+            },
+          ],
+          recentCompleted: [
+            {
+              runId: "r-redacted-2",
+              status: "success",
+              createdAt: "2026-12-19T00:00:00Z",
+              updatedAt: "2026-12-19T00:00:00Z",
+              output: {
+                redactedDeletedStudent: true,
+                urgentReminders: [{ id: "u2", kind: "safety_alert", title: "赵转出历史", detail: "详情" }],
+                readyPackDocxPath: "/tmp/ready-packs/leak2.docx",
+                external_send: false,
+                fact_write: false,
+              },
+            },
+          ],
+          learnedPreferences: {
+            maxParentOutlineBullets: null,
+            suppressExamSuggestionsFridayAfternoon: false,
+            dismissedCategories: [],
+            recentFeedbackNotes: [],
+          },
+          recentTraces: [],
+          external_send: false,
+          fact_write: false,
+        })
+      );
+      return;
+    }
+    if (req.method === "POST" && req.url === "/approve") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, status: "dismissed", external_send: false, fact_write: false }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/replay") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, replayed: true, external_send: false, fact_write: false }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const prevUrl = process.env.EDUPI_L5_ENGINE_URL;
+  const prevAuth = process.env.EDUPI_L5_AUTH_TOKEN;
+  const prevDesktopToken = process.env.PI_DESKTOP_API_TOKEN;
+  process.env.EDUPI_L5_ENGINE_URL = `http://127.0.0.1:${port}`;
+  process.env.EDUPI_L5_AUTH_TOKEN = "p1-red-tok-0123456789abcdef";
+  process.env.PI_DESKTOP_API_TOKEN = "desktop-p1-red-token-0123456789abcdef";
+
+  try {
+    const authHdrs = {
+      "x-pi-desktop-token": "desktop-p1-red-token-0123456789abcdef",
+      "content-type": "application/json",
+    };
+    const res = await GET(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+        headers: { "x-pi-desktop-token": "desktop-p1-red-token-0123456789abcdef" },
+      })
+    );
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    const serialized = JSON.stringify(json);
+    assert.equal(serialized.includes("赵转出"), false, "route must strip all leaked deleted-student fields");
+    assert.equal(json.pendingApprovals[0].suspendPayload.redactedDeletedStudent, true);
+    assert.equal(json.pendingApprovals[0].suspendPayload.candidateReasons, undefined);
+    assert.equal(json.pendingApprovals[0].suspendPayload.urgentReminders, undefined);
+    assert.equal(json.pendingApprovals[0].suspendPayload.copyableDrafts, undefined);
+    assert.equal(json.pendingApprovals[0].suspendPayload.readyPackDocxPath, null);
+    assert.equal(json.recentCompleted[0].output.urgentReminders, undefined);
+    assert.equal(json.recentCompleted[0].output.readyPackDocxPath, null);
+
+    // Server-side fail-closed guard: replay_run & approve/modify/permanentMute on redacted runs return 403; plain dismiss succeeds
+    const postReq = (body) =>
+      POST(
+        makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+          method: "POST",
+          headers: authHdrs,
+          body: JSON.stringify(body),
+        })
+      );
+    assert.equal((await postReq({ action: "replay_run", sourceRunId: "r-redacted-1" })).status, 403);
+    assert.equal((await postReq({ action: "replay_run", sourceRunId: "r-redacted-2" })).status, 403);
+    assert.equal((await postReq({ action: "approve", runId: "r-redacted-1", decision: "approve" })).status, 403);
+    assert.equal((await postReq({ action: "approve", runId: "r-redacted-1", decision: "modify", feedback: "改" })).status, 403);
+    assert.equal(
+      (await postReq({ action: "approve", runId: "r-redacted-1", decision: "dismiss", permanentMute: true })).status,
+      403
+    );
+    assert.equal((await postReq({ action: "approve", runId: "r-redacted-1", decision: "dismiss" })).status, 200);
+    // Unlisted run outside visible inbox window must also fail closed (503) for replay/mutating approvals
+    assert.equal((await postReq({ action: "replay_run", sourceRunId: "r-unlisted-old-999" })).status, 503);
+    assert.equal((await postReq({ action: "approve", runId: "r-unlisted-old-999", decision: "approve" })).status, 503);
+    assert.equal(
+      (await postReq({ action: "approve", runId: "r-unlisted-old-999", decision: "dismiss", permanentMute: true })).status,
+      503
+    );
+  } finally {
+    if (prevUrl === undefined) delete process.env.EDUPI_L5_ENGINE_URL;
+    else process.env.EDUPI_L5_ENGINE_URL = prevUrl;
+    if (prevAuth === undefined) delete process.env.EDUPI_L5_AUTH_TOKEN;
+    else process.env.EDUPI_L5_AUTH_TOKEN = prevAuth;
+    if (prevDesktopToken === undefined) delete process.env.PI_DESKTOP_API_TOKEN;
+    else process.env.PI_DESKTOP_API_TOKEN = prevDesktopToken;
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("PR #646 Codex P1 regression: approve/modify/permanentMute/replay fail closed with 503 when /inbox lookup is unavailable", async () => {
+  let forwardedMutations = 0;
+  const server = http.createServer((req, res) => {
+    if (req.method === "GET" && (req.url || "").startsWith("/inbox")) {
+      res.writeHead(503, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "inbox_unavailable" }));
+      return;
+    }
+    if (req.method === "POST" && (req.url === "/approve" || req.url === "/replay")) {
+      forwardedMutations += 1;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, external_send: false, fact_write: false }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const prevUrl = process.env.EDUPI_L5_ENGINE_URL;
+  const prevAuth = process.env.EDUPI_L5_AUTH_TOKEN;
+  const prevDesktopToken = process.env.PI_DESKTOP_API_TOKEN;
+  process.env.EDUPI_L5_ENGINE_URL = `http://127.0.0.1:${port}`;
+  process.env.EDUPI_L5_AUTH_TOKEN = "p1-fc-tok-0123456789abcdef";
+  process.env.PI_DESKTOP_API_TOKEN = "desktop-p1-fc-token-0123456789abcdef";
+
+  try {
+    const authHdrs = {
+      "x-pi-desktop-token": "desktop-p1-fc-token-0123456789abcdef",
+      "content-type": "application/json",
+    };
+    const postReq = (body) =>
+      POST(
+        makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+          method: "POST",
+          headers: authHdrs,
+          body: JSON.stringify(body),
+        })
+      );
+    assert.equal((await postReq({ action: "replay_run", sourceRunId: "r-any" })).status, 503);
+    assert.equal((await postReq({ action: "approve", runId: "r-any", decision: "approve" })).status, 503);
+    assert.equal((await postReq({ action: "approve", runId: "r-any", decision: "modify", feedback: "改" })).status, 503);
+    assert.equal(
+      (await postReq({ action: "approve", runId: "r-any", decision: "dismiss", permanentMute: true })).status,
+      503
+    );
+    assert.equal(forwardedMutations, 0, "fail-closed 503 must never forward mutations to daemon");
+    // Plain non-mutating dismiss remains permitted even if /inbox is busy
+    assert.equal((await postReq({ action: "approve", runId: "r-any", decision: "dismiss" })).status, 200);
+    assert.equal(forwardedMutations, 1);
   } finally {
     if (prevUrl === undefined) delete process.env.EDUPI_L5_ENGINE_URL;
     else process.env.EDUPI_L5_ENGINE_URL = prevUrl;

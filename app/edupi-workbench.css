@@ -3357,3 +3357,294 @@ html.dark .edupi-agent-action-toast {
   display: grid;
   gap: 6px;
 }
+
+/* Phase 12: Urgent strip, explainable VoI/overflow, scoped chips, chains timeline & calibration */
+.edupi-l5-ready__urgent-strip {
+  display: grid;
+  gap: 6px;
+}
+
+.edupi-l5-ready__urgent-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--ep-orange) 42%, var(--ep-border));
+  border-left: 3px solid var(--ep-orange);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--ep-orange) 8%, var(--ep-surface));
+  font-size: 11px;
+}
+
+.edupi-l5-ready__urgent-row.is-safety_alert {
+  border-color: color-mix(in srgb, var(--ep-red) 45%, var(--ep-border));
+  border-left-color: var(--ep-red);
+  background: color-mix(in srgb, var(--ep-red) 8%, var(--ep-surface));
+}
+
+.edupi-l5-ready__urgent-tag {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--ep-orange) 18%, var(--ep-surface));
+  color: var(--ep-orange);
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.edupi-l5-ready__urgent-row.is-safety_alert .edupi-l5-ready__urgent-tag {
+  background: color-mix(in srgb, var(--ep-red) 18%, var(--ep-surface));
+  color: var(--ep-red);
+}
+
+.edupi-l5-ready__urgent-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.edupi-l5-ready__urgent-body strong {
+  color: var(--ep-text);
+  font-size: 11px;
+}
+
+.edupi-l5-ready__urgent-body strong small {
+  margin-left: 4px;
+  color: var(--ep-muted);
+  font-weight: 500;
+}
+
+.edupi-l5-ready__urgent-body span {
+  color: var(--ep-muted);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.edupi-l5-ready__chains-board {
+  display: grid;
+  gap: 8px;
+}
+
+.edupi-l5-ready__chain-card {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--ep-border);
+  border-radius: 8px;
+  background: var(--ep-surface-soft);
+}
+
+.edupi-l5-ready__chain-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.edupi-l5-ready__chain-head small {
+  color: var(--ep-muted);
+  font-size: 10px;
+}
+
+.edupi-l5-ready__chain-timeline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.edupi-l5-ready__chain-step {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--ep-border);
+  border-radius: 6px;
+  background: var(--ep-surface);
+  font-size: 10px;
+}
+
+.edupi-l5-ready__chain-step.is-done {
+  border-color: color-mix(in srgb, var(--ep-green) 35%, var(--ep-border));
+  background: color-mix(in srgb, var(--ep-green) 6%, var(--ep-surface));
+}
+
+.edupi-l5-ready__chain-step.is-ready,
+.edupi-l5-ready__chain-step.is-approved {
+  border-color: color-mix(in srgb, var(--ep-blue) 35%, var(--ep-border));
+  background: color-mix(in srgb, var(--ep-blue) 6%, var(--ep-surface));
+}
+
+.edupi-l5-ready__chain-step.is-skipped,
+.edupi-l5-ready__chain-step.is-suppressed {
+  opacity: 0.78;
+}
+
+.edupi-l5-ready__chain-step-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.edupi-l5-ready__chain-status {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--ep-surface-soft);
+  color: var(--ep-muted);
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.edupi-l5-ready__chain-step.is-done .edupi-l5-ready__chain-status {
+  color: var(--ep-green);
+}
+
+.edupi-l5-ready__chain-step.is-ready .edupi-l5-ready__chain-status {
+  color: var(--ep-blue);
+}
+
+.edupi-l5-ready__chain-step-meta small {
+  color: var(--ep-muted);
+  font-size: 9.5px;
+}
+
+.edupi-l5-ready__chain-step-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.edupi-l5-ready__scope-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  color: var(--ep-muted);
+}
+
+.edupi-l5-ready__scope-chip {
+  padding: 2px 7px;
+  border: 1px solid var(--ep-border);
+  border-radius: 999px;
+  background: var(--ep-surface);
+  color: var(--ep-muted);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.edupi-l5-ready__scope-chip.is-active {
+  border-color: var(--ep-blue);
+  background: color-mix(in srgb, var(--ep-blue) 12%, var(--ep-surface));
+  color: var(--ep-blue);
+  font-weight: 600;
+}
+
+.edupi-l5-ready__scope-input {
+  flex: 0 1 88px !important;
+  max-width: 100px;
+}
+
+.edupi-l5-ready__mem-scope.is-class {
+  color: var(--ep-blue);
+  background: color-mix(in srgb, var(--ep-blue) 9%, var(--ep-surface));
+}
+
+.edupi-l5-ready__mem-scope.is-subject {
+  color: var(--ep-green);
+  background: color-mix(in srgb, var(--ep-green) 9%, var(--ep-surface));
+}
+
+.edupi-l5-ready__voi-lead {
+  margin: 0;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ep-blue) 6%, var(--ep-surface));
+  color: var(--ep-text);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.edupi-l5-ready__voi-lead small {
+  margin-left: 4px;
+  color: var(--ep-muted);
+}
+
+.edupi-l5-ready__explain-toggle {
+  padding: 0 5px;
+  border: 0;
+  background: transparent;
+  color: var(--ep-blue);
+  font-size: 9.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.edupi-l5-ready__explain-toggle:hover {
+  text-decoration: underline;
+}
+
+.edupi-l5-ready__explain-drawer {
+  display: grid;
+  gap: 6px;
+  padding: 7px 9px;
+  border: 1px solid var(--ep-border);
+  border-radius: 6px;
+  background: var(--ep-surface);
+  font-size: 10.5px;
+}
+
+.edupi-l5-ready__explain-group {
+  display: grid;
+  gap: 3px;
+}
+
+.edupi-l5-ready__explain-group strong {
+  color: var(--ep-text);
+  font-size: 10px;
+}
+
+.edupi-l5-ready__explain-group ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 3px;
+}
+
+.edupi-l5-ready__explain-group li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px;
+  color: var(--ep-text);
+  line-height: 1.4;
+}
+
+.edupi-l5-ready__explain-group li small {
+  color: var(--ep-muted);
+}
+
+.edupi-l5-ready__artifact-btn.is-edited {
+  border-color: color-mix(in srgb, var(--ep-orange) 45%, var(--ep-border));
+  color: var(--ep-orange);
+}
+
+.edupi-l5-ready__btn.is-mute {
+  color: var(--ep-orange);
+}
+
+.edupi-l5-ready__calibration {
+  display: grid;
+  gap: 5px;
+  padding: 6px 8px;
+  border: 1px solid var(--ep-border);
+  border-radius: 6px;
+  background: var(--ep-surface);
+}

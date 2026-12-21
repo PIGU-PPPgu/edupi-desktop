@@ -997,6 +997,9 @@ export interface StudentTrendEntry {
   prev_avg: number;
   recent_avg: number;
   delta_pct: number;
+  slope_per_exam?: number;
+  ewma_score?: number;
+  confidence?: number;
   consecutive_drops: number;
   is_middle_tier_hidden: boolean;
   latest_date: string;
@@ -1054,6 +1057,11 @@ export interface PreClassOnStageBrief {
   notes: string;
   review_topics: PreClassReviewTopic[];
   call_on_suggestions: PreClassCallOnSuggestion[];
+  call_on_pool?: {
+    quiet: PreClassCallOnSuggestion[];
+    praise: PreClassCallOnSuggestion[];
+    foundation: PreClassCallOnSuggestion[];
+  };
   warmup_title: string;
   warmup_outline: string;
   warmup_prompt: string;
@@ -1375,6 +1383,28 @@ export interface ScoreSheetParsedEntry {
   checked: boolean;
 }
 
+export interface ScoreSheetTierPacket {
+  tier_id: 'foundation' | 'steady' | 'sprint';
+  label: string;
+  score_band: string;
+  student_count: number;
+  sample_names: string[];
+  goal: string;
+  question_plan: string;
+  headless_prompt: string;
+}
+
+export interface ScoreSheetRemediationCard {
+  student_id: string | null;
+  student_name: string;
+  score: number;
+  score_pct: number;
+  delta_pct: number | null;
+  reason: string;
+  note: string;
+  card_prompt: string;
+}
+
 export interface ScoreSheetSummaryStats {
   recorded_count: number;
   absent_count: number;
@@ -1393,6 +1423,8 @@ export interface ScoreSheetSummaryStats {
   focus_students: { name: string; score: number; score_pct: number }[];
   lecture_outline: string[];
   lecture_prompt: string;
+  tiered_packets?: ScoreSheetTierPacket[];
+  remediation_cards?: ScoreSheetRemediationCard[];
 }
 
 export interface ScoreSheetParseResponse {
@@ -1413,6 +1445,7 @@ export interface ScoreSheetCommitResponse {
   ok: true;
   saved_profiles: number;
   inserted_events: number;
+  correction_enrolled_count?: number;
   skipped: number;
   stats: ScoreSheetSummaryStats;
   external_send: false;
@@ -1538,6 +1571,11 @@ export interface CorrectionLedgerItem {
   days_pending: number;
   summary: string;
   due_for_reforge: boolean;
+  retention_pct?: number;
+  stability_days?: number;
+  is_relapsed?: boolean;
+  urgency_tier?: 'critical' | 'due' | 'fresh';
+  urgency_score?: number;
 }
 
 export interface ReforgeTopicCandidate {
@@ -1546,6 +1584,8 @@ export interface ReforgeTopicCandidate {
   student_count: number;
   sample_students: string[];
   max_days_pending: number;
+  avg_retention_pct?: number;
+  relapsed_count?: number;
   reason: string;
 }
 

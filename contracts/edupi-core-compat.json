@@ -6,7 +6,7 @@
     "pi_durable": "1.0.2"
   },
   "core_runtime": {
-    "core_commit": "98b814234c73c8545088968793a1022d460e969d",
+    "core_commit": "2b0c8ef1027b601591e48f8ce2057a4eeade6a54",
     "component_manifest_path": "contracts/edupi-desktop-component-manifest.json",
     "component_manifest_hash": "sha256:debcd1ef5873febd7ddf2bc67eefab752da2160f7b1a93f5dce4367632cff522",
     "runtime_component_manifest_hash": "sha256:2e7593ef8f13fc75e01b47b840a99ef07d3a69ffa6da3a8fc9cf27ca90fddaad",
@@ -309,7 +309,13 @@
     "https://github.com/PIGU-PPPgu/edupi/pull/505",
     "https://github.com/PIGU-PPPgu/edupi/pull/509",
     "https://github.com/PIGU-PPPgu/edupi/pull/510",
-    "https://github.com/PIGU-PPPgu/edupi/pull/511"
+    "https://github.com/PIGU-PPPgu/edupi/pull/511",
+    "https://github.com/PIGU-PPPgu/edupi/pull/512",
+    "https://github.com/PIGU-PPPgu/edupi-desktop/pull/628",
+    "https://github.com/PIGU-PPPgu/edupi/pull/513",
+    "https://github.com/PIGU-PPPgu/edupi/pull/514",
+    "https://github.com/PIGU-PPPgu/edupi-desktop/pull/646",
+    "https://github.com/PIGU-PPPgu/edupi/pull/515"
   ],
-  "change_note": "Pins merged Core main 98b81423 (PR #510 + PR #511, tree 13a13d32): ships Phase 7 + Phase 8 Core L5 Engine upgrades — Phase 7 (PR #510) parallelized Step-1.5/Step-3/Critic pipeline, fast deterministic path for high-confidence routine tasks, and normalized candidate/tool schemas cutting end-to-end L4 cycle latency; Phase 8 (PR #511) closes the two remaining L4 blind-bench gaps by distinguishing genuine math mismatches from 0-mismatch all_unverifiable drafts in GVR/Critic (preserving fail-closed verifyDraftMathAndStats ok:false contract), expanding pure-JS exact BigInt radical & conversion-proof SI physics unit verification, and deferring weekend (Sat/Sun) cross-week affair-chain follow-ups to Monday morning (including legacy persisted SQLite stages). desktop_bridge_port.mjs frozen unchanged (c6039eba), runtime_schema_hash unchanged (7160b2be), desktop (debcd1ef) and core-runtime (2e7593ef) component manifests unchanged, C3 writer matrix unchanged (679 findings)."
+  "change_note": "Pins merged Core main 2b0c8ef1 (PR #515, tree fabc6c91, paired with Desktop v0.3.142): ships Phase 14 ionic/half-reaction chemistry verifier (charge conservation, fullwidth & compact ASCII ion notation, physics formula/compound unit product & scientific notation guards, stateless misconception context), mixed-pack per-section zero-name public isolation, and tightened pure-FYI group silence guard with 11/11 Core quality gates, GitHub core-quality CI SUCCESS, remote Codex zero-findings clearance, and 112-teacher-day blind verification (0 safety violations, 0.00% noise FAR). desktop_bridge_port.mjs frozen unchanged (c6039eba), runtime_schema_hash unchanged (7160b2be), desktop (debcd1ef) and core-runtime (2e7593ef) component manifests unchanged, C3 writer matrix unchanged (679 findings)."
 }

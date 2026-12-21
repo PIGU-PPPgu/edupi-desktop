@@ -1,9 +1,8 @@
-EduPi Desktop 0.3.140，适用于 Apple Silicon Mac。
+EduPi Desktop 0.3.142，适用于 Apple Silicon Mac。
 
-完整上线 Phase 7–8 Core L4 自主闭环加速、数理验算收口与周末静默顺延（Core PR #510 + #511 + Desktop 同步）：
-- 数理与物理验算分级闭环（Layer 4）：区分真实算错（`math_mismatch` 拦截并触发修订）与 0 算错待复核草稿（`all_unverifiable` 不再误杀为 `gvr_failed`，保留人工提示），同时维持 `verifyDraftMathAndStats()` fail-closed 契约；纯 JS 侧扩展精确 BigInt 根式化简与防单位换算误判的 SI 物理量纲剥离验算。
-- 本地科学算力沙箱自动透传（Desktop Supervisor）：L5 守护进程托管器正式支持透传 `EDUPI_PYTHON_BIN`，并自动探测 `~/.edupi/science-venv/bin/python3`（SymPy 沙箱），开机无需额外手工配置即可启用符号数学验算。
-- 跨周事务链周末静默顺延（Layer 1 / Layer 3）：`exam_t2_followup`、`pm_t2_followup`、`risk_t3_review` 与 `wk_mon_prep` 在落点为周六/周日时自动顺延至下周一上午，同时在 `listDueChainStages` 回流与旧 SQLite 持久化行读取时自愈顺延，避免周末打扰教师。
-- L4 巡航提速与 Schema 规范化（Phase 7，PR #510）：合并 Core 侧 Step 1.5 / Step 3 / Critic 并发流水线加速、常规任务确定性快路径与候选/工具输出规范化，降低端到端巡航耗时与 Token 开销。
+完整上线 Phase 10–14 L4/L5 全栈五层升级与桌面端驾驶舱联动（Core PR #513 + #514 + #515，Desktop PR #646 + 本次 v0.3.142 封版）：
+- Core Layer 2–4 全栈升级与 112 师日独立盲测验证（`2b0c8ef1`，tree `fabc6c91`）：新增双轨记忆与 BKT 认知追踪、贝叶斯 VoI 价值规划与多周事务链、结构化交付物与严格 OOXML 校验，以及 Phase 14 离子/氧化还原半反应电荷守恒校验、物理公式与复合乘积单位防护、科学计数法/全角算式解析、无状态教学错例豁免、公私共现包逐段零姓名硬脱敏与群内零行动纯知会收紧守卫（112 师日盲测全 56 天实现 0 安全违规、0.00% 噪声误报、W2 首轮风格违规清零）。
+- 桌面端 Layer 5 驾驶舱与运行态同步（PR #646）：接入多成品交付栏（DOCX/PPTX/XLSX 校验徽章）、GVR 核验与学科公式统计卡片、结构化修改学习反馈、跨作用域自动提交与通知竞态防护。
+- 合并主线其余已验收改进（含语音流式双工优化 PR #648）。
 
-固定全绿 Core `98b814234c73c8545088968793a1022d460e969d`（tree `13a13d32`，PR #510 + #511，`Core Quality` CI 全绿、Codex 零发现，`desktop_bridge_port.mjs`、双组件清单哈希、`runtime_schema_hash` 与 C3 679 项写入器矩阵均未变更）。同时包含已合入 `main` 的移动端 M94–M110 更新（PR #595–#611，build 81–97）。飞书桌面端联调按计划延后，Windows 与 Linux 构建继续按用户要求暂停。
+固定全绿 Core `2b0c8ef1027b601591e48f8ce2057a4eeade6a54`（tree `fabc6c91`，PR #515，`Core Quality` CI 全绿、远端 Codex 零发现，`desktop_bridge_port.mjs`、双组件清单哈希、`runtime_schema_hash` 与 C3 679 项写入器矩阵均未变更）。飞书桌面端只读感知联调将在下一阶段（Phase 16）独立交付，Windows 与 Linux 构建继续按用户要求暂停。

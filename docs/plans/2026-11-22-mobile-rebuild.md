@@ -2968,3 +2968,55 @@
   1. **持久化选题篮与印刷选项**：新增 `questionBasketCore.ts` + `questionBasketStore.ts` 按 `workspaceId` 持久化选题篮（最多 40 题、7 天保鲜、按工作区严格隔离）；`question-bank.tsx` 底部选题篮新增「教师版 · 含参考答案 / 学生版 · 不含答案」与「A4 单栏卷 / A3 双栏卷」切换并直传 `triggerHeadlessJob(compose_paper)`。
   2. **课表与课堂复盘无跳转后台直出**：`schedule.tsx` 挂载 `HeadlessJobsBanner` 并将「AI 备本节课（教案 + 随堂小测）」升级为 `lecture_plan` 后台直出（保留可选进入对话细聊入口）；`RecordingHomeworkSyncCard.tsx` 折叠态的「下节 3 题小练」同步升级为 `warmup_pdf` 后台直出。
 - **未验证条件（如实记录）**：真机端到端验收待 TestFlight `Build 118` 安装后实测；Windows 构建继续暂停。
+
+### M132（功能深化批次 1）：云空间「后台成稿」专区、超时自动回收与 PDF ↔ Word 零改写互转（EduPi 1.0.0 Build 119，2026-12-19）
+
+- **状态**：**零数据库迁移增量升级；待全量回归测试、`tsc --noEmit`、`eslint --max-warnings 0`、WorkClaw 云端部署及合入 `main`**。
+- **核心改动**：
+  1. **云端超时回收与确定性重试/互转**：`event-bus.ts` 在 `core_preparation_runs.input_json` 中留存完整重排上下文；`listHeadlessJobs` 自动将超过 10 分钟卡死的 `queued`/`running` 任务回收为可重试 `failed` 状态；新增 `retryOrConvertHeadlessJob` 与 `index.ts` `headless_job_retry` 路由，优先复用 `artifacts.artifact.content` 与 `answer_key` 实现零改写 PDF ↔ Word 互转。
+  2. **移动端横幅与云空间管理专区**：`headlessJobs.ts` 新增 `retryOrConvertHeadlessJob`；`HeadlessJobsBanner.tsx` 补齐失败一键「重新生成」与完成态「转 Word / 转 PDF」；`cloud-space.tsx` 新增「后台成稿」标签与状态筛选，可集中查阅、预览、打印、重试或转换所有历史后台文档与自动草稿。
+- **未验证条件（如实记录）**：本轮按顺序完成 M132–M134 后统一推送 TestFlight 新版；Windows 构建继续暂停。
+
+### M133（功能深化批次 2）：成绩表导入联动三层讲评巩固单、个人巩固卡与 7 天错题待订正本（EduPi 1.0.0 Build 120，2026-12-19）
+
+- **状态**：**零数据库迁移增量升级；待全量单测、`tsc --noEmit`、`eslint --max-warnings 0`、WorkClaw 云端部署及合入 `main`**。
+- **核心改动**：
+  1. **云端三层分档与待订正本联动**：`score-sheet-intake.ts` 的 `computeScoreSheetStats` 新增 `tiered_packets`（A 组基础补漏 `<65%` / B 组中档稳固 `65–84%` / C 组拔高拓展 `≥85%`，均内置零姓名泄漏直出指令）与 `remediation_cards`（覆盖 `<72%` 或下滑 `≥10%` 重点学生的一页个人巩固卡规格）；`commitScoreSheetToGraph` 将「低分 `<72%` 或下滑 `≥10%`」统一标为 `is_weakness: true` 自动进入 7 天错题待订正本并返回 `correction_enrolled_count`。
+  2. **移动端考后一站式直出**：`ScoreSheetIntakeSheet.tsx` 提交录分后自动刷新 `correction-ledger` 与 `review-clusters` 缓存，并在卡内直接呈现三层「直出本层」与重点学生「直出巩固卡」无跳转后台生成入口。
+- **未验证条件（如实记录）**：紧接完成 M134 后统一推送新版 TestFlight 真机验收；Windows 构建继续暂停。
+
+### M134（功能深化批次 3）：弱网离线无头备课与题篮组卷自动入队及联网自动补发（EduPi 1.0.0 Build 121，2026-12-19）
+
+- **状态**：**纯移动端本地离线优先增强（零云端/数据库迁移）；待全量单测、`tsc --noEmit`、`eslint --max-warnings 0`、合入 `main` 并打包上传 TestFlight `Build 121`**。
+- **核心改动**：
+  1. **离线队列扩展 `headless_job`**：`offlineOutboxLogic.ts` 新增 `headless_job` 原始稿件复制快照与 `buildOfflineHeadlessJobView` 乐观任务视图；`offlineOutbox.ts` 新增 `headless_job` 动作类型、`registerHeadlessJobReplayer` 自动重放钩子、`subscribeOfflineOutbox` 与 `listOfflineHeadlessJobsSync`。
+  2. **无头任务弱网保底与无缝恢复**：`headlessJobs.ts` 在 `triggerHeadlessJob` 捕获网络/超时异常时自动持久化入队并返回 `offlineQueued: true` 乐观视图，`useHeadlessJobs` 合并展示磁盘待发任务；`HeadlessJobsBanner.tsx` 上线「弱网待发」状态条与「立即重试 / 取消排队」；`(tabs)/index.tsx` 离线自动补传成功后同步刷新后台任务横幅。
+- **未验证条件（如实记录）**：真机飞行模式/弱网切换实测待 TestFlight `Build 121` 安装后验收；Windows 构建继续暂停。
+
+### M135（核心算法升级 1）：艾宾浩斯遗忘保留率、EWMA/OLS 趋势去噪与课前公平轮换（EduPi 1.0.0 Build 122，2026-12-20）
+
+- **状态**：**纯云端核心算法升级（零数据库迁移、100% 向后兼容）；待全量单测、WorkClaw 部署与合并 `main`**。
+- **核心改动**：
+  1. **艾宾浩斯遗忘保留率与复发检测 (`remediation-ledger.ts`)**：新增 `computeEbbinghausRetention`（按得分率与过关后复发状态计算记忆稳定性 $S$、保留率 $R(t)=e^{-t/S}$、三级紧迫度 `critical/due/fresh` 与 `urgency_score`），回炉候选按复发数 + 人数 + 遗忘风险综合加权排序。
+  2. **EWMA + OLS 趋势去噪 (`class-trends-and-brief.ts`)**：新增 `computeTrendRegression` 计算线性斜率 `slope_per_exam`、平滑分 `ewma_score` 与趋势置信度 `confidence`，既能捕住 4+ 次连续缓滑，也能抑制单次反弹噪音误报。
+  3. **课前点名公平轮换 (`class-trends-and-brief.ts`)**：引入按日/课节哈希轮换与多候选池 `call_on_pool`，防止每天重复推荐同一批 3 名学生，同时为 M137 移动端 0ms「换一组点名」提供支撑。
+- **未验证条件（如实记录）**：本轮按顺序完成 M135–M137 后统一推送新版 TestFlight 实测；Windows 构建继续暂停。
+
+### M136（核心算法升级 2）：Hungarian 全局最优师徒匹配、排座梯度优化与 BM25+IDF 中文数学检索（EduPi 1.0.0 Build 123，2026-12-20）
+
+- **状态**：**纯云端核心算法升级（零数据库迁移、100% 向后兼容）；待全量单测、WorkClaw 部署与合并 `main`**。
+- **核心改动**：
+  1. **Kuhn-Munkres 全局最大权师徒匹配 (`student-graph-fusion.ts`)**：新增 `solveMaxWeightBipartiteMatching` 替代局部贪心匹配，引入最近发展区（10–28% 能力差）梯度奖励，落单学生亦按互补度与互助亲和度择优挂靠无冲突小组。
+  2. **排座多目标优化升级 (`classroom-studios.ts`)**：`evaluateLayout` 引入前排距离梯度惩罚、同排邻桌过道避让缓冲与组内 10–28 分互助互补加权，同时坚守 `lockedNames`、`frontPriority` 与 `avoidPairs` 硬约束。
+  3. **BM25 + 语料 IDF + 同义词中文检索 (`bucket-spaces.ts`)**：新增 `expandChineseEduSynonyms` 与全工作区动态 IDF 计算 + BM25 词频饱和 + 数学公式查询提权，显著提升中文数学知识点与同义别名检索排序精度。
+- **未验证条件（如实记录）**：紧接完成 M137 移动端体验升级后统一打包推送 TestFlight；Windows 构建继续暂停。
+
+### M137（算法可视化与移动端体验升级）：遗忘风险视图、0ms 课前换人点名与云空间公式快筛（EduPi 1.0.0 Build 124，2026-12-20）
+
+- **状态**：**纯移动端体验升级（零云端/数据库迁移）；承接 M135–M136 后端核心算法字段并合入 `main` 打包上传 TestFlight `1.0.0 (124)`**。
+- **核心改动**：
+  1. **API 契约同步 (`mobile/src/api/l4AndSpace.ts`)**：补齐 `StudentTrendEntry`（`slope_per_exam` / `ewma_score` / `confidence`）、`PreClassOnStageBrief`（`call_on_pool`）、`CorrectionLedgerItem`（`retention_pct` / `stability_days` / `is_relapsed` / `urgency_tier` / `urgency_score`）与 `ReforgeTopicCandidate`（`avg_retention_pct` / `relapsed_count`）可选类型字段。
+  2. **订正账本艾宾浩斯交互 (`mobile/src/components/CorrectionLedgerSheet.tsx`)**：新增「按遗忘风险 / 仅急需 / 按知识点」分段切换、顶部复发预警计数、逐条展示「过关后复发」与「保留 X%」色阶标签，并在满 5 天回炉专题卡片显示平均保留率与复发人数。
+  3. **课前 60 秒登台卡 0ms 轮换与趋势置信度 (`mobile/src/components/PreClassOnStageCard.tsx`)**：在「本节分层互动点名建议」旁新增 0ms「换一组人」轮换按钮（基于 `call_on_pool` 本地去重轮切，无网络等待）；趋势雷达滑坡/进步卡片新增「斜率 / 次」与「置信 %」标签。
+  4. **云空间快捷检索与弱网待发状态 (`mobile/src/app/cloud-space.tsx`)**：检索框下新增「含公式文档」一键筛选与高频学科词条（错题巩固 / 教案 / 期中试卷 / 勾股定理 / 方程应用）；「后台成稿」标签同步支持展示 `offlineQueued`「弱网待发」提示。
+- **未验证条件（如实记录）**：真机交互视觉与 TestFlight `1.0.0 (124)` 实测待用户安装验收；Windows 构建继续暂停。

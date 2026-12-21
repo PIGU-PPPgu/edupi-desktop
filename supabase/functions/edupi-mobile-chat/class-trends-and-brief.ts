@@ -53,6 +53,10 @@ export interface StudentTrendEntry {
   latest_topic: string;
   sparkline: number[];
   reason: string;
+  /** M135: OLS linear slope (pts/exam), EWMA smoothed score & trend confidence (0..100) */
+  slope_per_exam: number;
+  ewma_score: number;
+  confidence: number;
 }
 
 export interface StubbornTopicEntry {
@@ -113,6 +117,12 @@ export interface PreClassOnStageBrief {
   notes: string;
   review_topics: PreClassReviewTopic[];
   call_on_suggestions: PreClassCallOnSuggestion[];
+  /** M135: Ranked candidate pools per role for 0ms client-side "换一组点名" fair rotation */
+  call_on_pool?: {
+    quiet: PreClassCallOnSuggestion[];
+    praise: PreClassCallOnSuggestion[];
+    foundation: PreClassCallOnSuggestion[];
+  };
   warmup_title: string;
   warmup_outline: string;
   warmup_prompt: string;
@@ -182,6 +192,70 @@ const PERIOD_START_MINUTES: Record<number, number> = {
   7: 15 * 60 + 30,
   8: 16 * 60 + 25,
 };
+
+/**
+ * M135: EWMA + Ordinary Least Squares (OLS) linear slope + directional confidence.
+ * Separates genuine sustained slides/rises from single-exam outlier noise.
+ */
+export function computeTrendRegression(points: readonly TrendScorePoint[]): {
+  slope_per_exam: number;
+  r_squared: number;
+  ewma_score: number;
+  confidence: number;
+  latest_rebound: number;
+} {
+  const n = points.length;
+  if (n === 0) {
+    return { slope_per_exam: 0, r_squared: 0, ewma_score: 0, confidence: 0, latest_rebound: 0 };
+  }
+  const ys = points.map((p) => p.score_pct);
+  // EWMA (alpha = 0.45 gives meaningful recency weight while dampening single-exam spikes)
+  let ewma = ys[0];
+  for (let i = 1; i < n; i += 1) {
+    ewma = 0.45 * ys[i] + 0.55 * ewma;
+  }
+  if (n === 1) {
+    return { slope_per_exam: 0, r_squared: 0, ewma_score: Math.round(ewma), confidence: 20, latest_rebound: 0 };
+  }
+
+  const meanX = (n - 1) / 2;
+  const meanY = ys.reduce((a, b) => a + b, 0) / n;
+  let num = 0;
+  let denX = 0;
+  let denY = 0;
+  for (let i = 0; i < n; i += 1) {
+    const dx = i - meanX;
+    const dy = ys[i] - meanY;
+    num += dx * dy;
+    denX += dx * dx;
+    denY += dy * dy;
+  }
+  const slope = denX > 0 ? num / denX : 0;
+  const r2 = denX > 0 && denY > 0 ? Math.min(1, Math.max(0, (num * num) / (denX * denY))) : 0;
+  const latestRebound = ys[n - 1] - ys[n - 2];
+
+  // Confidence rewards more observations + stronger linear fit (R^2)
+  const sampleFactor = Math.min(1, (n - 1) / 3); // n=2 -> 0.33, n=3 -> 0.67, n=4+ -> 1.0
+  const fitFactor = n <= 2 ? 0.58 : 0.25 + 0.75 * r2;
+  const confidence = Math.max(25, Math.min(98, Math.round((0.32 + 0.68 * sampleFactor) * fitFactor * 100)));
+
+  return {
+    slope_per_exam: Math.round(slope * 10) / 10,
+    r_squared: Math.round(r2 * 100) / 100,
+    ewma_score: Math.round(ewma),
+    confidence,
+    latest_rebound: latestRebound,
+  };
+}
+
+function stableDaySlotHash(seed: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
 
 /**
  * Pure longitudinal trend analyzer: detects silent slippers (especially mid-tier students
@@ -378,8 +452,30 @@ export function computeClassLongitudinalTrends(params: {
 
     const latest = pts[pts.length - 1];
     const sparkline = pts.slice(-6).map((p) => p.score_pct);
+    const reg = computeTrendRegression(pts);
 
-    if (deltaPct <= -8 || (consecutiveDrops >= 2 && deltaPct <= -6)) {
+    // Suppress false slipper alerts when a 4+ exam student already rebounded sharply (+8+) on the latest exam
+    const isReboundingNoise = pts.length >= 4 && reg.latest_rebound >= 8 && latest.score_pct >= prevAvg - 4;
+    const isSteadySlide =
+      pts.length >= 4 &&
+      reg.slope_per_exam <= -3.2 &&
+      deltaPct <= -5 &&
+      reg.confidence >= 55;
+    const isStrongSlip =
+      !isReboundingNoise &&
+      (deltaPct <= -8 || (consecutiveDrops >= 2 && deltaPct <= -6) || isSteadySlide);
+
+    const isSteadyRise =
+      pts.length >= 4 &&
+      reg.slope_per_exam >= 3.2 &&
+      deltaPct >= 6 &&
+      recentAvg >= 68 &&
+      reg.confidence >= 55;
+    const isStrongRise =
+      (deltaPct >= 8 && recentAvg >= 68 && !(pts.length >= 4 && reg.latest_rebound <= -10)) ||
+      isSteadyRise;
+
+    if (isStrongSlip) {
       const isMiddleHidden = recentAvg >= 60 && recentAvg < 84;
       silentSlippers.push({
         student_id: stu.student_id,
@@ -393,11 +489,14 @@ export function computeClassLongitudinalTrends(params: {
         latest_date: latest.date,
         latest_topic: latest.label,
         sparkline,
+        slope_per_exam: reg.slope_per_exam,
+        ewma_score: reg.ewma_score,
+        confidence: reg.confidence,
         reason: isMiddleHidden
-          ? `均分由 ${prevAvg}% 滑至 ${recentAvg}%（降 ${Math.abs(deltaPct)}%），仍在及格线以上容易被忽略，建议尽早面批「${latest.label}」`
-          : `近期从 ${prevAvg}% 下滑至 ${recentAvg}%（降 ${Math.abs(deltaPct)}%），最近失分点在「${latest.label}」`,
+          ? `均分由 ${prevAvg}% 滑至 ${recentAvg}%（降 ${Math.abs(deltaPct)}%，斜率 ${reg.slope_per_exam}/次），仍在及格线以上容易被忽略，建议尽早面批「${latest.label}」`
+          : `近期从 ${prevAvg}% 下滑至 ${recentAvg}%（降 ${Math.abs(deltaPct)}%，斜率 ${reg.slope_per_exam}/次），最近失分点在「${latest.label}」`,
       });
-    } else if (deltaPct >= 8 && recentAvg >= 68) {
+    } else if (isStrongRise) {
       risingStars.push({
         student_id: stu.student_id,
         name: stu.name,
@@ -410,7 +509,10 @@ export function computeClassLongitudinalTrends(params: {
         latest_date: latest.date,
         latest_topic: latest.label,
         sparkline,
-        reason: `近期由 ${prevAvg}% 跃升至 ${recentAvg}%（进步 +${deltaPct}%），在「${latest.label}」表现亮眼，适合课上点名表扬`,
+        slope_per_exam: reg.slope_per_exam,
+        ewma_score: reg.ewma_score,
+        confidence: reg.confidence,
+        reason: `近期由 ${prevAvg}% 跃升至 ${recentAvg}%（进步 +${deltaPct}%，斜率 +${Math.abs(reg.slope_per_exam)}/次），在「${latest.label}」表现亮眼，适合课上点名表扬`,
       });
     }
   }
@@ -419,10 +521,16 @@ export function computeClassLongitudinalTrends(params: {
     if (a.is_middle_tier_hidden !== b.is_middle_tier_hidden) {
       return a.is_middle_tier_hidden ? -1 : 1;
     }
-    return a.delta_pct - b.delta_pct;
+    const scoreA = a.delta_pct * (0.6 + a.confidence / 200);
+    const scoreB = b.delta_pct * (0.6 + b.confidence / 200);
+    return scoreA - scoreB;
   });
 
-  risingStars.sort((a, b) => b.delta_pct - a.delta_pct);
+  risingStars.sort((a, b) => {
+    const scoreA = a.delta_pct * (0.6 + a.confidence / 200);
+    const scoreB = b.delta_pct * (0.6 + b.confidence / 200);
+    return scoreB - scoreA;
+  });
 
   const stubbornTopics: StubbornTopicEntry[] = Array.from(topicDateHits.values())
     .filter((entry) => {
@@ -541,6 +649,7 @@ export function buildPreClassOnStageBrief(params: {
   recordings?: FusionRecordingInput[];
   classFilter?: string | null;
   nowMs?: number;
+  rotationOffset?: number;
 }): PreClassOnStageBrief {
   const nowMs = params.nowMs ?? Date.now();
   const bj = getBeijingPartsLocal(nowMs);
@@ -633,88 +742,71 @@ export function buildPreClassOnStageBrief(params: {
     });
   }
 
-  // 2. 3 Distinct Layered Call-On Suggestions
-  const callOn: PreClassCallOnSuggestion[] = [];
-  const pickedStudentIds = new Set<string>();
-
-  // (a) Quiet student activation
-  const quietCand = params.fusedGraph.coverage_radar.blindspot_students.find(
-    (s) => !pickedStudentIds.has(s.student_id),
-  );
-  if (quietCand) {
-    pickedStudentIds.add(quietCand.student_id);
-    callOn.push({
-      student_id: quietCand.student_id,
-      name: quietCand.name,
-      role: "quiet_activate",
+  // 2. 3 Distinct Layered Call-On Suggestions + M135 Deterministic Day-Slot Fair Rotation Pool
+  const quietPool: PreClassCallOnSuggestion[] = params.fusedGraph.coverage_radar.blindspot_students
+    .slice(0, 6)
+    .map((q) => ({
+      student_id: q.student_id,
+      name: q.name,
+      role: "quiet_activate" as const,
       role_label: "安静生点亮",
       question_level: "概念口答 / 读题确认",
       reason:
-        quietCand.observation_count === 0
+        q.observation_count === 0
           ? "近期尚无课堂互动记录，给一道确定能答对的概念题建立课堂存在感"
-          : `已超过 ${quietCand.days_since_last_observation ?? 30} 天未互动，适合温和点名口答基础步`,
-    });
-  }
+          : `已超过 ${q.days_since_last_observation ?? 30} 天未互动，适合温和点名口答基础步`,
+    }));
 
-  // (b) Rising star praise (or high-mastery student)
-  const risingCand = params.trends.rising_stars.find(
-    (r) => !pickedStudentIds.has(r.student_id),
-  );
-  if (risingCand) {
-    pickedStudentIds.add(risingCand.student_id);
-    callOn.push({
-      student_id: risingCand.student_id,
-      name: risingCand.name,
+  const praisePool: PreClassCallOnSuggestion[] = [];
+  const praiseSeen = new Set<string>();
+  for (const r of params.trends.rising_stars.slice(0, 4)) {
+    praiseSeen.add(r.student_id);
+    praisePool.push({
+      student_id: r.student_id,
+      name: r.name,
       role: "rising_praise",
       role_label: "进步黑马点赞",
       question_level: "分享解题关键步",
-      reason: `近期进步 +${risingCand.delta_pct}%（达 ${risingCand.recent_avg}%），请其分享思路能正向激励全班`,
+      reason: `近期进步 +${r.delta_pct}%（达 ${r.recent_avg}%），请其分享思路能正向激励全班`,
     });
-  } else {
-    const solidCand = params.fusedGraph.student_summaries.find(
-      (s) => !pickedStudentIds.has(s.student_id) && (s.avg_score_rate ?? 0) >= 85,
-    );
-    if (solidCand) {
-      pickedStudentIds.add(solidCand.student_id);
-      callOn.push({
-        student_id: solidCand.student_id,
-        name: solidCand.name,
-        role: "rising_praise",
-        role_label: "思路示范",
-        question_level: "板演规范步骤",
-        reason: "近期掌握稳固，适合示范标准书写与验算步骤",
-      });
-    }
+  }
+  for (const s of params.fusedGraph.student_summaries) {
+    if (praisePool.length >= 5) break;
+    if (praiseSeen.has(s.student_id) || (s.avg_score_rate ?? 0) < 85) continue;
+    praiseSeen.add(s.student_id);
+    praisePool.push({
+      student_id: s.student_id,
+      name: s.name,
+      role: "rising_praise",
+      role_label: "思路示范",
+      question_level: "板演规范步骤",
+      reason: "近期掌握稳固，适合示范标准书写与验算步骤",
+    });
   }
 
-  // (c) Gentle foundation check (silent slipper or top weak student)
-  const slipCand = params.trends.silent_slippers.find(
-    (s) => !pickedStudentIds.has(s.student_id),
-  );
-  if (slipCand) {
-    pickedStudentIds.add(slipCand.student_id);
-    callOn.push({
-      student_id: slipCand.student_id,
-      name: slipCand.name,
+  const foundationPool: PreClassCallOnSuggestion[] = [];
+  const foundationSeen = new Set<string>();
+  for (const s of params.trends.silent_slippers.slice(0, 4)) {
+    foundationSeen.add(s.student_id);
+    foundationPool.push({
+      student_id: s.student_id,
+      name: s.name,
       role: "gentle_foundation",
       role_label: "滑坡托底关注",
       question_level: "基础热身第 1 步",
-      reason: `近期均分下滑 ${Math.abs(slipCand.delta_pct)}%（${slipCand.prev_avg}%→${slipCand.recent_avg}%），点名答热身基础步及时拉回注意力`,
+      reason: `近期均分下滑 ${Math.abs(s.delta_pct)}%（${s.prev_avg}%→${s.recent_avg}%），点名答热身基础步及时拉回注意力`,
     });
-  } else {
-    const weakTopicFirst = params.fusedGraph.topic_summaries[0];
-    const weakName = weakTopicFirst?.weak_students.find((nm) => {
+  }
+  const weakTopicFirst = params.fusedGraph.topic_summaries[0];
+  if (weakTopicFirst) {
+    for (const nm of weakTopicFirst.weak_students) {
+      if (foundationPool.length >= 5) break;
       const st = params.fusedGraph.student_summaries.find((x) => x.name === nm);
-      return st && !pickedStudentIds.has(st.student_id);
-    });
-    const weakStu = weakName
-      ? params.fusedGraph.student_summaries.find((x) => x.name === weakName)
-      : null;
-    if (weakStu) {
-      pickedStudentIds.add(weakStu.student_id);
-      callOn.push({
-        student_id: weakStu.student_id,
-        name: weakStu.name,
+      if (!st || foundationSeen.has(st.student_id)) continue;
+      foundationSeen.add(st.student_id);
+      foundationPool.push({
+        student_id: st.student_id,
+        name: st.name,
         role: "gentle_foundation",
         role_label: "薄弱托底",
         question_level: "基础热身题",
@@ -722,6 +814,34 @@ export function buildPreClassOnStageBrief(params: {
       });
     }
   }
+
+  const rotSeed =
+    typeof params.rotationOffset === "number" && Number.isFinite(params.rotationOffset)
+      ? Math.max(0, Math.trunc(params.rotationOffset))
+      : stableDaySlotHash(`${bj.isoDate}:${targetClass}:${pickedSlot?.period ?? 0}`);
+
+  const pickRotatedDistinct = (
+    pool: readonly PreClassCallOnSuggestion[],
+    taken: Set<string>,
+    salt: number,
+  ): PreClassCallOnSuggestion | null => {
+    const eligible = pool.filter((item) => !taken.has(item.student_id));
+    if (eligible.length === 0) return null;
+    // Rotate within top-3 highest-priority candidates so quality stays high while avoiding repeating the same 3 names every day
+    const windowSize = Math.min(3, eligible.length);
+    const chosen = eligible[(rotSeed + salt) % windowSize];
+    taken.add(chosen.student_id);
+    return chosen;
+  };
+
+  const callOn: PreClassCallOnSuggestion[] = [];
+  const pickedStudentIds = new Set<string>();
+  const pickedQuiet = pickRotatedDistinct(quietPool, pickedStudentIds, 0);
+  if (pickedQuiet) callOn.push(pickedQuiet);
+  const pickedPraise = pickRotatedDistinct(praisePool, pickedStudentIds, 1);
+  if (pickedPraise) callOn.push(pickedPraise);
+  const pickedFoundation = pickRotatedDistinct(foundationPool, pickedStudentIds, 2);
+  if (pickedFoundation) callOn.push(pickedFoundation);
 
   // 3. Latest classroom recording carryover strictly for this class (never bleed another class's unrelated recording)
   const sortedRecs = [...(params.recordings || [])].sort((a, b) =>
@@ -764,6 +884,11 @@ export function buildPreClassOnStageBrief(params: {
     notes: String(pickedSlot?.notes || "").trim().slice(0, 120),
     review_topics: reviewTopics,
     call_on_suggestions: callOn,
+    call_on_pool: {
+      quiet: quietPool,
+      praise: praisePool,
+      foundation: foundationPool,
+    },
     warmup_title: warmupTitle,
     warmup_outline: warmupOutline,
     warmup_prompt: warmupPrompt,

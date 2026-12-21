@@ -13,7 +13,7 @@ import { loadFusedStudentGraphFromDb } from "./student-graph-fusion.ts";
 import { commitRecordingStickingPointsToGraph } from "./lesson-to-homework.ts";
 
 // deno-lint-ignore no-explicit-any
-type AdminDb = any;
+type AdminDb = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 export interface CloudLlmConfigLite {
   baseUrl: string;
@@ -844,8 +844,13 @@ export async function enqueueHeadlessJob(params: {
       job_kind: req.jobKind,
       student_name: req.studentName || null,
       requested_format: req.requestedFormat,
+      include_exam_header: req.includeExamHeader,
       page_layout: req.pageLayout,
+      prompt: req.prompt.slice(0, 4000),
       prompt_preview: req.prompt.slice(0, 300),
+      content_markdown: req.contentMarkdown ? req.contentMarkdown.slice(0, 24_000) : "",
+      answer_key: req.answerKey ? req.answerKey.slice(0, 10_000) : "",
+      retried_from_run_id: safeTrim(rawBody.retried_from_run_id, 80) || null,
       headless: true,
     },
     deliverables_json: [],
@@ -870,8 +875,9 @@ export async function enqueueHeadlessJob(params: {
   });
 
   // Use EdgeRuntime.waitUntil for non-blocking background jobs when requested and available
-  // deno-lint-ignore no-explicit-any
-  const edgeRuntime = (globalThis as any).EdgeRuntime;
+  const edgeRuntime = (
+    globalThis as { EdgeRuntime?: { waitUntil?: (promise: Promise<unknown>) => void } }
+  ).EdgeRuntime;
   if (req.runAsync && edgeRuntime && typeof edgeRuntime.waitUntil === "function") {
     edgeRuntime.waitUntil(runPromise.catch(() => {}));
     return {
@@ -917,6 +923,135 @@ export async function enqueueHeadlessJob(params: {
   };
 }
 
+export const HEADLESS_STALE_TIMEOUT_MS = 10 * 60_000;
+
+export function isHeadlessJobStale(
+  row: Record<string, unknown>,
+  nowMs = Date.now(),
+): boolean {
+  const st = String(row.status || "");
+  if (st !== "queued" && st !== "running") return false;
+  const tsRaw = String(row.updated_at || row.started_at || row.created_at || "");
+  const tsMs = Date.parse(tsRaw);
+  if (!Number.isFinite(tsMs)) return false;
+  return nowMs - tsMs > HEADLESS_STALE_TIMEOUT_MS;
+}
+
+export function buildRetryHeadlessJobPayload(params: {
+  existingRow: Record<string, unknown>;
+  artifactContent?: string | null;
+  artifactAnswerKey?: string | null;
+  targetFormat?: "latex_pdf" | "word_docx" | "auto" | null;
+}): Record<string, unknown> {
+  const { existingRow, artifactContent, artifactAnswerKey, targetFormat } = params;
+  const input =
+    existingRow.input_json && typeof existingRow.input_json === "object"
+      ? (existingRow.input_json as Record<string, unknown>)
+      : {};
+  const capId = String(existingRow.capability_id || "headless:generate_doc");
+  const rawKind = safeTrim(input.job_kind, 40) || capId.replace(/^(?:headless|auto):/u, "");
+  const deliverables = Array.isArray(existingRow.deliverables_json)
+    ? (existingRow.deliverables_json as Array<Record<string, unknown>>)
+    : [];
+  const primaryDeliv = deliverables[0] && typeof deliverables[0] === "object" ? deliverables[0] : null;
+  const fallbackExcerpt = safeTrim(primaryDeliv?.preview_excerpt, 2000);
+  const storedMarkdown = safeTrim(artifactContent, 28_000) || safeTrim(input.content_markdown, 28_000);
+  const storedAnswerKey = safeTrim(artifactAnswerKey, 12_000) || safeTrim(input.answer_key, 12_000);
+  const storedPrompt =
+    safeTrim(input.prompt, 4000) ||
+    safeTrim(input.prompt_preview, 1000) ||
+    safeTrim(input.summary, 1000) ||
+    fallbackExcerpt ||
+    `请重新整理并排版：${safeTrim(existingRow.title, 120) || "教学文档"}`;
+
+  let nextFormat: "latex_pdf" | "word_docx" | "auto" = "auto";
+  if (targetFormat === "latex_pdf" || targetFormat === "word_docx") {
+    nextFormat = targetFormat;
+  } else {
+    const prevReqFmt = safeTrim(input.requested_format, 24);
+    if (prevReqFmt === "latex_pdf" || prevReqFmt === "word_docx") {
+      nextFormat = prevReqFmt;
+    }
+  }
+
+  return {
+    job_kind: rawKind,
+    title: safeTrim(existingRow.title, 140) || "教学文档生成",
+    prompt: storedPrompt,
+    content_markdown: storedMarkdown,
+    answer_key: storedAnswerKey,
+    class_name: safeTrim(existingRow.class_name, 60),
+    subject: safeTrim(existingRow.subject, 40),
+    student_name: safeTrim(input.student_name, 60),
+    format: nextFormat,
+    include_exam_header: input.include_exam_header === true,
+    page_layout: input.page_layout === "a3_two_col" ? "a3_two_col" : "a4_portrait",
+    retried_from_run_id: safeTrim(existingRow.run_id, 80),
+  };
+}
+
+export async function retryOrConvertHeadlessJob(params: {
+  adminDb: AdminDb;
+  workspaceId: string;
+  userId: string;
+  runId: string;
+  targetFormat?: "latex_pdf" | "word_docx" | "auto" | null;
+  cloudCfg: CloudLlmConfigLite | null;
+}): Promise<{ ok: boolean; job: HeadlessJobView; external_send: false }> {
+  const { adminDb, workspaceId, userId, runId, targetFormat, cloudCfg } = params;
+  const cleanRunId = safeTrim(runId, 80);
+  if (!cleanRunId) {
+    throw new Error("缺少要重试或转换的后台任务编号");
+  }
+  const { data: existingRow, error } = await adminDb
+    .from("core_preparation_runs")
+    .select("*")
+    .eq("workspace_id", workspaceId)
+    .eq("run_id", cleanRunId)
+    .maybeSingle();
+  if (error || !existingRow) {
+    throw new Error("未找到对应的后台成稿记录");
+  }
+
+  let artifactContent = "";
+  let artifactAnswerKey = "";
+  const deliverables = Array.isArray(existingRow.deliverables_json)
+    ? (existingRow.deliverables_json as Array<Record<string, unknown>>)
+    : [];
+  const primaryArtifactId = safeTrim(deliverables[0]?.artifact_id, 80);
+  if (primaryArtifactId) {
+    const { data: artRow } = await adminDb
+      .from("artifacts")
+      .select("artifact")
+      .eq("workspace_id", workspaceId)
+      .eq("artifact_id", primaryArtifactId)
+      .maybeSingle();
+    const artObj =
+      artRow && typeof artRow.artifact === "object" && artRow.artifact
+        ? (artRow.artifact as Record<string, unknown>)
+        : null;
+    if (artObj) {
+      artifactContent = safeTrim(artObj.content, 28_000);
+      artifactAnswerKey = safeTrim(artObj.answer_key, 12_000);
+    }
+  }
+
+  const nextPayload = buildRetryHeadlessJobPayload({
+    existingRow: existingRow as Record<string, unknown>,
+    artifactContent,
+    artifactAnswerKey,
+    targetFormat: targetFormat ?? null,
+  });
+
+  return enqueueHeadlessJob({
+    adminDb,
+    workspaceId,
+    userId,
+    rawBody: nextPayload,
+    cloudCfg,
+  });
+}
+
 export async function listHeadlessJobs(
   adminDb: AdminDb,
   workspaceId: string,
@@ -932,6 +1067,33 @@ export async function listHeadlessJobs(
     .limit(safeLimit);
 
   const rows = Array.isArray(data) ? (data as Array<Record<string, unknown>>) : [];
+  const nowMs = Date.now();
+  const staleIds: string[] = [];
+  for (const row of rows) {
+    if (isHeadlessJobStale(row, nowMs)) {
+      const rid = safeTrim(row.run_id, 80);
+      if (rid) staleIds.push(rid);
+      row.status = "failed";
+      row.error_message = "云端排版超时，点「重新生成」可立即重试";
+      row.updated_at = new Date(nowMs).toISOString();
+    }
+  }
+  if (staleIds.length > 0) {
+    const failIso = new Date(nowMs).toISOString();
+    await adminDb
+      .from("core_preparation_runs")
+      .update({
+        status: "failed",
+        error_message: "云端排版超时，点「重新生成」可立即重试",
+        completed_at: failIso,
+        updated_at: failIso,
+      })
+      .eq("workspace_id", workspaceId)
+      .in("run_id", staleIds)
+      .in("status", ["queued", "running"])
+      .catch(() => {});
+  }
+
   return {
     ok: true,
     jobs: rows.map(mapHeadlessRunToJobView),
