@@ -2426,7 +2426,7 @@ export default function ChatModalScreen() {
 
             {/* Center-Stage Real Interactive Composer with Perched Pop-Doodle π Emblem */}
             <View style={styles.piComposerAnchor}>
-              <PiPlanetEmblemPerch size={50} right={16} />
+              <PiPlanetEmblemPerch variant="plane" size={52} right={16} />
               <View
                 style={[
                   styles.piComposerCard,

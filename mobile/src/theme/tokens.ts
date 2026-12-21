@@ -35,26 +35,6 @@ export interface EduPiAccentOption {
 
 export const ACCENT_PRESET_OPTIONS: readonly EduPiAccentOption[] = [
   {
-    id: 'default',
-    label: '默认',
-    swatchLight: '#D9541E',
-    swatchDark: '#2F6BFF',
-    light: {
-      accent: '#D9541E',
-      accentHover: '#BF4616',
-      accentContrast: '#FFFFFF',
-      accentSoft: 'rgba(217, 84, 30, 0.10)',
-      accentBorder: 'rgba(217, 84, 30, 0.26)',
-    },
-    dark: {
-      accent: '#2F6BFF',
-      accentHover: '#4A80FF',
-      accentContrast: '#FFFFFF',
-      accentSoft: 'rgba(47, 107, 255, 0.15)',
-      accentBorder: 'rgba(47, 107, 255, 0.34)',
-    },
-  },
-  {
     id: 'pi_planet',
     label: 'π 星球',
     swatchLight: '#7A3BFF',
@@ -72,6 +52,26 @@ export const ACCENT_PRESET_OPTIONS: readonly EduPiAccentOption[] = [
       accentContrast: '#120D24',
       accentSoft: 'rgba(168, 123, 255, 0.18)',
       accentBorder: 'rgba(168, 123, 255, 0.40)',
+    },
+  },
+  {
+    id: 'default',
+    label: '暖纸经典',
+    swatchLight: '#D9541E',
+    swatchDark: '#2F6BFF',
+    light: {
+      accent: '#D9541E',
+      accentHover: '#BF4616',
+      accentContrast: '#FFFFFF',
+      accentSoft: 'rgba(217, 84, 30, 0.10)',
+      accentBorder: 'rgba(217, 84, 30, 0.26)',
+    },
+    dark: {
+      accent: '#2F6BFF',
+      accentHover: '#4A80FF',
+      accentContrast: '#FFFFFF',
+      accentSoft: 'rgba(47, 107, 255, 0.15)',
+      accentBorder: 'rgba(47, 107, 255, 0.34)',
     },
   },
   {

@@ -1234,7 +1234,7 @@ export default function HomeScreen() {
             {/* #1 Single Unmistakable Home Hero Focus Card (Pigou UI Single Primary Focus) */}
             <View style={{ position: 'relative', paddingTop: isPiPlanet && !isDark ? 30 : 0 }}>
               {isPiPlanet && !isDark ? (
-                <PiPlanetEmblemPerch size={46} right={16} topOffset={2} />
+                <PiPlanetEmblemPerch variant="pencil" size={54} right={14} topOffset={2} />
               ) : null}
               <Card variant="elevated" padding="lg" radius="xl">
               <View style={{ position: 'relative', gap: spacing.sm }}>

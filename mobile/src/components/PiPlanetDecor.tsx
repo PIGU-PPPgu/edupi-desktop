@@ -1,7 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Animated as RNAnimated,
+  AppState,
+  Easing,
   Image,
+  Pressable,
   StyleSheet,
   Text,
   View,
@@ -11,60 +14,320 @@ import {
 } from 'react-native';
 
 import { useTheme } from '@/theme';
-import { ASTRYX_EASING, useReducedMotion } from '@/ui';
+import {
+  ASTRYX_EASING,
+  SPRING_CONFIGS,
+  triggerLightHaptic,
+  useReducedMotion,
+} from '@/ui';
+
+export type PiEmblemVariant = 'candy' | 'ribbon' | 'pencil' | 'badge' | 'memphis' | 'plane';
+
+export const PI_EMBLEM_ORDER: readonly PiEmblemVariant[] = [
+  'pencil',
+  'plane',
+  'badge',
+  'memphis',
+  'candy',
+  'ribbon',
+];
+
+export const PI_EMBLEM_META: Record<
+  PiEmblemVariant,
+  { source: ImageSourcePropType; aspect: number; label: string }
+> = {
+  candy: {
+    source: require('../../assets/images/pi-planet/pi-emblem-candy.png') as ImageSourcePropType,
+    aspect: 354 / 360,
+    label: '立体糖果 π',
+  },
+  ribbon: {
+    source: require('../../assets/images/pi-planet/pi-emblem-ribbon.png') as ImageSourcePropType,
+    aspect: 280 / 268,
+    label: '彩带波普 π',
+  },
+  pencil: {
+    source: require('../../assets/images/pi-planet/pi-emblem-pencil.png') as ImageSourcePropType,
+    aspect: 243 / 289,
+    label: '铅笔星环 π',
+  },
+  badge: {
+    source: require('../../assets/images/pi-planet/pi-emblem-badge.png') as ImageSourcePropType,
+    aspect: 298 / 296,
+    label: '搪瓷贴纸 π',
+  },
+  memphis: {
+    source: require('../../assets/images/pi-planet/pi-emblem-memphis.png') as ImageSourcePropType,
+    aspect: 271 / 275,
+    label: '孟菲斯几何 π',
+  },
+  plane: {
+    source: require('../../assets/images/pi-planet/pi-emblem-plane.png') as ImageSourcePropType,
+    aspect: 285 / 286,
+    label: '纸飞机星光 π',
+  },
+};
 
 export const PI_PLANET_ASSETS = {
-  emblemPerch: require('../../assets/images/pi-planet/pi-emblem-perch.png') as ImageSourcePropType,
   rocketCorner: require('../../assets/images/pi-planet/pi-rocket-corner.png') as ImageSourcePropType,
   painterCorner: require('../../assets/images/pi-planet/pi-painter-corner.png') as ImageSourcePropType,
   waveFooter: require('../../assets/images/pi-planet/pi-wave-footer.png') as ImageSourcePropType,
 } as const;
 
 /**
- * Playful chunky 3D electric-purple & yellow pop-doodle π emblem perched cleanly
- * on the top-right edge of a Hero card or AI Composer box (pointerEvents="none").
+ * Shared native GPU-driven micro-float & interactive spring-poke hook (zero Reanimated worklets).
+ * Respects system Reduce Motion and pauses automatically when app is backgrounded.
+ */
+function useLivelyPiMotion(floating: boolean, reduced: boolean) {
+  const [appActive, setAppActive] = useState(AppState.currentState === 'active');
+  const [floatAnim] = useState(() => new RNAnimated.Value(0));
+  const [pokeScale] = useState(() => new RNAnimated.Value(1));
+  const [pokeTilt] = useState(() => new RNAnimated.Value(0));
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const sub = AppState.addEventListener('change', (st) => {
+      if (mountedRef.current) setAppActive(st === 'active');
+    });
+    return () => {
+      mountedRef.current = false;
+      sub.remove();
+    };
+  }, []);
+
+  // Gentle entrance settle pop
+  useEffect(() => {
+    if (reduced) {
+      pokeScale.setValue(1);
+      return;
+    }
+    pokeScale.setValue(0.86);
+    RNAnimated.spring(pokeScale, {
+      toValue: 1,
+      ...SPRING_CONFIGS.pressOut,
+    }).start();
+  }, [pokeScale, reduced]);
+
+  // Whisper-soft breathing micro-float (100% native driver, zero JS thread load)
+  useEffect(() => {
+    if (!floating || reduced || !appActive) {
+      floatAnim.setValue(0);
+      return;
+    }
+    const loop = RNAnimated.loop(
+      RNAnimated.sequence([
+        RNAnimated.timing(floatAnim, {
+          toValue: 1,
+          duration: 1850,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+        RNAnimated.timing(floatAnim, {
+          toValue: 0,
+          duration: 1850,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [appActive, floatAnim, floating, reduced]);
+
+  const triggerPoke = () => {
+    if (reduced) return;
+    pokeScale.stopAnimation();
+    pokeTilt.stopAnimation();
+    RNAnimated.parallel([
+      RNAnimated.sequence([
+        RNAnimated.timing(pokeScale, {
+          toValue: 1.16,
+          duration: 95,
+          easing: ASTRYX_EASING.entrance,
+          useNativeDriver: true,
+        }),
+        RNAnimated.spring(pokeScale, {
+          toValue: 1,
+          ...SPRING_CONFIGS.snappy,
+        }),
+      ]),
+      RNAnimated.sequence([
+        RNAnimated.timing(pokeTilt, {
+          toValue: 1,
+          duration: 85,
+          easing: ASTRYX_EASING.entrance,
+          useNativeDriver: true,
+        }),
+        RNAnimated.timing(pokeTilt, {
+          toValue: -0.7,
+          duration: 110,
+          easing: ASTRYX_EASING.standard,
+          useNativeDriver: true,
+        }),
+        RNAnimated.spring(pokeTilt, {
+          toValue: 0,
+          ...SPRING_CONFIGS.snappy,
+        }),
+      ]),
+    ]).start();
+  };
+
+  const translateY = floatAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, -3.5],
+  });
+  const floatRotate = floatAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['-2deg', '2deg'],
+  });
+  const pokeRotate = pokeTilt.interpolate({
+    inputRange: [-1, 0, 1],
+    outputRange: ['-13deg', '0deg', '13deg'],
+  });
+
+  return {
+    animatedStyle: reduced
+      ? undefined
+      : {
+          transform: [
+            { translateY },
+            { rotate: floatRotate },
+            { rotate: pokeRotate },
+            { scale: pokeScale },
+          ],
+        },
+    triggerPoke,
+  };
+}
+
+/**
+ * Playful chunky pop-doodle pure π emblem perched on the top-right corner of a Hero card
+ * or AI Composer box. Supports gentle breathing micro-float & tap-to-wiggle/cycle surprise!
  */
 export function PiPlanetEmblemPerch({
+  variant = 'candy',
   size = 48,
   right = 16,
   topOffset,
+  floating = true,
+  interactive = true,
+  cycleOnTap = true,
   style,
 }: {
+  variant?: PiEmblemVariant;
   size?: number;
   right?: number;
   topOffset?: number;
+  floating?: boolean;
+  interactive?: boolean;
+  cycleOnTap?: boolean;
   style?: StyleProp<ViewStyle>;
 }) {
-  const height = Math.round(size * (374 / 380));
+  const reduced = useReducedMotion();
+  const [tapSteps, setTapSteps] = useState(0);
+  const { animatedStyle, triggerPoke } = useLivelyPiMotion(floating, reduced);
+
+  const baseIdx = Math.max(0, PI_EMBLEM_ORDER.indexOf(variant));
+  const activeVariant = PI_EMBLEM_ORDER[(baseIdx + tapSteps) % PI_EMBLEM_ORDER.length];
+  const meta = PI_EMBLEM_META[activeVariant];
+  const height = Math.round(size * meta.aspect);
   const resolvedTop = topOffset ?? -Math.round(height * 0.62);
 
-  return (
-    <View
-      pointerEvents="none"
-      style={[
-        styles.emblemWrap,
-        {
-          right,
-          top: resolvedTop,
-          width: size,
-          height,
-        },
-        style,
-      ]}>
+  const handlePress = () => {
+    triggerLightHaptic();
+    triggerPoke();
+    if (cycleOnTap) {
+      setTapSteps((prev) => prev + 1);
+    }
+  };
+
+  const visual = (
+    <RNAnimated.View style={animatedStyle}>
       <Image
-        source={PI_PLANET_ASSETS.emblemPerch}
+        source={meta.source}
         style={{ width: size, height }}
         resizeMode="contain"
         accessibilityIgnoresInvertColors
       />
-    </View>
+    </RNAnimated.View>
+  );
+
+  if (!interactive) {
+    return (
+      <View
+        pointerEvents="none"
+        style={[styles.emblemWrap, { right, top: resolvedTop, width: size, height }, style]}>
+        {visual}
+      </View>
+    );
+  }
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${meta.label}，轻点互动切换样式`}
+      hitSlop={6}
+      onPress={handlePress}
+      style={[styles.emblemWrap, { right, top: resolvedTop, width: size, height }, style]}>
+      {visual}
+    </Pressable>
+  );
+}
+
+/**
+ * Compact inline pure π emblem for dense tab headers, clearance celebration badges, and empty states.
+ */
+export function PiPlanetMiniEmblem({
+  variant = 'candy',
+  size = 30,
+  floating = true,
+  cycleOnTap = true,
+  style,
+}: {
+  variant?: PiEmblemVariant;
+  size?: number;
+  floating?: boolean;
+  cycleOnTap?: boolean;
+  style?: StyleProp<ViewStyle>;
+}) {
+  const reduced = useReducedMotion();
+  const [tapSteps, setTapSteps] = useState(0);
+  const { animatedStyle, triggerPoke } = useLivelyPiMotion(floating, reduced);
+
+  const baseIdx = Math.max(0, PI_EMBLEM_ORDER.indexOf(variant));
+  const activeVariant = PI_EMBLEM_ORDER[(baseIdx + tapSteps) % PI_EMBLEM_ORDER.length];
+  const meta = PI_EMBLEM_META[activeVariant];
+  const height = Math.round(size * meta.aspect);
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${meta.label}，轻点切换`}
+      hitSlop={6}
+      onPress={() => {
+        triggerLightHaptic();
+        triggerPoke();
+        if (cycleOnTap) {
+          setTapSteps((prev) => prev + 1);
+        }
+      }}
+      style={[{ width: size, height, alignItems: 'center', justifyContent: 'center' }, style]}>
+      <RNAnimated.View style={animatedStyle}>
+        <Image
+          source={meta.source}
+          style={{ width: size, height }}
+          resizeMode="contain"
+          accessibilityIgnoresInvertColors
+        />
+      </RNAnimated.View>
+    </Pressable>
   );
 }
 
 /**
  * Scheme C top corner framing artwork: ringed purple π-planet + explorer riding π pencil rocket
  * on the top-left, joyful kid painter splashing lavender ribbon on the top-right.
- * Reserves a clean open stage so the centered title below never collides with artwork.
  */
 export function PiPlanetHeaderStage({
   compact = false,
@@ -160,7 +423,7 @@ export function PiPlanetFooterWave({
 }
 
 /**
- * Crisp Scheme C editorial badge pill (e.g. "π 星球洞察" / "今日小派建议 1/3").
+ * Crisp Scheme C editorial badge pill (e.g. "π 星球洞察 · 1/3").
  */
 export function PiPlanetPillBadge({
   label,

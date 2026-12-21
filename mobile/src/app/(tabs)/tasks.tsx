@@ -45,6 +45,7 @@ import { subscribeAppControlEvents } from '@/state/appControl';
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
+import { PiPlanetEmblemPerch } from '@/components/PiPlanetDecor';
 import { setTabBadgeCount } from '@/utils/tabScrollToTop';
 import {
   Button,
@@ -130,7 +131,7 @@ function artifactBody(item: ArtifactRecord): string {
 }
 
 export default function WorkspaceBoardScreen() {
-  const { colors, radii, spacing, typography } = useTheme();
+  const { colors, isDark, isPiPlanet, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const { workspaceId, phase } = useSession();
   const { tab: routeTab } = useLocalSearchParams<{ tab?: string }>();
@@ -535,7 +536,11 @@ export default function WorkspaceBoardScreen() {
         <View style={{ gap: spacing.md }}>
           {/* #1 Focal Priority Task Card (Hidden during search/filter so results sit at top) */}
           {topPriorityTask && !taskSearch.trim() && filter === 'all' && timeFocus === 'all' ? (
-            <Card variant="elevated" padding="md" radius="xl">
+            <View style={{ position: 'relative', paddingTop: isPiPlanet && !isDark ? 26 : 0 }}>
+              {isPiPlanet && !isDark ? (
+                <PiPlanetEmblemPerch variant="ribbon" size={44} right={14} topOffset={0} />
+              ) : null}
+              <Card variant="elevated" padding="md" radius="xl">
               <View style={{ gap: 10 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <Pill
@@ -569,7 +574,8 @@ export default function WorkspaceBoardScreen() {
                   }}
                 />
               </View>
-            </Card>
+              </Card>
+            </View>
           ) : null}
 
           {/* Wslh Homework Registry Section (only when linked) */}

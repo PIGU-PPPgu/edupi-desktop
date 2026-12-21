@@ -32,6 +32,7 @@ import {
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
+import { PiPlanetEmblemPerch } from '@/components/PiPlanetDecor';
 import {
   Button,
   Card,
@@ -57,7 +58,7 @@ interface AssetTileItem {
 }
 
 export default function ArchiveScreen() {
-  const { colors, radii, spacing, typography } = useTheme();
+  const { colors, isDark, isPiPlanet, radii, spacing, typography } = useTheme();
   const router = useRouter();
   const { workspaceId } = useSession();
   const wslh = useWslhSession();
@@ -225,7 +226,11 @@ export default function ArchiveScreen() {
         />
       }>
       {/* #1 Focal Hero Card: EduPi Native Teaching Asset Vault (M124: External connectors demoted to helpers!) */}
-      <Card variant="elevated" padding="lg" radius="xl">
+      <View style={{ position: 'relative', paddingTop: isPiPlanet && !isDark ? 28 : 0 }}>
+        {isPiPlanet && !isDark ? (
+          <PiPlanetEmblemPerch variant="memphis" size={46} right={16} topOffset={0} />
+        ) : null}
+        <Card variant="elevated" padding="lg" radius="xl">
         <View style={{ gap: spacing.md }}>
           <View style={{ gap: spacing.sm }}>
             <View style={styles.heroTopRow}>
@@ -270,7 +275,8 @@ export default function ArchiveScreen() {
             }))}
           />
         </View>
-      </Card>
+        </Card>
+      </View>
 
       {/* 2. Pure 2x2 Teaching Asset Grid (Zero Settings Mixed In!) */}
       <View style={{ gap: spacing.xs }}>

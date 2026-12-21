@@ -40,7 +40,7 @@ interface ThemePrefsState {
 
 let cachedThemePrefs: ThemePrefsState = {
   appearancePreference: 'system',
-  accentPreset: 'default',
+  accentPreset: 'pi_planet',
   fontScalePreset: 'standard',
 };
 let themeHydrated = false;
@@ -166,7 +166,7 @@ interface AppearanceContextValue {
 const AppearanceContext = createContext<AppearanceContextValue>({
   appearancePreference: 'system',
   setAppearancePreference: () => {},
-  accentPreset: 'default',
+  accentPreset: 'pi_planet',
   setAccentPreset: () => {},
   fontScalePreset: 'standard',
   setFontScalePreset: () => {},

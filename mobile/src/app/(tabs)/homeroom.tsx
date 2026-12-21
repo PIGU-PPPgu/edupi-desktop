@@ -50,6 +50,7 @@ import { useWorkspaceUiConfig } from '@/state/workspaceUiConfig';
 import { useWslhSession } from '@/state/wslhSession';
 import type { HomeroomQuickTileId } from '@/api/workspaceUiConfig';
 import { useTheme } from '@/theme';
+import { PiPlanetEmblemPerch } from '@/components/PiPlanetDecor';
 import { setTabBadgeCount } from '@/utils/tabScrollToTop';
 import { computeHomeroomDailyClearance } from '@/utils/homeroomCloseoutMetrics';
 import { patchEduPiWidgetSnapshot } from '@/utils/queryCachePersist';
@@ -74,7 +75,7 @@ import { subscribeAppControlEvents } from '@/state/appControl';
 import { getTodayIso } from '@/utils/date';
 
 export default function HomeroomScreen() {
-  const { colors, radii, spacing, typography } = useTheme();
+  const { colors, isDark, isPiPlanet, radii, spacing, typography } = useTheme();
   const reducedMotion = useReducedMotion();
   const { showToast } = useToast();
   const router = useRouter();
@@ -496,7 +497,11 @@ export default function HomeroomScreen() {
               ) : null}
 
               {/* #1 Clear Homeroom Focal Hero Card */}
-              <Card variant="elevated" padding="md" radius="xl">
+              <View style={{ position: 'relative', paddingTop: isPiPlanet && !isDark ? 28 : 0 }}>
+                {isPiPlanet && !isDark ? (
+                  <PiPlanetEmblemPerch variant="badge" size={46} right={14} topOffset={0} />
+                ) : null}
+                <Card variant="elevated" padding="md" radius="xl">
                 <View style={{ gap: 10 }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                     <Pill label={homeroomFocal.badge} tone="accent" />
@@ -520,7 +525,8 @@ export default function HomeroomScreen() {
                     }}
                   />
                 </View>
-              </Card>
+                </Card>
+              </View>
 
               {/* M116: Daily 4-Item Clearance Ring Card (Single KPI & Clearance Hub — removes duplicate status strip) */}
               <HomeroomClearanceRingCard

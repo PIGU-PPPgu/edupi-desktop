@@ -37,6 +37,7 @@ import { usePullToRefresh } from '@/state/queries';
 import { useUnifiedStudents } from '@/state/unifiedStudents';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
+import { PiPlanetMiniEmblem } from '@/components/PiPlanetDecor';
 import { subscribeTabScrollToTop } from '@/utils/tabScrollToTop';
 import {
   buildRosterQuickBuckets,
@@ -73,7 +74,7 @@ type StudentSortMode = 'no' | 'name' | 'points';
 const ROSTER_DENSITY_STORE_KEY = 'edupi_roster_density_v1';
 
 export default function ClassesScreen() {
-  const { colors, radii, spacing, typography } = useTheme();
+  const { colors, isDark, isPiPlanet, radii, spacing, typography } = useTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { scrollY, onScroll } = useLargeTitleScroll();
@@ -362,6 +363,9 @@ export default function ClassesScreen() {
                 }
               }}
               style={styles.classTitleTap}>
+              {isPiPlanet && !isDark ? (
+                <PiPlanetMiniEmblem variant="candy" size={24} />
+              ) : null}
               <Text numberOfLines={1} style={[typography.headline, { color: colors.text, fontWeight: '700' }]}>
                 {isWslhPrimary ? wslh.activeClassName || '当前班级' : '班级与学生档案'}
               </Text>
