@@ -426,6 +426,18 @@ export interface L5AutonomyPromotionHint {
   reason: string;
 }
 
+export interface L5FeishuPerceptionStatus {
+  enabled: boolean;
+  available: boolean;
+  authenticated: boolean;
+  botAvailable: boolean;
+  userAvailable: boolean;
+  authExpired: boolean;
+  error: string | null;
+  readOnly: true;
+  lastSyncedAt: string | null;
+}
+
 export interface L5EngineInboxSnapshot {
   ok: boolean;
   connected: boolean;
@@ -518,6 +530,7 @@ export interface L5EngineInboxSnapshot {
     zhixueMemoryAsOf?: string | null;
     zhixueMemoryStale?: boolean;
   };
+  feishuPerception?: L5FeishuPerceptionStatus;
   recentTraces: L5TraceSummary[];
   sqliteStats?: {
     workflowSnapshots: number;

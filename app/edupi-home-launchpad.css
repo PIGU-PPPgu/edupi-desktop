@@ -1398,6 +1398,7 @@ html.dark .edupi-home-boards button > span:last-child {
 .edupi-l5-desk__sources { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .edupi-l5-desk__sources em { font-style: normal; padding: 2px 7px; border: 1px solid var(--ep-border); border-radius: 999px; font-size: 11px; color: var(--ep-muted); }
 .edupi-l5-desk__sources em.is-on { color: var(--ep-text); background: var(--ep-surface-soft); }
+.edupi-l5-desk__sources em.is-warn { color: var(--ep-orange, #b45309); border-color: color-mix(in srgb, var(--ep-orange, #d97706) 45%, var(--ep-border)); background: color-mix(in srgb, var(--ep-orange, #d97706) 8%, var(--ep-surface)); }
 .edupi-l5-desk__title-wrap h2 { margin: 0; font-size: 17px; font-weight: 620; letter-spacing: -.02em; color: var(--ep-text); }
 .edupi-l5-desk__toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
 .edupi-l5-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 30px; padding: 0 11px; border: 1px solid var(--ep-border); border-radius: 8px; background: var(--ep-surface); color: var(--ep-text); font-size: 12px; font-weight: 500; cursor: pointer; }
@@ -1410,6 +1411,9 @@ html.dark .edupi-home-boards button > span:last-child {
 .edupi-l5-desk__drawer { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--ep-border); border-radius: 10px; background: var(--ep-surface-soft); }
 .edupi-l5-desk__drawer textarea, .edupi-l5-desk__drawer input { width: 100%; padding: 8px 10px; border: 1px solid var(--ep-border); border-radius: 8px; background: var(--ep-surface); color: var(--ep-text); font: inherit; font-size: 12px; }
 .edupi-l5-field { display: grid; gap: 4px; font-size: 11px; color: var(--ep-muted); }
+.edupi-l5-field--check { display: inline-flex; align-items: center; gap: 8px; color: var(--ep-text); cursor: pointer; }
+.edupi-l5-field--check input { width: auto; margin: 0; }
+.edupi-l5-desk__clip-sources { display: flex; flex-wrap: wrap; gap: 6px; }
 .edupi-l5-desk__drawer-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .edupi-l5-timeline { display: flex; flex-wrap: wrap; gap: 8px; }
 .edupi-l5-pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid var(--ep-border); border-radius: 999px; background: var(--ep-surface-soft); font-size: 12px; color: var(--ep-text); }

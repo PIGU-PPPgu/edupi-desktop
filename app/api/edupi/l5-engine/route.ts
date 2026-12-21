@@ -9,9 +9,12 @@ import { isL5EngineApiRequestAllowed } from "@/lib/edupi-l5-api-auth";
 import {
   collectDesktopFolderSignals,
   collectDingTalkSignals,
+  collectFeishuSignals,
   collectZhixueCacheSignals,
   mapL5BridgeSignalToLocalPerceptionEvent,
+  probeFeishuAuth,
   readL5BridgeConfig,
+  saveL5BridgeConfig,
   startWatchedFolderObserver,
   type WatchedFolderObserverHandle,
 } from "@/lib/edupi-l5-bridge";
@@ -36,6 +39,7 @@ import {
   l5ArtifactContentType,
   postL5EngineAction,
   type L5EngineInboxSnapshot,
+  type L5FeishuPerceptionStatus,
   type L5QuestionBankContext,
   type L5QuestionBankHint,
   type L5QuestionBankProviderId,
@@ -660,15 +664,86 @@ async function autoCommitEligibleBackgroundRuns(params: {
   }
 }
 
+const FEISHU_AUTH_CACHE_TTL_MS = 30_000;
+let cachedFeishuAuthProbe: {
+  atMs: number;
+  envBin: string;
+  auth: Awaited<ReturnType<typeof probeFeishuAuth>>;
+} | null = null;
+
+function invalidateFeishuPerceptionStatusCache(): void {
+  cachedFeishuAuthProbe = null;
+}
+
+async function resolveFeishuPerceptionStatus(options: { forceRefresh?: boolean } = {}): Promise<L5FeishuPerceptionStatus | undefined> {
+  const isTestRuntime =
+    process.env.NODE_ENV === "test" ||
+    Boolean(process.env.NODE_TEST_CONTEXT) ||
+    process.execArgv.some((arg) => arg === "--test" || arg.startsWith("--test-"));
+  const explicitBin = process.env.EDUPI_LARK_BIN?.trim() || "";
+  const explicitCfg = process.env.EDUPI_L5_BRIDGE_CONFIG_PATH?.trim() || "";
+  // Never probe host lark-cli or host ~/.pi config during unrelated automated tests unless explicitly wired.
+  if (isTestRuntime && !explicitBin && !explicitCfg) {
+    return undefined;
+  }
+  try {
+    // Always read bridge config fresh (~300B) so toggles made via /api/edupi/l5-desk take effect immediately.
+    const cfg = readL5BridgeConfig();
+    if (!cfg.feishuEnabled) {
+      return {
+        enabled: false,
+        available: false,
+        authenticated: false,
+        botAvailable: false,
+        userAvailable: false,
+        authExpired: false,
+        error: null,
+        readOnly: true,
+        lastSyncedAt: cfg.lastSyncedAt ?? null,
+      };
+    }
+    const now = Date.now();
+    let auth: Awaited<ReturnType<typeof probeFeishuAuth>>;
+    if (
+      !options.forceRefresh &&
+      cachedFeishuAuthProbe &&
+      cachedFeishuAuthProbe.envBin === explicitBin &&
+      now - cachedFeishuAuthProbe.atMs < FEISHU_AUTH_CACHE_TTL_MS
+    ) {
+      auth = cachedFeishuAuthProbe.auth;
+    } else {
+      auth = await probeFeishuAuth();
+      cachedFeishuAuthProbe = { atMs: now, envBin: explicitBin, auth };
+    }
+    return {
+      enabled: true,
+      available: auth.available,
+      authenticated: auth.authenticated,
+      botAvailable: auth.botAvailable,
+      userAvailable: auth.userAvailable,
+      authExpired: auth.authExpired === true,
+      error: auth.error,
+      readOnly: true,
+      lastSyncedAt: cfg.lastSyncedAt ?? null,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 function buildSanitizedInboxSnapshot(
   inbox: L5EngineInboxSnapshot,
-  resolved: ReturnType<typeof resolveAutoSupervisedL5Config>
+  resolved: ReturnType<typeof resolveAutoSupervisedL5Config>,
+  feishuPerception?: L5FeishuPerceptionStatus
 ): L5EngineInboxSnapshot {
   const allowedReadyPacksDir =
     resolved.mode === "supervised" ? path.join(resolved.stateDir, "ready-packs") : null;
   const sanitizedInbox = sanitizeInboxArtifacts(inbox, allowedReadyPacksDir);
   if (resolved.mode === "supervised") {
     sanitizedInbox.l4Observation = readL5SelfObservationSummary({ stateDir: resolved.stateDir });
+  }
+  if (feishuPerception) {
+    sanitizedInbox.feishuPerception = feishuPerception;
   }
   if (Array.isArray(sanitizedInbox.skillProposals)) {
     sanitizedInbox.skillProposals = sanitizeSkillProposalsForResponse(
@@ -762,6 +837,9 @@ function computeInboxStreamSignature(inbox: L5EngineInboxSnapshot): string {
     sc: inbox.inboxScope
       ? `${inbox.inboxScope.className ?? ""}|${inbox.inboxScope.subject ?? ""}|${inbox.inboxScope.includeAllScopes ? "1" : "0"}`
       : null,
+    fp: inbox.feishuPerception
+      ? `${inbox.feishuPerception.enabled ? "1" : "0"}:${inbox.feishuPerception.available ? "1" : "0"}:${inbox.feishuPerception.authenticated ? "1" : "0"}:${inbox.feishuPerception.authExpired ? "1" : "0"}:${inbox.feishuPerception.lastSyncedAt ?? ""}`
+      : null,
   });
 }
 
@@ -832,11 +910,17 @@ function ensureLocalFolderWatcher(target: { baseUrl: string; authToken?: string 
 }
 
 function triggerDebouncedLocalPerceptionCatchup(target: { baseUrl: string; authToken?: string }): boolean {
-  if (process.env.EDUPI_L5_DISABLE_AUTO_PERCEPTION === "1" || process.env.NODE_ENV === "test") {
+  if (
+    process.env.EDUPI_L5_DISABLE_AUTO_PERCEPTION === "1" ||
+    (process.env.NODE_ENV === "test" && process.env.EDUPI_L5_ALLOW_TEST_AUTO_PERCEPTION !== "1")
+  ) {
     return false;
   }
   const now = Date.now();
-  if (now - lastLocalCatchupAtMs < LOCAL_CATCHUP_COOLDOWN_MS) {
+  if (
+    process.env.EDUPI_L5_ALLOW_TEST_AUTO_PERCEPTION !== "1" &&
+    now - lastLocalCatchupAtMs < LOCAL_CATCHUP_COOLDOWN_MS
+  ) {
     return false;
   }
   lastLocalCatchupAtMs = now;
@@ -844,14 +928,23 @@ function triggerDebouncedLocalPerceptionCatchup(target: { baseUrl: string; authT
     try {
       const cfg = readL5BridgeConfig();
       const folderSignals = collectDesktopFolderSignals(cfg).signals;
-      const dtSignals = cfg.dingtalkEnabled
-        ? (await collectDingTalkSignals(cfg.lookbackHours).catch(() => ({ signals: [] }))).signals
-        : [];
+      const [dtSignals, fsSignals] = await Promise.all([
+        cfg.dingtalkEnabled
+          ? collectDingTalkSignals(cfg.lookbackHours)
+              .then((res) => res.signals)
+              .catch(() => [])
+          : Promise.resolve([]),
+        cfg.feishuEnabled
+          ? collectFeishuSignals(cfg.lookbackHours)
+              .then((res) => res.signals)
+              .catch(() => [])
+          : Promise.resolve([]),
+      ]);
       const zxSignals =
         typeof collectZhixueCacheSignals === "function"
           ? collectZhixueCacheSignals(process.env.EDUPI_DATA_ROOT || process.env.EDUPI_PROJECT_ROOT).signals
           : [];
-      const events = [...folderSignals, ...dtSignals, ...zxSignals]
+      const events = [...folderSignals, ...dtSignals, ...fsSignals, ...zxSignals]
         .map(mapL5BridgeSignalToLocalPerceptionEvent)
         .filter((ev): ev is NonNullable<typeof ev> => Boolean(ev));
       if (events.length > 0) {
@@ -895,8 +988,10 @@ export async function GET(request: Request) {
           ensureLocalFolderWatcher(target);
         }
       }
+      const allowBackgroundCatchup =
+        allowBackgroundWatchers || process.env.EDUPI_L5_ALLOW_TEST_AUTO_PERCEPTION === "1";
       const catchupTriggered =
-        Boolean(target) && allowBackgroundWatchers && url.searchParams.get("catchup") !== "0"
+        Boolean(target) && allowBackgroundCatchup && url.searchParams.get("catchup") !== "0"
           ? triggerDebouncedLocalPerceptionCatchup(target!)
           : false;
       return NextResponse.json(
@@ -1021,14 +1116,17 @@ export async function GET(request: Request) {
             if (inFlight) return;
             inFlight = true;
             try {
-              const rawInbox = await fetchL5EngineInbox({
-                baseUrl: target.baseUrl,
-                authToken: target.authToken,
-                signal: request.signal,
-                ...inboxScopeQuery,
-              });
+              const [rawInbox, feishuPerception] = await Promise.all([
+                fetchL5EngineInbox({
+                  baseUrl: target.baseUrl,
+                  authToken: target.authToken,
+                  signal: request.signal,
+                  ...inboxScopeQuery,
+                }),
+                resolveFeishuPerceptionStatus(),
+              ]);
               if (closed || request.signal.aborted) return;
-              const snap = buildSanitizedInboxSnapshot(rawInbox, resolved);
+              const snap = buildSanitizedInboxSnapshot(rawInbox, resolved, feishuPerception);
               const sig = computeInboxStreamSignature(snap);
               if (force || sig !== lastSig) {
                 lastSig = sig;
@@ -1087,8 +1185,11 @@ export async function GET(request: Request) {
       return new NextResponse(stream, { status: 200, headers: sseHeaders });
     }
 
-    const inbox = await fetchL5EngineInbox({ ...clientOpts, ...inboxScopeQuery });
-    const sanitizedInbox = buildSanitizedInboxSnapshot(inbox, resolved);
+    const [inbox, feishuPerception] = await Promise.all([
+      fetchL5EngineInbox({ ...clientOpts, ...inboxScopeQuery }),
+      resolveFeishuPerceptionStatus(),
+    ]);
+    const sanitizedInbox = buildSanitizedInboxSnapshot(inbox, resolved, feishuPerception);
     if (process.env.EDUPI_L5_DISABLE_BG_AUTO_TASK !== "1") {
       const autoCommitInbox = await resolveAllScopesInboxForAutoCommit({
         scopedSnapshot: sanitizedInbox,
@@ -1174,6 +1275,115 @@ export async function POST(request: Request) {
   }
 
   const action = optString(body.action, 40);
+
+  if (action === "set_feishu_perception") {
+    if (typeof body.enabled !== "boolean") {
+      return NextResponse.json(
+        { ok: false, error: "enabled 必须为布尔值", external_send: false, fact_write: false },
+        { status: 400, headers: AUTONOMY_NO_STORE_HEADERS }
+      );
+    }
+    try {
+      saveL5BridgeConfig({ feishuEnabled: body.enabled });
+      invalidateFeishuPerceptionStatusCache();
+      const feishuPerception = await resolveFeishuPerceptionStatus({ forceRefresh: true });
+      return NextResponse.json(
+        {
+          ok: true,
+          feishuPerception,
+          external_send: false,
+          fact_write: false,
+        },
+        { headers: AUTONOMY_NO_STORE_HEADERS }
+      );
+    } catch (err) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: err instanceof Error ? err.message : "保存飞书只读感知设置失败",
+          external_send: false,
+          fact_write: false,
+        },
+        { status: 500, headers: AUTONOMY_NO_STORE_HEADERS }
+      );
+    }
+  }
+
+  if (action === "sync_feishu_perception") {
+    try {
+      const cfg = readL5BridgeConfig();
+      if (!cfg.feishuEnabled) {
+        invalidateFeishuPerceptionStatusCache();
+        const feishuPerception = await resolveFeishuPerceptionStatus({ forceRefresh: true });
+        return NextResponse.json(
+          {
+            ok: true,
+            skipped: true,
+            reason: "disabled",
+            feishuPerception,
+            scanned: { chats: 0, messages: 0, tasks: 0, events: 0 },
+            collected: 0,
+            emitted: 0,
+            buffered: 0,
+            external_send: false,
+            fact_write: false,
+          },
+          { headers: AUTONOMY_NO_STORE_HEADERS }
+        );
+      }
+      const target = await ensureEduPiL5DaemonTarget().catch(() => null);
+      const fsRes = await collectFeishuSignals(cfg.lookbackHours);
+      const syncedAt = new Date().toISOString();
+      if (fsRes.auth.authenticated) {
+        saveL5BridgeConfig({ lastSyncedAt: syncedAt });
+      }
+      const events = fsRes.signals
+        .map(mapL5BridgeSignalToLocalPerceptionEvent)
+        .filter((ev): ev is NonNullable<typeof ev> => Boolean(ev));
+      const localIngest =
+        events.length > 0
+          ? await emitL5PerceptionEvents(events, {
+              target,
+              triggerCruise: body.triggerCruise !== false,
+            })
+          : { attempted: 0, emitted: 0, buffered: 0, skipped: 0, failed: 0 };
+      invalidateFeishuPerceptionStatusCache();
+      const feishuPerception: L5FeishuPerceptionStatus = {
+        enabled: true,
+        available: fsRes.auth.available,
+        authenticated: fsRes.auth.authenticated,
+        botAvailable: fsRes.auth.botAvailable,
+        userAvailable: fsRes.auth.userAvailable,
+        authExpired: fsRes.auth.authExpired === true,
+        error: fsRes.auth.error,
+        readOnly: true,
+        lastSyncedAt: fsRes.auth.authenticated ? syncedAt : cfg.lastSyncedAt ?? null,
+      };
+      return NextResponse.json(
+        {
+          ok: true,
+          feishuPerception,
+          scanned: fsRes.scanned,
+          collected: fsRes.signals.length,
+          emitted: localIngest.emitted,
+          buffered: localIngest.buffered,
+          external_send: false,
+          fact_write: false,
+        },
+        { headers: AUTONOMY_NO_STORE_HEADERS }
+      );
+    } catch (err) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: err instanceof Error ? err.message : "飞书只读同步失败",
+          external_send: false,
+          fact_write: false,
+        },
+        { status: 500, headers: AUTONOMY_NO_STORE_HEADERS }
+      );
+    }
+  }
 
   try {
     const target = await ensureEduPiL5DaemonTarget();

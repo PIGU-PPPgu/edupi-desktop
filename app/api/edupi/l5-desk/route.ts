@@ -98,7 +98,7 @@ export async function POST(request: Request) {
         config.feishuEnabled
           ? collectFeishuSignals(config.lookbackHours)
           : Promise.resolve({
-              auth: { available: false, authenticated: false, botAvailable: false, userAvailable: false, error: "已关闭飞书同步" },
+              auth: { available: false, authenticated: false, botAvailable: false, userAvailable: false, authExpired: false, error: "已关闭飞书同步" },
               signals: [],
               scanned: { chats: 0, messages: 0, tasks: 0, events: 0 },
             }),
@@ -200,9 +200,15 @@ export async function POST(request: Request) {
     if (action === "ingest_clip") {
       const noticeText = typeof body.noticeText === "string" ? body.noticeText.trim() : "";
       if (!noticeText) {
-        return NextResponse.json({ ok: false, error: "请粘贴钉钉或学校通知正文" }, { status: 400 });
+        return NextResponse.json({ ok: false, error: "请粘贴飞书、钉钉或学校通知正文" }, { status: 400 });
       }
-      const sourceKind = body.sourceKind === "dingtalk" ? "dingtalk" : "manual_clip";
+      const sourceKind =
+        body.sourceKind === "feishu"
+          ? "feishu"
+          : body.sourceKind === "dingtalk"
+            ? "dingtalk"
+            : "manual_clip";
+      const cloudSourceKind = sourceKind === "dingtalk" ? "dingtalk" : "manual_clip";
       const safeContent = redactL5PerceptionText(noticeText, 800);
       const dueDate = extractL5DueDate(safeContent);
       const [localIngest, res] = await Promise.all([
@@ -211,7 +217,10 @@ export async function POST(request: Request) {
             ? [
                 {
                   eventId: computeL5PerceptionEventId("l5clip", `${sourceKind}:${safeContent}`),
-                  source: sourceKind === "dingtalk" ? "im_message" : "academic_portal_notice",
+                  source:
+                    sourceKind === "dingtalk" || sourceKind === "feishu"
+                      ? "im_message"
+                      : "academic_portal_notice",
                   sender: `desktop:l5-desk:clip:${sourceKind}`,
                   channel: "admin_group",
                   title: safeContent.slice(0, 80),
@@ -226,8 +235,9 @@ export async function POST(request: Request) {
           method: "POST",
           body: {
             action: "l5_ingest_signals",
-            source_kind: sourceKind,
-            notice_text: noticeText,
+            source_kind: cloudSourceKind,
+            ...(sourceKind === "feishu" ? { provider: "feishu" } : {}),
+            notice_text: safeContent,
             auto_produce: true,
           },
           timeoutMs: 30_000,

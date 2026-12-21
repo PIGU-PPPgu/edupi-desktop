@@ -23,6 +23,7 @@ import {
   type L5CopyableDraftItem,
   type L5DeferredOverflowItem,
   type L5EngineInboxSnapshot,
+  type L5FeishuPerceptionStatus,
   type L5InboxScope,
   type L5InterceptedSummaryItem,
   type L5LearnedPreferences,
@@ -288,6 +289,18 @@ export function collectL5UrgentReminders(
     (inbox.recentCompleted[0].output as unknown as Record<string, unknown>).redactedDeletedStudent !== true
   ) {
     pushList(inbox.recentCompleted[0].output.urgentReminders);
+  }
+  const fp = inbox.feishuPerception;
+  if (fp && fp.enabled && fp.authExpired && !seen.has("feishu-auth-expired")) {
+    seen.add("feishu-auth-expired");
+    const errPart = typeof fp.error === "string" && fp.error.trim() ? fp.error.trim() : "令牌已过期";
+    out.push({
+      id: "feishu-auth-expired",
+      kind: "auth_expired",
+      title: "飞书只读感知登录已失效",
+      detail: `${errPart} · 请重新登录飞书 lark-cli 后恢复任务/日程/群消息只读感知（仅只读，绝不自动外发）`,
+      kindLabel: formatL5UrgentKindLabel("auth_expired"),
+    });
   }
   return out.slice(0, 8);
 }
@@ -804,6 +817,51 @@ export function formatL5PerceptionBadge(
       (zxLive > 0 && summary.zhixueLiveStale) || (zxMem > 0 && summary.zhixueMemoryStale)
     ),
   };
+}
+
+export function formatL5FeishuPerceptionBadge(
+  feishu: L5FeishuPerceptionStatus | null | undefined
+): { label: string; title: string; isWarn: boolean; isConnected: boolean } | null {
+  if (!feishu || typeof feishu !== "object") return null;
+  if (!feishu.enabled) {
+    return {
+      label: "飞书只读 · 已停用",
+      title: "已停用飞书只读感知（开启后仅只读读取任务/日程/群消息，绝不自动外发）",
+      isWarn: false,
+      isConnected: false,
+    };
+  }
+  if (feishu.authExpired) {
+    return {
+      label: "飞书只读 · 授权过期",
+      title: `${feishu.error || "飞书令牌已过期"} · 重新登录后恢复任务/日程/群消息只读感知（绝不自动外发）`,
+      isWarn: true,
+      isConnected: false,
+    };
+  }
+  if (feishu.authenticated) {
+    const channels = [feishu.botAvailable ? "群消息" : "", feishu.userAvailable ? "任务与日程" : ""]
+      .filter(Boolean)
+      .join(" / ");
+    const syncNote = feishu.lastSyncedAt
+      ? ` · 上次同步 ${feishu.lastSyncedAt.slice(0, 16).replace("T", " ")}`
+      : "";
+    return {
+      label: "飞书只读 · 已连通",
+      title: `飞书只读感知已就绪（${channels || "只读"}，仅只读 · 绝不自动外发）${syncNote}`,
+      isWarn: false,
+      isConnected: true,
+    };
+  }
+  if (feishu.available) {
+    return {
+      label: "飞书只读 · 待登录",
+      title: `${feishu.error || "尚未登录飞书 lark-cli"}（仅只读，绝不自动外发）`,
+      isWarn: false,
+      isConnected: false,
+    };
+  }
+  return null;
 }
 
 export function collectUnnotifiedL5PendingRuns(
@@ -1480,6 +1538,8 @@ export function EduPiL5ReadyInbox({
   const modelBadge = formatL5ModelStatusBadge(current.modelInfo);
   const observationBadge = formatL5ObservationBadge(current.l4Observation);
   const perceptionBadge = formatL5PerceptionBadge(current.perceptionSummary);
+  const feishuPerception = current.feishuPerception ?? null;
+  const feishuBadge = formatL5FeishuPerceptionBadge(feishuPerception);
   const pending = connectedPending;
   const traces = Array.isArray(current.recentTraces) ? current.recentTraces : [];
   const latestCompleted = Array.isArray(current.recentCompleted) ? current.recentCompleted[0] : null;
@@ -1707,6 +1767,78 @@ export function EduPiL5ReadyInbox({
       await refreshInbox();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "提交审批失败");
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const syncFeishuPerception = async () => {
+    if (busyKey) return;
+    setBusyKey("feishu-sync");
+    setError("");
+    setStatusNote(null);
+    try {
+      const response = await fetch("/api/edupi/l5-engine", {
+        method: "POST",
+        headers: await privateModelApiHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ action: "sync_feishu_perception" }),
+      });
+      const result = (await response.json()) as {
+        ok?: boolean;
+        skipped?: boolean;
+        error?: string;
+        collected?: number;
+        emitted?: number;
+        buffered?: number;
+        scanned?: { tasks?: number; events?: number; messages?: number };
+        feishuPerception?: L5FeishuPerceptionStatus;
+      };
+      if (!response.ok || !result.ok) {
+        throw new Error(result.error || "飞书只读同步失败");
+      }
+      if (result.skipped) {
+        setStatusNote({ text: "飞书只读感知当前已停用", tone: "ok" });
+      } else if (result.feishuPerception?.authExpired) {
+        setStatusNote({ text: "飞书授权已过期，请重新登录后恢复只读感知", tone: "warn" });
+      } else {
+        const t = result.scanned?.tasks ?? 0;
+        const e = result.scanned?.events ?? 0;
+        const m = result.scanned?.messages ?? 0;
+        setStatusNote({
+          text: `已只读同步飞书（任务 ${t} · 日程 ${e} · 群消息 ${m}，绝不自动外发）`,
+          tone: "ok",
+        });
+      }
+      await refreshInbox();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "飞书只读同步失败");
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const toggleFeishuPerception = async (nextEnabled: boolean) => {
+    if (busyKey) return;
+    setBusyKey("feishu-toggle");
+    setError("");
+    setStatusNote(null);
+    try {
+      const response = await fetch("/api/edupi/l5-engine", {
+        method: "POST",
+        headers: await privateModelApiHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ action: "set_feishu_perception", enabled: nextEnabled }),
+      });
+      const result = (await response.json()) as { ok?: boolean; error?: string };
+      if (!response.ok || !result.ok) {
+        throw new Error(result.error || "切换飞书只读感知状态失败");
+      }
+      setStatusNote({
+        text: nextEnabled ? "已启用飞书只读感知（仅只读，绝不自动外发）" : "已停用飞书只读感知",
+        tone: "ok",
+      });
+      await refreshInbox();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "切换飞书只读感知状态失败");
     } finally {
       setBusyKey(null);
     }
@@ -2025,6 +2157,14 @@ export function EduPiL5ReadyInbox({
               {perceptionBadge.label}
             </span>
           ) : null}
+          {feishuBadge ? (
+            <span
+              className={`edupi-l5-ready__pill${feishuBadge.isWarn ? " is-fallback" : feishuBadge.isConnected ? " is-pending" : ""}`}
+              title={feishuBadge.title}
+            >
+              {feishuBadge.label}
+            </span>
+          ) : null}
           {modelBadge ? (
             <span
               className={`edupi-l5-ready__pill${modelBadge.isFallback ? " is-fallback" : ""}`}
@@ -2104,6 +2244,56 @@ export function EduPiL5ReadyInbox({
               ) : null}
             </div>
           ))}
+        </div>
+      ) : null}
+
+      {isDashboard &&
+      feishuPerception &&
+      (feishuPerception.available ||
+        !feishuPerception.enabled ||
+        feishuPerception.authenticated ||
+        feishuPerception.authExpired) ? (
+        <div
+          className={`edupi-l5-ready__feishu-bar${feishuPerception.enabled && feishuPerception.authExpired ? " is-warn" : ""}`}
+          role="region"
+          aria-label="飞书只读感知状态"
+        >
+          <div className="edupi-l5-ready__feishu-meta">
+            <strong>飞书只读感知</strong>
+            <span>
+              {!feishuPerception.enabled
+                ? "已停用 · 开启后仅只读读取任务/日程/群消息，绝不自动外发"
+                : feishuPerception.authExpired
+                  ? `授权已过期（${feishuPerception.error || "令牌失效"}）· 重新登录后自动恢复`
+                  : feishuPerception.authenticated
+                    ? `已连通（${[feishuPerception.botAvailable ? "群消息" : "", feishuPerception.userAvailable ? "任务与日程" : ""].filter(Boolean).join(" / ") || "只读"}）· 仅只读采集，绝不自动外发`
+                    : "检测到 lark-cli，完成登录后自动开启只读感知（绝不自动外发）"}
+            </span>
+          </div>
+          <div className="edupi-l5-ready__feishu-actions">
+            {feishuPerception.enabled && feishuPerception.authenticated ? (
+              <button
+                type="button"
+                className="edupi-l5-ready__btn"
+                disabled={Boolean(busyKey)}
+                onClick={() => void syncFeishuPerception()}
+              >
+                {busyKey === "feishu-sync" ? "同步中…" : "立即同步飞书"}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="edupi-l5-ready__btn"
+              disabled={Boolean(busyKey)}
+              onClick={() => void toggleFeishuPerception(!feishuPerception.enabled)}
+            >
+              {busyKey === "feishu-toggle"
+                ? "切换中…"
+                : feishuPerception.enabled
+                  ? "停用飞书感知"
+                  : "启用飞书感知"}
+            </button>
+          </div>
         </div>
       ) : null}
 

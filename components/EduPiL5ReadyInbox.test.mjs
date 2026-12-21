@@ -29,6 +29,7 @@ const {
   formatL5CycleStatusNote,
   formatL5DaemonHealthAlert,
   formatL5DeliverableCategoryLabel,
+  formatL5FeishuPerceptionBadge,
   formatL5LearnedPreferenceLabels,
   formatL5MathVerificationBadge,
   formatL5ModelStatusBadge,
@@ -1930,4 +1931,111 @@ test("PR #646 Codex P1 regression: redactedDeletedStudent strictly suppresses ex
   assert.ok(!html.includes(">重放<"), "redactedDeletedStudent card must not render replay action");
   assert.ok(!html.includes(">带入对话<"), "redactedDeletedStudent card must not render continue-in-chat action");
   assert.ok(html.includes(">忽略<"), "redactedDeletedStudent card must still allow safe non-mutating dismiss");
+});
+
+test("Phase 16: EduPiL5ReadyInbox renders Feishu read-only perception badge, control bar, and auth-expired urgent reminder", () => {
+  // 1. Connected Feishu read-only state
+  const connectedFeishu = {
+    enabled: true,
+    available: true,
+    authenticated: true,
+    botAvailable: true,
+    userAvailable: true,
+    authExpired: false,
+    error: null,
+    readOnly: true,
+    lastSyncedAt: "2026-12-21T08:30:00.000Z",
+  };
+  const connBadge = formatL5FeishuPerceptionBadge(connectedFeishu);
+  assert.equal(connBadge?.label, "飞书只读 · 已连通");
+  assert.equal(connBadge?.isConnected, true);
+  assert.equal(connBadge?.isWarn, false);
+  assert.match(connBadge?.title || "", /绝不自动外发/);
+
+  const connectedHtml = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, {
+      open: true,
+      variant: "dashboard",
+      inbox: sampleInbox({ feishuPerception: connectedFeishu }),
+      onContinueInChat: () => {},
+    })
+  );
+  assert.ok(connectedHtml.includes("飞书只读 · 已连通"));
+  assert.ok(connectedHtml.includes("飞书只读感知"));
+  assert.ok(connectedHtml.includes("仅只读采集，绝不自动外发"));
+  assert.ok(connectedHtml.includes("立即同步飞书"));
+  assert.ok(connectedHtml.includes("停用飞书感知"));
+
+  // 2. Expired Feishu auth synthesizes auth_expired urgent reminder with read-only boundary
+  const expiredFeishu = {
+    enabled: true,
+    available: true,
+    authenticated: false,
+    botAvailable: false,
+    userAvailable: false,
+    authExpired: true,
+    error: "99991663 tenant_access_token expired",
+    readOnly: true,
+    lastSyncedAt: null,
+  };
+  const expBadge = formatL5FeishuPerceptionBadge(expiredFeishu);
+  assert.equal(expBadge?.label, "飞书只读 · 授权过期");
+  assert.equal(expBadge?.isWarn, true);
+  const expInbox = sampleInbox({ feishuPerception: expiredFeishu });
+  const reminders = collectL5UrgentReminders(expInbox);
+  assert.ok(
+    reminders.some((r) => r.id === "feishu-auth-expired" && r.kind === "auth_expired"),
+    "expired Feishu perception must synthesize auth_expired urgent reminder"
+  );
+  const expHtml = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, {
+      open: true,
+      variant: "dashboard",
+      inbox: expInbox,
+      onContinueInChat: () => {},
+    })
+  );
+  assert.ok(expHtml.includes("飞书只读感知登录已失效"));
+  assert.ok(expHtml.includes("授权过期"));
+  assert.ok(!expHtml.includes("立即同步飞书"));
+
+  // 3. Disabled Feishu state hides sync button & shows enable action
+  const disabledFeishu = {
+    enabled: false,
+    available: false,
+    authenticated: false,
+    botAvailable: false,
+    userAvailable: false,
+    authExpired: false,
+    error: null,
+    readOnly: true,
+    lastSyncedAt: null,
+  };
+  assert.equal(formatL5FeishuPerceptionBadge(disabledFeishu)?.label, "飞书只读 · 已停用");
+  const disabledHtml = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, {
+      open: true,
+      variant: "dashboard",
+      inbox: sampleInbox({ feishuPerception: disabledFeishu }),
+      onContinueInChat: () => {},
+    })
+  );
+  assert.ok(disabledHtml.includes("启用飞书感知"));
+  assert.ok(!disabledHtml.includes("飞书只读感知登录已失效"));
+
+  // 4. Absent CLI while enabled stays silent (null badge) to avoid clutter
+  assert.equal(
+    formatL5FeishuPerceptionBadge({
+      enabled: true,
+      available: false,
+      authenticated: false,
+      botAvailable: false,
+      userAvailable: false,
+      authExpired: false,
+      error: "未检测到飞书 lark-cli",
+      readOnly: true,
+      lastSyncedAt: null,
+    }),
+    null
+  );
 });

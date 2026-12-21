@@ -3130,6 +3130,49 @@ html.dark .edupi-agent-action-toast {
   background: color-mix(in srgb, var(--ep-orange) 8%, var(--ep-surface));
 }
 
+.edupi-l5-ready__feishu-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 11px;
+  border: 1px solid var(--ep-border);
+  border-radius: 8px;
+  background: var(--ep-surface-soft);
+  font-size: 11px;
+  color: var(--ep-text);
+}
+
+.edupi-l5-ready__feishu-bar.is-warn {
+  border-color: color-mix(in srgb, var(--ep-orange) 44%, var(--ep-border));
+  background: color-mix(in srgb, var(--ep-orange) 7%, var(--ep-surface));
+}
+
+.edupi-l5-ready__feishu-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.edupi-l5-ready__feishu-meta strong {
+  font-weight: 600;
+  color: var(--ep-text);
+}
+
+.edupi-l5-ready__feishu-meta span {
+  color: var(--ep-muted);
+}
+
+.edupi-l5-ready__feishu-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
 .edupi-l5-ready__promo-row {
   display: flex;
   flex: 1 1 100%;
@@ -3413,6 +3456,10 @@ html.dark .edupi-agent-action-toast {
   margin-left: 4px;
   color: var(--ep-muted);
   font-weight: 500;
+}
+
+.edupi-l5-ready__urgent-row .edupi-l5-ready__artifact-btn {
+  flex: 0 0 auto;
 }
 
 .edupi-l5-ready__urgent-body span {
