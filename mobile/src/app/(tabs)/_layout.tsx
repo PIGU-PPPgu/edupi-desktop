@@ -70,7 +70,7 @@ function TabBarItem({
   badgeCount?: number;
   onPress: () => void;
 }) {
-  const { colors } = useTheme();
+  const { colors, isPiPlanet } = useTheme();
   const reduced = useReducedMotion();
   const [iconScale] = useState(() => new RNAnimated.Value(1));
   const wasFocusedRef = useRef(isFocused);
@@ -138,7 +138,7 @@ function TabBarItem({
         style={[
           styles.tabLabel,
           {
-            color: isFocused ? colors.text : colors.textDim,
+            color: isFocused ? (isPiPlanet ? colors.accent : colors.text) : colors.textDim,
             fontWeight: isFocused ? '700' : '500',
           },
         ]}>

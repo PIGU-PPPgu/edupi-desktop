@@ -139,6 +139,8 @@ export interface EduPiTheme {
   chartPalette: EduPiChartPalette;
   shadows: EduPiShadows;
   isDark: boolean;
+  /** True when the playful Scheme C "π 星球" doodle skin is active */
+  isPiPlanet: boolean;
   appearancePreference: EduPiAppearancePreference;
   setAppearancePreference: (next: EduPiAppearancePreference) => void;
   accentPreset: EduPiAccentPreset;
@@ -269,12 +271,15 @@ export function useTheme(): EduPiTheme {
     [fontScalePreset],
   );
 
+  const isPiPlanet = accentPreset === 'pi_planet';
+
   return useMemo(
     () => ({
       colors,
       chartPalette,
       shadows,
       isDark,
+      isPiPlanet,
       appearancePreference,
       setAppearancePreference,
       accentPreset,
@@ -294,6 +299,7 @@ export function useTheme(): EduPiTheme {
       colors,
       fontScalePreset,
       isDark,
+      isPiPlanet,
       scaledTypography,
       setAccentPreset,
       setAppearancePreference,

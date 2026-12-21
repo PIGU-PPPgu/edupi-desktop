@@ -148,7 +148,7 @@ export function ClassroomAnalyticsCharts({
   isRescoring = false,
   activeStandardsCount = 0,
 }: ClassroomAnalyticsChartsProps) {
-  const { chartPalette, colors, isDark, radii, spacing, typography } = useTheme();
+  const { chartPalette, colors, isDark, isPiPlanet, radii, spacing, typography } = useTheme();
   const [expandedDims, setExpandedDims] = useState<Record<string, boolean>>({});
   const [selectedPulseIdx, setSelectedPulseIdx] = useState<number | null>(null);
   const [radarFocus, setRadarFocus] = useState<'both' | 'actual' | 'norm'>('both');
@@ -1234,7 +1234,15 @@ export function ClassroomAnalyticsCharts({
                         const ptScore = Math.min(100, Math.max(0, num(pt.score, 0)));
                         const cx = 34 + (ptMin / totalMin) * 260;
                         const cy = 14 + ((100 - ptScore) / 100) * 94;
-                        const col = ptScore >= 80 ? pine : ptScore >= 65 ? slate : terracotta;
+                        const piPopPalette = ['#7A3BFF', '#2EC4B6', '#F5B700', '#FF5C8A', '#4B6BFF'];
+                        const col =
+                          isPiPlanet && !isDark
+                            ? piPopPalette[idx % piPopPalette.length]
+                            : ptScore >= 80
+                              ? pine
+                              : ptScore >= 65
+                                ? slate
+                                : terracotta;
                         const isSelected = safePulseIdx === idx;
                         const dimmed = safePulseIdx !== null && !isSelected;
                         return (

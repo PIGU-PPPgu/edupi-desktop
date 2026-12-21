@@ -4,6 +4,7 @@ export type EduPiAppearancePreference = 'system' | 'light' | 'dark';
 
 export type EduPiAccentPreset =
   | 'default'
+  | 'pi_planet'
   | 'terracotta'
   | 'ocean'
   | 'forest'
@@ -51,6 +52,26 @@ export const ACCENT_PRESET_OPTIONS: readonly EduPiAccentOption[] = [
       accentContrast: '#FFFFFF',
       accentSoft: 'rgba(47, 107, 255, 0.15)',
       accentBorder: 'rgba(47, 107, 255, 0.34)',
+    },
+  },
+  {
+    id: 'pi_planet',
+    label: 'π 星球',
+    swatchLight: '#7A3BFF',
+    swatchDark: '#A87BFF',
+    light: {
+      accent: '#7A3BFF',
+      accentHover: '#6628E8',
+      accentContrast: '#FFFFFF',
+      accentSoft: '#F3EEFF',
+      accentBorder: '#D5C2FF',
+    },
+    dark: {
+      accent: '#A87BFF',
+      accentHover: '#BE9BFF',
+      accentContrast: '#120D24',
+      accentSoft: 'rgba(168, 123, 255, 0.18)',
+      accentBorder: 'rgba(168, 123, 255, 0.40)',
     },
   },
   {
@@ -191,6 +212,51 @@ export function resolvePaletteWithAccent(
   const opt = ACCENT_PRESET_OPTIONS.find((item) => item.id === accentPreset);
   if (!opt) return base;
   const tint = isDark ? opt.dark : opt.light;
+  if (accentPreset === 'pi_planet') {
+    if (isDark) {
+      return {
+        ...base,
+        ...tint,
+        canvas: '#121420',
+        canvasPlain: '#161928',
+        surface: '#1A1E30',
+        surfaceSoft: '#222740',
+        surfaceElevated: '#1F2438',
+        border: '#2D3452',
+        borderStrong: '#3C456B',
+        separator: '#252B44',
+        actionBg: tint.accent,
+        actionContrast: '#101322',
+        track: '#282F4D',
+        focusRing: tint.accentBorder,
+      };
+    }
+    // Scheme C: Airy snow-white canvas + soft electric-lavender trays + electric-purple CTA
+    return {
+      ...base,
+      ...tint,
+      canvas: '#FAF9FE',
+      canvasPlain: '#FFFFFF',
+      surface: '#FFFFFF',
+      surfaceSoft: '#F3EEFF',
+      surfaceElevated: '#FFFFFF',
+      text: '#161326',
+      textMuted: '#615B7A',
+      textDim: '#918AA8',
+      textMeta: '#918AA8',
+      separator: '#EFEAFA',
+      border: '#E9E2FA',
+      borderStrong: '#D3C4F8',
+      actionBg: '#7A3BFF',
+      actionContrast: '#FFFFFF',
+      brand: '#7A3BFF',
+      brandContrast: '#FFFFFF',
+      glassTint: 'rgba(255, 255, 255, 0.92)',
+      shadowColor: '#3B1E8A',
+      track: '#ECE6FA',
+      focusRing: 'rgba(122, 59, 255, 0.30)',
+    };
+  }
   return {
     ...base,
     ...tint,

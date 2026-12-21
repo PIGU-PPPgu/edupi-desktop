@@ -34,6 +34,7 @@ import { ChatFileCardGroup } from '@/components/ChatFileCard';
 import { GlobalSearchSheet } from '@/components/GlobalSearchSheet';
 import { HeadlessJobsBanner } from '@/components/HeadlessJobsBanner';
 import { L5MorningDeskSection } from '@/components/L5MorningDeskSection';
+import { PiPlanetEmblemPerch } from '@/components/PiPlanetDecor';
 import { PreClassOnStageCard } from '@/components/PreClassOnStageCard';
 import { TodayProgressRing } from '@/components/TodayProgressRing';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
@@ -165,7 +166,7 @@ function extractArtifactMarkdown(item: ArtifactRecord | null | undefined): strin
 }
 
 export default function HomeScreen() {
-  const { colors, radii, spacing, typography } = useTheme();
+  const { colors, isDark, isPiPlanet, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const router = useRouter();
   const { workspaceId, workspaceError, reloadWorkspaces } = useSession();
@@ -1221,7 +1222,11 @@ export default function HomeScreen() {
         ) : (
           <ContentReveal style={{ gap: spacing.md }}>
             {/* #1 Single Unmistakable Home Hero Focus Card (Pigou UI Single Primary Focus) */}
-            <Card variant="elevated" padding="lg" radius="xl">
+            <View style={{ position: 'relative', paddingTop: isPiPlanet && !isDark ? 30 : 0 }}>
+              {isPiPlanet && !isDark ? (
+                <PiPlanetEmblemPerch size={46} right={16} topOffset={2} />
+              ) : null}
+              <Card variant="elevated" padding="lg" radius="xl">
               <View style={{ position: 'relative', gap: spacing.sm }}>
                 {dayRhythm.isClassInProgress ? (
                   <View
@@ -1305,7 +1310,8 @@ export default function HomeScreen() {
                   ) : null}
                 </View>
               </View>
-            </Card>
+              </Card>
+            </View>
 
             {/* Compact 4-Action Quick Dock (Low Visual Weight — Never Competes With Hero!) */}
             <View style={styles.quickDockRow}>
