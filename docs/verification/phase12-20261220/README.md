@@ -2,7 +2,7 @@
 
 ## 1. 隔离与安全边界声明
 - **工作区**：独立隔离 worktree（分支 `feat/phase12-l5-cockpit-sync-20261220`），零触碰主工作区原有未提交文件。
-- **数据隔离**：使用纯临时目录（`os.tmpdir()` 下合成 `bridge-data-root`、`l5-data-root`、`l5-state`），全程保留真实教师数据目录（`~/.openclaw/workspace/edupi`、`~/.edupi`、`~/Library/Application Support/com.abcwyc.pi-agent`、`/Applications/EduPi.app*`、`~/.pi/agent/*.json`）零修改。
+- **数据隔离**：使用纯临时目录（`os.tmpdir()` 下合成 `bridge-data-root`、`l5-data-root`、`l5-state`），全程保留真实教师数据目录（`<teacher-workspace-root>`、`~/.edupi`、`~/Library/Application Support/com.abcwyc.pi-agent`、`/Applications/EduPi.app*`、`~/.pi/agent/*.json`）零修改。
 - **端口隔离**：独立 L5 守护进程使用临时 loopback 端口（`127.0.0.1:0`），隔离 Next.js 监听 `127.0.0.1:31420`（严禁占用 `30141`）。
 - **边界守恒**：全链路严格维持 `external_send: false`、`fact_write: false`、零飞书改动、零 Windows 构建。
 
