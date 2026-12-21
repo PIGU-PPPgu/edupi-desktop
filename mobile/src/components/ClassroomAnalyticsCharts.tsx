@@ -1234,9 +1234,11 @@ export function ClassroomAnalyticsCharts({
                         const ptScore = Math.min(100, Math.max(0, num(pt.score, 0)));
                         const cx = 34 + (ptMin / totalMin) * 260;
                         const cy = 14 + ((100 - ptScore) / 100) * 94;
-                        const piPopPalette = ['#7A3BFF', '#2EC4B6', '#F5B700', '#FF5C8A', '#4B6BFF'];
+                        const piPopPalette = isDark
+                          ? ['#A78BFA', '#2DD4BF', '#FACC15', '#FF6B9D', '#60A5FA']
+                          : ['#7A3BFF', '#2EC4B6', '#F5B700', '#FF5C8A', '#4B6BFF'];
                         const col =
-                          isPiPlanet && !isDark
+                          isPiPlanet
                             ? piPopPalette[idx % piPopPalette.length]
                             : ptScore >= 80
                               ? pine

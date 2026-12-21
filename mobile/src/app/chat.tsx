@@ -347,7 +347,7 @@ function isImageDocument(name: string, mime?: string | null): boolean {
 }
 
 export default function ChatModalScreen() {
-  const { colors, isDark, isPiPlanet, radii, shadows, spacing, typography } = useTheme();
+  const { colors, isPiPlanet, radii, shadows, spacing, typography } = useTheme();
   const reducedMotion = useReducedMotion();
   const { showToast } = useToast();
   const { workspaceId } = useSession();
@@ -2317,17 +2317,17 @@ export default function ChatModalScreen() {
             }
           }}
           contentContainerStyle={{
-            paddingTop: isPiPlanet && !isDark && !loading && messages.length === 0 ? 4 : spacing.md,
+            paddingTop: isPiPlanet && !loading && messages.length === 0 ? 4 : spacing.md,
             paddingHorizontal: spacing.md,
             paddingBottom:
-              isPiPlanet && !isDark && !loading && messages.length === 0
+              isPiPlanet && !loading && messages.length === 0
                 ? Math.max(150, insets.bottom + 136)
                 : spacing.xl,
             gap: spacing.md,
             flexGrow: 1,
           }}>
         {/* Live Runtime Target & Harness Status Strip (slimmed in active chats to maximize viewport) */}
-        {!(isPiPlanet && !isDark && !loading && messages.length === 0) ? (
+        {!(isPiPlanet && !loading && messages.length === 0) ? (
         <View style={styles.statusRow}>
           <Pressable
             accessibilityRole="button"
@@ -2386,7 +2386,7 @@ export default function ChatModalScreen() {
           <View style={styles.centerBlock}>
             <DissolveOrb variant="pi" state="thinking" size={116} dots={80} />
           </View>
-        ) : messages.length === 0 && isPiPlanet && !isDark ? (
+        ) : messages.length === 0 && isPiPlanet ? (
           <View style={styles.piEmptyWrap}>
             <PiPlanetHeaderStage />
 
@@ -2755,7 +2755,7 @@ export default function ChatModalScreen() {
         )}
         </ScrollView>
 
-        {isPiPlanet && !isDark && !loading && messages.length === 0 ? (
+        {isPiPlanet && !loading && messages.length === 0 ? (
           <PiPlanetFooterWave
             visible={keyboardOverlap === 0}
             style={[
@@ -2845,7 +2845,7 @@ export default function ChatModalScreen() {
       ) : null}
 
       {/* Composer Dock — Mathematically Positioned Above Keyboard via useKeyboardOverlap */}
-      {!(isPiPlanet && !isDark && !loading && messages.length === 0) ? (
+      {!(isPiPlanet && !loading && messages.length === 0) ? (
       <View
         style={[
           styles.composerWrap,

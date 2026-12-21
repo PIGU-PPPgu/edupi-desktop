@@ -131,7 +131,7 @@ function artifactBody(item: ArtifactRecord): string {
 }
 
 export default function WorkspaceBoardScreen() {
-  const { colors, isDark, isPiPlanet, radii, spacing, typography } = useTheme();
+  const { colors, isPiPlanet, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const { workspaceId, phase } = useSession();
   const { tab: routeTab } = useLocalSearchParams<{ tab?: string }>();
@@ -536,8 +536,8 @@ export default function WorkspaceBoardScreen() {
         <View style={{ gap: spacing.md }}>
           {/* #1 Focal Priority Task Card (Hidden during search/filter so results sit at top) */}
           {topPriorityTask && !taskSearch.trim() && filter === 'all' && timeFocus === 'all' ? (
-            <View style={{ position: 'relative', paddingTop: isPiPlanet && !isDark ? 26 : 0 }}>
-              {isPiPlanet && !isDark ? (
+            <View style={{ position: 'relative', paddingTop: isPiPlanet ? 26 : 0 }}>
+              {isPiPlanet ? (
                 <PiPlanetEmblemPerch variant="ribbon" size={44} right={14} topOffset={0} />
               ) : null}
               <Card variant="elevated" padding="md" radius="xl">

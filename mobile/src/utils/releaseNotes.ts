@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 126;
+  return 127;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 127,
+    version: '1.0.0',
+    date: '2026-12-22',
+    title: '全天浅色/深色双模式完整开启「π 星球」+ 老用户默认皮肤无感自动升级',
+    summary:
+      '修复两个导致老版本升级或夜间打开时看不到全新「π 星球」视觉的问题：① 全面解除深色模式隐藏限制，夜间深色模式同样完整呈现 6 款灵动纯 π 徽章、小派原创课堂文具/函数波浪插画、专属深紫夜空糖果叠卡与高对比电光紫主按钮；② 新增老用户一次性默认皮肤无感迁移，此前沿用旧默认值的设备升级后会自动启用「π 星球」电光紫皮肤（之后在设置里仍可随时切回「暖纸经典」并记住选择）。',
+    highlights: [
+      {
+        icon: 'moon.stars.fill',
+        title: '深色夜空模式完整支持 6 款纯 π 与原创静物插画',
+        desc: '不再受夜间深色模式隐藏限制，搭配专属深紫夜空叠卡与高对比电光紫主按钮，昼夜一致灵动。',
+      },
+      {
+        icon: 'wand.and.stars',
+        title: '老版本无感自动升级至「π 星球」默认皮肤',
+        desc: '自动将旧版遗留默认缓存一次性升级至「π 星球」，升级打开即见全新界面，手动切回经典皮肤仍会永久记忆。',
+      },
+    ],
+  },
   {
     build_number: 126,
     version: '1.0.0',

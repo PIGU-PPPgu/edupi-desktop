@@ -58,7 +58,7 @@ interface AssetTileItem {
 }
 
 export default function ArchiveScreen() {
-  const { colors, isDark, isPiPlanet, radii, spacing, typography } = useTheme();
+  const { colors, isPiPlanet, radii, spacing, typography } = useTheme();
   const router = useRouter();
   const { workspaceId } = useSession();
   const wslh = useWslhSession();
@@ -226,8 +226,8 @@ export default function ArchiveScreen() {
         />
       }>
       {/* #1 Focal Hero Card: EduPi Native Teaching Asset Vault (M124: External connectors demoted to helpers!) */}
-      <View style={{ position: 'relative', paddingTop: isPiPlanet && !isDark ? 28 : 0 }}>
-        {isPiPlanet && !isDark ? (
+      <View style={{ position: 'relative', paddingTop: isPiPlanet ? 28 : 0 }}>
+        {isPiPlanet ? (
           <PiPlanetEmblemPerch variant="memphis" size={46} right={16} topOffset={0} />
         ) : null}
         <Card variant="elevated" padding="lg" radius="xl">

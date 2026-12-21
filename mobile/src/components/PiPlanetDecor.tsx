@@ -461,13 +461,20 @@ export function PiPlanetPillBadge({
 }
 
 /**
- * Scheme C pastel layered deck colors for ProactivePulseDeck peeking cards.
+ * Scheme C pastel layered deck colors for ProactivePulseDeck peeking cards (light & dark).
  */
 export const PI_PLANET_DECK_LAYERS = {
   back1Bg: '#EEE5FF',
   back1Border: '#D5C2FF',
   back2Bg: '#FFF0C7',
   back2Border: '#F7DC8C',
+} as const;
+
+export const PI_PLANET_DECK_LAYERS_DARK = {
+  back1Bg: '#272044',
+  back1Border: '#463878',
+  back2Bg: '#322940',
+  back2Border: '#574672',
 } as const;
 
 const styles = StyleSheet.create({

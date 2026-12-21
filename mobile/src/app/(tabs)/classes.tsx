@@ -74,7 +74,7 @@ type StudentSortMode = 'no' | 'name' | 'points';
 const ROSTER_DENSITY_STORE_KEY = 'edupi_roster_density_v1';
 
 export default function ClassesScreen() {
-  const { colors, isDark, isPiPlanet, radii, spacing, typography } = useTheme();
+  const { colors, isPiPlanet, radii, spacing, typography } = useTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { scrollY, onScroll } = useLargeTitleScroll();
@@ -363,7 +363,7 @@ export default function ClassesScreen() {
                 }
               }}
               style={styles.classTitleTap}>
-              {isPiPlanet && !isDark ? (
+              {isPiPlanet ? (
                 <PiPlanetMiniEmblem variant="candy" size={24} />
               ) : null}
               <Text numberOfLines={1} style={[typography.headline, { color: colors.text, fontWeight: '700' }]}>

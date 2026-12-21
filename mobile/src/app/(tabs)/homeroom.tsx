@@ -75,7 +75,7 @@ import { subscribeAppControlEvents } from '@/state/appControl';
 import { getTodayIso } from '@/utils/date';
 
 export default function HomeroomScreen() {
-  const { colors, isDark, isPiPlanet, radii, spacing, typography } = useTheme();
+  const { colors, isPiPlanet, radii, spacing, typography } = useTheme();
   const reducedMotion = useReducedMotion();
   const { showToast } = useToast();
   const router = useRouter();
@@ -497,8 +497,8 @@ export default function HomeroomScreen() {
               ) : null}
 
               {/* #1 Clear Homeroom Focal Hero Card */}
-              <View style={{ position: 'relative', paddingTop: isPiPlanet && !isDark ? 28 : 0 }}>
-                {isPiPlanet && !isDark ? (
+              <View style={{ position: 'relative', paddingTop: isPiPlanet ? 28 : 0 }}>
+                {isPiPlanet ? (
                   <PiPlanetEmblemPerch variant="badge" size={46} right={14} topOffset={0} />
                 ) : null}
                 <Card variant="elevated" padding="md" radius="xl">

@@ -17,7 +17,11 @@ import type {
   L4SubconsciousInsight,
 } from '@/api';
 import { summarizeDeliverablePolicy } from '@/components/ProactiveDeliveryPolicySheet';
-import { PI_PLANET_DECK_LAYERS, PiPlanetPillBadge } from '@/components/PiPlanetDecor';
+import {
+  PI_PLANET_DECK_LAYERS,
+  PI_PLANET_DECK_LAYERS_DARK,
+  PiPlanetPillBadge,
+} from '@/components/PiPlanetDecor';
 import {
   type ProactiveAutonomyPrefs,
   type ProactiveDomain,
@@ -140,7 +144,7 @@ function PulseCardSurface({
   const isHighlight = item.urgency === 'high' || Boolean(item.l4DraftReady);
   const isCloudL4 = item.source === 'edupi_l4_cloud' && Boolean(item.workCaseId);
   const showDeckCounter = typeof stackIndex === 'number' && typeof totalCount === 'number' && totalCount > 1;
-  const piStyle = isPiPlanet && !isDark;
+  const piStyle = isPiPlanet;
 
   const content = (
     <View style={styles.pulseInner}>
@@ -333,7 +337,7 @@ function PulseCardSurface({
                 transform: [{ scale: pressed ? 0.975 : 1 }],
               },
             ]}>
-            <Text style={[typography.subheadline, { color: '#FFFFFF', fontWeight: '700' }]}>
+            <Text style={[typography.subheadline, { color: colors.accentContrast, fontWeight: '700' }]}>
               {item.actionLabel}
             </Text>
           </Pressable>
@@ -436,7 +440,8 @@ function ProactivePulseDeck({
 }) {
   const { colors, isDark, isPiPlanet } = useTheme();
   const reduced = useReducedMotion();
-  const piStyle = isPiPlanet && !isDark;
+  const piStyle = isPiPlanet;
+  const deckLayers = isDark ? PI_PLANET_DECK_LAYERS_DARK : PI_PLANET_DECK_LAYERS;
   const [cursor, setCursor] = useState(0);
   const [dragX] = useState(() => new RNAnimated.Value(0));
   const [deckAnim] = useState(() => new RNAnimated.Value(1));
@@ -560,8 +565,8 @@ function ProactivePulseDeck({
                     left: 22,
                     right: 22,
                     borderRadius: 18,
-                    backgroundColor: PI_PLANET_DECK_LAYERS.back2Bg,
-                    borderColor: PI_PLANET_DECK_LAYERS.back2Border,
+                    backgroundColor: deckLayers.back2Bg,
+                    borderColor: deckLayers.back2Border,
                     opacity: 0.92,
                     transform: [{ scale: back2Scale }],
                   }
@@ -590,8 +595,8 @@ function ProactivePulseDeck({
                     left: 11,
                     right: 11,
                     borderRadius: 20,
-                    backgroundColor: PI_PLANET_DECK_LAYERS.back1Bg,
-                    borderColor: PI_PLANET_DECK_LAYERS.back1Border,
+                    backgroundColor: deckLayers.back1Bg,
+                    borderColor: deckLayers.back1Border,
                     opacity: 0.96,
                     transform: [{ scale: back1Scale }],
                   }

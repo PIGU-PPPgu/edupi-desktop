@@ -38,7 +38,7 @@ export const ACCENT_PRESET_OPTIONS: readonly EduPiAccentOption[] = [
     id: 'pi_planet',
     label: 'π 星球',
     swatchLight: '#7A3BFF',
-    swatchDark: '#A87BFF',
+    swatchDark: '#8B5CF6',
     light: {
       accent: '#7A3BFF',
       accentHover: '#6628E8',
@@ -47,11 +47,11 @@ export const ACCENT_PRESET_OPTIONS: readonly EduPiAccentOption[] = [
       accentBorder: '#D5C2FF',
     },
     dark: {
-      accent: '#A87BFF',
-      accentHover: '#BE9BFF',
-      accentContrast: '#120D24',
-      accentSoft: 'rgba(168, 123, 255, 0.18)',
-      accentBorder: 'rgba(168, 123, 255, 0.40)',
+      accent: '#8B5CF6',
+      accentHover: '#A178FF',
+      accentContrast: '#FFFFFF',
+      accentSoft: 'rgba(139, 92, 246, 0.22)',
+      accentBorder: 'rgba(167, 139, 250, 0.45)',
     },
   },
   {
@@ -226,7 +226,9 @@ export function resolvePaletteWithAccent(
         borderStrong: '#3C456B',
         separator: '#252B44',
         actionBg: tint.accent,
-        actionContrast: '#101322',
+        actionContrast: '#FFFFFF',
+        brand: tint.accent,
+        brandContrast: '#FFFFFF',
         track: '#282F4D',
         focusRing: tint.accentBorder,
       };

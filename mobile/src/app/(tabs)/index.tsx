@@ -167,7 +167,7 @@ function extractArtifactMarkdown(item: ArtifactRecord | null | undefined): strin
 }
 
 export default function HomeScreen() {
-  const { colors, isDark, isPiPlanet, radii, spacing, typography } = useTheme();
+  const { colors, isPiPlanet, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const router = useRouter();
   const { workspaceId, workspaceError, reloadWorkspaces } = useSession();
@@ -1232,8 +1232,8 @@ export default function HomeScreen() {
         ) : (
           <ContentReveal style={{ gap: spacing.md }}>
             {/* #1 Single Unmistakable Home Hero Focus Card (Pigou UI Single Primary Focus) */}
-            <View style={{ position: 'relative', paddingTop: isPiPlanet && !isDark ? 30 : 0 }}>
-              {isPiPlanet && !isDark ? (
+            <View style={{ position: 'relative', paddingTop: isPiPlanet ? 30 : 0 }}>
+              {isPiPlanet ? (
                 <PiPlanetEmblemPerch variant="pencil" size={54} right={14} topOffset={2} />
               ) : null}
               <Card variant="elevated" padding="lg" radius="xl">

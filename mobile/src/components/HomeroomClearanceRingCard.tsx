@@ -20,7 +20,7 @@ export function HomeroomClearanceRingCard({
   clearance,
   onPressItem,
 }: HomeroomClearanceRingCardProps) {
-  const { colors, isDark, isPiPlanet, radii, shadows, typography } = useTheme();
+  const { colors, isPiPlanet, radii, shadows, typography } = useTheme();
   const size = 46;
   const strokeWidth = 4;
   const r = (size - strokeWidth) / 2;
@@ -88,7 +88,7 @@ export function HomeroomClearanceRingCard({
               : '轻点下方未完成胶囊，直达对应处理界面'}
           </Text>
         </View>
-        {isPiPlanet && !isDark && clearance.allClear ? (
+        {isPiPlanet && clearance.allClear ? (
           <PiPlanetMiniEmblem variant="badge" size={34} />
         ) : null}
       </View>

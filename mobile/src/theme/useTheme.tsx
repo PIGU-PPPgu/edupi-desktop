@@ -30,6 +30,7 @@ import {
 const APPEARANCE_STORE_KEY = 'edupi_appearance_pref_v1';
 const ACCENT_STORE_KEY = 'edupi_accent_preset_v1';
 const FONT_SCALE_STORE_KEY = 'edupi_font_scale_preset_v1';
+const PI_PLANET_DEFAULT_MIGRATED_KEY = 'edupi_pi_planet_default_migrated_v1';
 
 // Module-level reactive bridge so AppControl (voice/text agent) can read & mutate theme instantly
 interface ThemePrefsState {
@@ -66,16 +67,26 @@ export async function hydrateThemePrefs(): Promise<ThemePrefsState> {
     SecureStore.getItemAsync(APPEARANCE_STORE_KEY).catch(() => null),
     SecureStore.getItemAsync(ACCENT_STORE_KEY).catch(() => null),
     SecureStore.getItemAsync(FONT_SCALE_STORE_KEY).catch(() => null),
+    SecureStore.getItemAsync(PI_PLANET_DEFAULT_MIGRATED_KEY).catch(() => null),
   ])
-    .then(([storedApp, storedAccent, storedFontScale]) => {
+    .then(([storedApp, storedAccent, storedFontScale, migratedPiPlanet]) => {
       if (themeMutationEpoch === startEpoch) {
         const nextApp: EduPiAppearancePreference =
           storedApp === 'light' || storedApp === 'dark' || storedApp === 'system'
             ? storedApp
             : cachedThemePrefs.appearancePreference;
-        const nextAccent: EduPiAccentPreset = isValidAccentPreset(storedAccent)
+        let nextAccent: EduPiAccentPreset = isValidAccentPreset(storedAccent)
           ? storedAccent
           : cachedThemePrefs.accentPreset;
+        // One-time upgrade for existing installs whose legacy default was stored as 'default'.
+        // Users can still switch back to 'default' (暖纸经典) afterward and it will be remembered.
+        if (!migratedPiPlanet) {
+          void SecureStore.setItemAsync(PI_PLANET_DEFAULT_MIGRATED_KEY, '1').catch(() => {});
+          if (!storedAccent || storedAccent === 'default') {
+            nextAccent = 'pi_planet';
+            void SecureStore.setItemAsync(ACCENT_STORE_KEY, 'pi_planet').catch(() => {});
+          }
+        }
         const nextFontScale: EduPiFontScalePreset = isValidFontScalePreset(storedFontScale)
           ? storedFontScale
           : cachedThemePrefs.fontScalePreset;
@@ -122,6 +133,7 @@ export function setAccentPresetGlobal(next: EduPiAccentPreset): void {
   themeHydrated = true;
   cachedThemePrefs = { ...cachedThemePrefs, accentPreset: next };
   emitThemePrefs();
+  void SecureStore.setItemAsync(PI_PLANET_DEFAULT_MIGRATED_KEY, '1').catch(() => {});
   void SecureStore.setItemAsync(ACCENT_STORE_KEY, next).catch(() => {});
 }
 
