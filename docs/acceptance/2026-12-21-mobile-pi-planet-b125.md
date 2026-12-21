@@ -47,4 +47,4 @@
 | TypeScript 全量静态检查 | `npx tsc --noEmit` | **通过（exit 0）** |
 | ESLint（15 个改动/新增核心文件） | `npx eslint ...` | **通过（0 errors, 0 warnings）** |
 | 手机端核心质量与契约单测 | `b16` / `l4-core` / `wslh` / `m131` / `m132` / `m133` / `m134` / `m137` | **全部通过（8 套全绿）** |
-| iOS Release 归档 + 三目标验真 + TestFlight 上传 | `./scripts/ios-testflight-upload.sh` | 待写入上传回执 |
+| iOS Release 归档 + 三目标验真 + TestFlight 上传 | `./scripts/ios-testflight-upload.sh` | **已通过并上传成功（`TESTFLIGHT_UPLOAD_SUCCEEDED=1.0.0 (125)`，耗时 8m42s；`EduPi.app` / `EduPiShare.appex` / `EduPiWidget.appex` 均校验为 `1.0.0 (125)`，`CODESIGN_OK`，`HERMES_BUNDLE_VERIFIED bytes=9091000 tokens=8/8`）** |
