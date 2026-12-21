@@ -22,6 +22,7 @@ export interface L5BridgeConfig {
   feishuEnabled: boolean;
   lookbackHours: number;
   lastSyncedAt: string | null;
+  feishuLastSyncedAt?: string | null;
 }
 
 export interface L5CollectedSignal {
@@ -113,6 +114,7 @@ export function readL5BridgeConfig(): L5BridgeConfig {
     feishuEnabled: true,
     lookbackHours: 72,
     lastSyncedAt: null,
+    feishuLastSyncedAt: null,
   };
   try {
     if (!fs.existsSync(p)) return defaults;
@@ -130,6 +132,7 @@ export function readL5BridgeConfig(): L5BridgeConfig {
       feishuEnabled: raw.feishuEnabled !== false,
       lookbackHours: typeof raw.lookbackHours === "number" ? Math.min(168, Math.max(12, Math.round(raw.lookbackHours))) : 72,
       lastSyncedAt: typeof raw.lastSyncedAt === "string" ? raw.lastSyncedAt : null,
+      feishuLastSyncedAt: typeof raw.feishuLastSyncedAt === "string" ? raw.feishuLastSyncedAt : null,
     };
   } catch {
     return defaults;
@@ -152,6 +155,7 @@ export function saveL5BridgeConfig(patch: Partial<L5BridgeConfig>): L5BridgeConf
       ? { lookbackHours: Math.min(168, Math.max(12, Math.round(patch.lookbackHours))) }
       : {}),
     ...(patch.lastSyncedAt !== undefined ? { lastSyncedAt: patch.lastSyncedAt } : {}),
+    ...(patch.feishuLastSyncedAt !== undefined ? { feishuLastSyncedAt: patch.feishuLastSyncedAt } : {}),
   };
   const p = configFilePath();
   fs.writeFileSync(p, JSON.stringify(next, null, 2), { encoding: "utf8", mode: 0o600 });

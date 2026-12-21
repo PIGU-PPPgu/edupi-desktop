@@ -106,7 +106,11 @@ export async function POST(request: Request) {
         Promise.resolve(collectZhixueCacheSignals(dataRoot)),
       ]);
       const allSignals = [...dtRes.signals, ...fsRes.signals, ...folderRes.signals, ...zxRes.signals];
-      saveL5BridgeConfig({ lastSyncedAt: new Date().toISOString() });
+      const syncedAt = new Date().toISOString();
+      saveL5BridgeConfig({
+        lastSyncedAt: syncedAt,
+        ...(config.feishuEnabled && fsRes.auth.authenticated ? { feishuLastSyncedAt: syncedAt } : {}),
+      });
 
       const localEvents = allSignals.map(mapL5BridgeSignalToLocalPerceptionEvent);
       const localIngest = await emitL5PerceptionEvents(localEvents, {

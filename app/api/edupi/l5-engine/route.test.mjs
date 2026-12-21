@@ -1483,7 +1483,8 @@ test("Phase 16: l5-engine route wires Feishu read-only status, manual sync, togg
       dingtalkEnabled: false,
       feishuEnabled: true,
       lookbackHours: 72,
-      lastSyncedAt: null,
+      lastSyncedAt: "2026-12-20T01:00:00.000Z",
+      feishuLastSyncedAt: null,
     })
   );
 
@@ -1605,6 +1606,11 @@ if (joined.startsWith("auth status")) {
     assert.equal(getJson.feishuPerception?.authenticated, true);
     assert.equal(getJson.feishuPerception?.authExpired, false);
     assert.equal(getJson.feishuPerception?.readOnly, true);
+    assert.equal(
+      getJson.feishuPerception?.lastSyncedAt,
+      null,
+      "bridge-wide lastSyncedAt from DingTalk/folder sync must not masquerade as Feishu lastSyncedAt"
+    );
 
     // 2. POST sync_feishu_perception collects tasks/cal/IM, redacts phone, emits to /perception/ingest
     const syncRes = await POST(
@@ -1617,6 +1623,7 @@ if (joined.startsWith("auth status")) {
     assert.equal(syncRes.status, 200);
     const syncJson = await syncRes.json();
     assert.equal(syncJson.ok, true);
+    assert.equal(typeof syncJson.feishuPerception?.lastSyncedAt, "string", "authenticated Feishu sync must populate feishuLastSyncedAt");
     assert.equal(syncJson.external_send, false);
     assert.equal(syncJson.fact_write, false);
     assert.equal(syncJson.collected, 3);

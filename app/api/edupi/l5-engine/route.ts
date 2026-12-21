@@ -699,7 +699,7 @@ async function resolveFeishuPerceptionStatus(options: { forceRefresh?: boolean }
         authExpired: false,
         error: null,
         readOnly: true,
-        lastSyncedAt: cfg.lastSyncedAt ?? null,
+        lastSyncedAt: cfg.feishuLastSyncedAt ?? null,
       };
     }
     const now = Date.now();
@@ -724,7 +724,7 @@ async function resolveFeishuPerceptionStatus(options: { forceRefresh?: boolean }
       authExpired: auth.authExpired === true,
       error: auth.error,
       readOnly: true,
-      lastSyncedAt: cfg.lastSyncedAt ?? null,
+      lastSyncedAt: cfg.feishuLastSyncedAt ?? null,
     };
   } catch {
     return undefined;
@@ -928,18 +928,30 @@ function triggerDebouncedLocalPerceptionCatchup(target: { baseUrl: string; authT
     try {
       const cfg = readL5BridgeConfig();
       const folderSignals = collectDesktopFolderSignals(cfg).signals;
-      const [dtSignals, fsSignals] = await Promise.all([
+      const [dtSignals, fsRes] = await Promise.all([
         cfg.dingtalkEnabled
           ? collectDingTalkSignals(cfg.lookbackHours)
               .then((res) => res.signals)
               .catch(() => [])
           : Promise.resolve([]),
         cfg.feishuEnabled
-          ? collectFeishuSignals(cfg.lookbackHours)
-              .then((res) => res.signals)
-              .catch(() => [])
-          : Promise.resolve([]),
+          ? collectFeishuSignals(cfg.lookbackHours).catch(() => ({
+              auth: { available: false, authenticated: false, botAvailable: false, userAvailable: false, authExpired: false, error: null },
+              signals: [],
+            }))
+          : Promise.resolve({
+              auth: { available: false, authenticated: false, botAvailable: false, userAvailable: false, authExpired: false, error: null },
+              signals: [],
+            }),
       ]);
+      const fsSignals = fsRes.signals;
+      if (cfg.feishuEnabled && fsRes.auth.authenticated) {
+        try {
+          saveL5BridgeConfig({ feishuLastSyncedAt: new Date().toISOString() });
+        } catch {
+          // non-fatal
+        }
+      }
       const zxSignals =
         typeof collectZhixueCacheSignals === "function"
           ? collectZhixueCacheSignals(process.env.EDUPI_DATA_ROOT || process.env.EDUPI_PROJECT_ROOT).signals
@@ -1335,7 +1347,7 @@ export async function POST(request: Request) {
       const fsRes = await collectFeishuSignals(cfg.lookbackHours);
       const syncedAt = new Date().toISOString();
       if (fsRes.auth.authenticated) {
-        saveL5BridgeConfig({ lastSyncedAt: syncedAt });
+        saveL5BridgeConfig({ lastSyncedAt: syncedAt, feishuLastSyncedAt: syncedAt });
       }
       const events = fsRes.signals
         .map(mapL5BridgeSignalToLocalPerceptionEvent)
@@ -1357,7 +1369,7 @@ export async function POST(request: Request) {
         authExpired: fsRes.auth.authExpired === true,
         error: fsRes.auth.error,
         readOnly: true,
-        lastSyncedAt: fsRes.auth.authenticated ? syncedAt : cfg.lastSyncedAt ?? null,
+        lastSyncedAt: fsRes.auth.authenticated ? syncedAt : cfg.feishuLastSyncedAt ?? null,
       };
       return NextResponse.json(
         {
