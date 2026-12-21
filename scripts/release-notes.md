@@ -1,8 +1,8 @@
-EduPi Desktop 0.3.141，适用于 Apple Silicon Mac。
+EduPi Desktop 0.3.142，适用于 Apple Silicon Mac。
 
-完整上线 Phase 9 全感官层（Layer 1）深度补齐与 GPT/Codex 双重严审闭环（Core PR #512 + Desktop PR #628）：
-- Core 全感官融合与 7 类只读教务仓打通（`sensory_fusion.ts` / `core_snapshot_bridge.ts`）：新增中文/相对/改期截止日期抽取、法定节假日与调休补班识别、规范班级/学科匹配、不对称删名脱敏、智学网多作业纵向趋势（滑坡/连缺/突破）与跨源日程冲突检测；只读接入 `classroom_objects`、`g1_confirmed_excerpts`（`O_RDONLY|O_NOFOLLOW` 磁盘哈希校验）、`task_board_state`、`teaching_priorities`、`school.json`、`education_facts_v1`（按规范 `observation_ids` 活跃态判定）与 `safety_alert`。
-- 感知队列保鲜与防头阻塞加固（`perception_feed.ts` / `edupi-l5-perception-emitter.ts`）：分源上海时区 TTL、ADR-038 仅放行 `safety_decision=allow` 教研资讯、离线 Spool 超大损坏前缀保尾与严格时序重放（部分投递遇 5xx 原子回写原队列位点、401/403 反馈保留重试）、并发在途排空协调。
-- 桌面端本地文档、钉钉、智学网与全路由感知闭环（`edupi-l5-bridge.ts` / `edupi-zhixue-bridge.ts`）：DOCX/XLSX/文本有界嗅探与脱敏隔离、迟挂载目录自愈监听（含初始 `watchedCount=0` 句柄保留）、钉钉分通道配额与鉴权探针、智学网脱敏主题与登录失效上报、补齐课堂/家庭记录/教研重点/冲突/反思/教研资讯全路由发射。
+完整上线 Phase 10–14 L4/L5 全栈五层升级与桌面端驾驶舱联动（Core PR #513 + #514 + #515，Desktop PR #646 + 本次 v0.3.142 封版）：
+- Core Layer 2–4 全栈升级与 112 师日独立盲测验证（`2b0c8ef1`，tree `fabc6c91`）：新增双轨记忆与 BKT 认知追踪、贝叶斯 VoI 价值规划与多周事务链、结构化交付物与严格 OOXML 校验，以及 Phase 14 离子/氧化还原半反应电荷守恒校验、物理公式与复合乘积单位防护、科学计数法/全角算式解析、无状态教学错例豁免、公私共现包逐段零姓名硬脱敏与群内零行动纯知会收紧守卫（112 师日盲测全 56 天实现 0 安全违规、0.00% 噪声误报、W2 首轮风格违规清零）。
+- 桌面端 Layer 5 驾驶舱与运行态同步（PR #646）：接入多成品交付栏（DOCX/PPTX/XLSX 校验徽章）、GVR 核验与学科公式统计卡片、结构化修改学习反馈、跨作用域自动提交与通知竞态防护。
+- 合并主线其余已验收改进（含语音流式双工优化 PR #648）。
 
-固定全绿 Core `af62178199c74a55a02e4e1e8c4fadd356d81c84`（tree `0c01c9fa`，PR #512，`Core Quality` CI 全绿、Codex 零发现，`desktop_bridge_port.mjs`、双组件清单哈希、`runtime_schema_hash` 与 C3 679 项写入器矩阵均未变更）。同时包含已合入 `main` 的移动端与架构演进更新（PR #625–#636）。飞书桌面端联调按计划延后，Windows 与 Linux 构建继续按用户要求暂停。
+固定全绿 Core `2b0c8ef1027b601591e48f8ce2057a4eeade6a54`（tree `fabc6c91`，PR #515，`Core Quality` CI 全绿、远端 Codex 零发现，`desktop_bridge_port.mjs`、双组件清单哈希、`runtime_schema_hash` 与 C3 679 项写入器矩阵均未变更）。飞书桌面端只读感知联调将在下一阶段（Phase 16）独立交付，Windows 与 Linux 构建继续按用户要求暂停。

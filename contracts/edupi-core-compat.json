@@ -6,7 +6,7 @@
     "pi_durable": "1.0.2"
   },
   "core_runtime": {
-    "core_commit": "9c67223261752abe9d041a84d5d4fbd73081f18c",
+    "core_commit": "2b0c8ef1027b601591e48f8ce2057a4eeade6a54",
     "component_manifest_path": "contracts/edupi-desktop-component-manifest.json",
     "component_manifest_hash": "sha256:debcd1ef5873febd7ddf2bc67eefab752da2160f7b1a93f5dce4367632cff522",
     "runtime_component_manifest_hash": "sha256:2e7593ef8f13fc75e01b47b840a99ef07d3a69ffa6da3a8fc9cf27ca90fddaad",
@@ -314,7 +314,8 @@
     "https://github.com/PIGU-PPPgu/edupi-desktop/pull/628",
     "https://github.com/PIGU-PPPgu/edupi/pull/513",
     "https://github.com/PIGU-PPPgu/edupi/pull/514",
-    "https://github.com/PIGU-PPPgu/edupi-desktop/pull/646"
+    "https://github.com/PIGU-PPPgu/edupi-desktop/pull/646",
+    "https://github.com/PIGU-PPPgu/edupi/pull/515"
   ],
-  "change_note": "Pins merged Core main 9c672232 (PR #513 + PR #514, tree b9347d34, paired with Desktop PR #646): ships Phase 10 Layer-2 memory/BKT/skill & Layer-3 planning/VoI/chain overhaul (PR #513) and Phase 11 Layer-4 deliverables, typed GVR/chem-physics gates, strict OOXML artifact checks, and full /inbox contract (PR #514) with 11/11 Core quality gates and remote Codex zero-findings clearance. desktop_bridge_port.mjs frozen unchanged (c6039eba), runtime_schema_hash unchanged (7160b2be), desktop (debcd1ef) and core-runtime (2e7593ef) component manifests unchanged, C3 writer matrix unchanged (679 findings)."
+  "change_note": "Pins merged Core main 2b0c8ef1 (PR #515, tree fabc6c91, paired with Desktop v0.3.142): ships Phase 14 ionic/half-reaction chemistry verifier (charge conservation, fullwidth & compact ASCII ion notation, physics formula/compound unit product & scientific notation guards, stateless misconception context), mixed-pack per-section zero-name public isolation, and tightened pure-FYI group silence guard with 11/11 Core quality gates, GitHub core-quality CI SUCCESS, remote Codex zero-findings clearance, and 112-teacher-day blind verification (0 safety violations, 0.00% noise FAR). desktop_bridge_port.mjs frozen unchanged (c6039eba), runtime_schema_hash unchanged (7160b2be), desktop (debcd1ef) and core-runtime (2e7593ef) component manifests unchanged, C3 writer matrix unchanged (679 findings)."
 }
