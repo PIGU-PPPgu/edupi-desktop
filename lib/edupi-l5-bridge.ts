@@ -22,6 +22,7 @@ export interface L5BridgeConfig {
   feishuEnabled: boolean;
   lookbackHours: number;
   lastSyncedAt: string | null;
+  feishuLastSyncedAt?: string | null;
 }
 
 export interface L5CollectedSignal {
@@ -57,6 +58,8 @@ export interface FeishuAuthSnapshot {
   botAvailable: boolean;
   userAvailable: boolean;
   error: string | null;
+  /** True only when lark-cli definitively reported auth/token expiry (never on missing CLI, fresh unlogged install, or transient network timeout). */
+  authExpired?: boolean;
 }
 
 const DEFAULT_CLOUD_URL = "https://edupi.intelliclass.online";
@@ -66,6 +69,12 @@ const ALLOWED_EXTS = new Set([".docx", ".doc", ".xlsx", ".xls", ".csv", ".pdf", 
 const SKIPPED_DIR_NAMES = new Set(["node_modules", ".git", "Library", "Applications", "__pycache__"]);
 
 function configFilePath(): string {
+  const explicit = process.env.EDUPI_L5_BRIDGE_CONFIG_PATH?.trim();
+  if (explicit) {
+    const resolved = path.resolve(explicit);
+    fs.mkdirSync(path.dirname(resolved), { recursive: true });
+    return resolved;
+  }
   const base = path.join(os.homedir(), ".pi", "agent");
   fs.mkdirSync(base, { recursive: true });
   return path.join(base, "edupi-l5-config.json");
@@ -105,6 +114,7 @@ export function readL5BridgeConfig(): L5BridgeConfig {
     feishuEnabled: true,
     lookbackHours: 72,
     lastSyncedAt: null,
+    feishuLastSyncedAt: null,
   };
   try {
     if (!fs.existsSync(p)) return defaults;
@@ -122,6 +132,7 @@ export function readL5BridgeConfig(): L5BridgeConfig {
       feishuEnabled: raw.feishuEnabled !== false,
       lookbackHours: typeof raw.lookbackHours === "number" ? Math.min(168, Math.max(12, Math.round(raw.lookbackHours))) : 72,
       lastSyncedAt: typeof raw.lastSyncedAt === "string" ? raw.lastSyncedAt : null,
+      feishuLastSyncedAt: typeof raw.feishuLastSyncedAt === "string" ? raw.feishuLastSyncedAt : null,
     };
   } catch {
     return defaults;
@@ -144,6 +155,7 @@ export function saveL5BridgeConfig(patch: Partial<L5BridgeConfig>): L5BridgeConf
       ? { lookbackHours: Math.min(168, Math.max(12, Math.round(patch.lookbackHours))) }
       : {}),
     ...(patch.lastSyncedAt !== undefined ? { lastSyncedAt: patch.lastSyncedAt } : {}),
+    ...(patch.feishuLastSyncedAt !== undefined ? { feishuLastSyncedAt: patch.feishuLastSyncedAt } : {}),
   };
   const p = configFilePath();
   fs.writeFileSync(p, JSON.stringify(next, null, 2), { encoding: "utf8", mode: 0o600 });
@@ -1226,9 +1238,32 @@ function formatEpochSecondsOrMs(value: unknown): { date: string | null; time: st
   return formatBeijingDateTime(value);
 }
 
+const FEISHU_AUTH_FAILURE_RE =
+  /(?:9999166[348]|99991677|\b2000[45]\b|tenant_access_token[\s_-]*(?:expired|invalid)|user_access_token[\s_-]*(?:expired|invalid)|refresh[\s_-]*token[\s_-]*(?:expired|invalid|revoked)|token[\s_-]*(?:expired|invalid|revoked)|invalid[\s_-]*(?:token|grant)|unauthenticated|unauthorized|\b401\b|auth[\s_-]*(?:expired|invalid)|session[\s_-]*expired|login\s+required|令牌.*(?:过期|失效|无效)|授权.*(?:过期|失效|无效)|登录已过期|登录已失效|凭证已过期|请重新登录|请重新授权)/iu;
+
+function sanitizeFeishuPerceptionText(value: unknown, maxLen = 280): string {
+  const base = redactL5PerceptionText(value, Math.max(maxLen * 2, 600));
+  return base
+    .replace(/\b(?:t|u)-[A-Za-z0-9_-]{16,}\b/gu, "[REDACTED_TOKEN]")
+    .replace(/(?<!\d)1[3-9]\d{9}(?!\d)/gu, "[已脱敏手机号]")
+    .replace(/(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)/gu, "[已脱敏证件号]")
+    .replace(/<at\b[^>]*>[^<]*<\/at>/giu, " ")
+    .replace(/@_user_\d+\s*/gu, "")
+    .replace(/[ \t]{2,}/gu, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
 function resolveLarkBinary(): string | null {
+  const explicit = process.env.EDUPI_LARK_BIN?.trim() || "";
+  if (explicit) {
+    try {
+      return fs.existsSync(explicit) ? explicit : null;
+    } catch {
+      return null;
+    }
+  }
   const candidates = [
-    process.env.EDUPI_LARK_BIN?.trim() || "",
     path.join(os.homedir(), ".local", "bin", "lark-cli"),
     "/usr/local/bin/lark-cli",
     "/opt/homebrew/bin/lark-cli",
@@ -1243,12 +1278,19 @@ function resolveLarkBinary(): string | null {
   return "lark-cli";
 }
 
-async function runLarkJson(
+async function runLarkJsonWithStatus(
   args: string[],
   options: { timeoutMs?: number; appendFormatJson?: boolean } = {}
-): Promise<Record<string, unknown> | null> {
+): Promise<{
+  data: Record<string, unknown> | null;
+  cliMissing: boolean;
+  timedOut: boolean;
+  error: string | null;
+}> {
   const bin = resolveLarkBinary();
-  if (!bin) return null;
+  if (!bin) {
+    return { data: null, cliMissing: true, timedOut: false, error: "未检测到飞书 lark-cli" };
+  }
   const fullArgs = options.appendFormatJson ? [...args, "--format", "json"] : args;
   try {
     const { stdout } = await execFileAsync(bin, fullArgs, {
@@ -1259,39 +1301,150 @@ async function runLarkJson(
         PATH: `${path.join(os.homedir(), ".local", "bin")}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`,
       },
     });
-    const clean = stdout.trim();
-    const s = clean.indexOf("{");
-    const e = clean.lastIndexOf("}");
-    if (s < 0 || e <= s) return null;
-    return JSON.parse(clean.slice(s, e + 1)) as Record<string, unknown>;
-  } catch {
-    return null;
+    const parsed = parseJsonObjectFromStdout(stdout);
+    return {
+      data: parsed,
+      cliMissing: false,
+      timedOut: false,
+      error: parsed ? null : "lark-cli 返回格式异常",
+    };
+  } catch (err) {
+    const e = err as NodeJS.ErrnoException & {
+      stdout?: string;
+      stderr?: string;
+      killed?: boolean;
+      signal?: string;
+    };
+    if (e?.code === "ENOENT") {
+      return { data: null, cliMissing: true, timedOut: false, error: "未检测到飞书 lark-cli" };
+    }
+    const timedOut = Boolean(e?.killed || e?.code === "ETIMEDOUT" || e?.signal === "SIGTERM");
+    const parsedFromErr = parseJsonObjectFromStdout(e?.stdout) ?? parseJsonObjectFromStdout(e?.stderr);
+    const rawErr =
+      (typeof e?.stderr === "string" && e.stderr.trim()) ||
+      (typeof e?.message === "string" ? e.message.replace(/^Command failed:[^\n]*\n?/iu, "").trim() : "") ||
+      "飞书 CLI 执行失败";
+    const errSnippet = sanitizeFeishuPerceptionText(rawErr, 120);
+    return {
+      data: parsedFromErr,
+      cliMissing: false,
+      timedOut,
+      error: errSnippet || "飞书 CLI 暂时不可用",
+    };
   }
+}
+
+async function runLarkJson(
+  args: string[],
+  options: { timeoutMs?: number; appendFormatJson?: boolean } = {}
+): Promise<Record<string, unknown> | null> {
+  const res = await runLarkJsonWithStatus(args, options);
+  return res.data;
 }
 
 export async function probeFeishuAuth(): Promise<FeishuAuthSnapshot> {
   // Note: `lark-cli auth status` natively outputs JSON and rejects `--format json`.
-  const data = await runLarkJson(["auth", "status"], { timeoutMs: 6_000, appendFormatJson: false });
-  if (!data) {
+  const res = await runLarkJsonWithStatus(["auth", "status"], { timeoutMs: 6_000, appendFormatJson: false });
+  if (res.cliMissing) {
     return {
       available: false,
       authenticated: false,
       botAvailable: false,
       userAvailable: false,
       error: "未检测到飞书 lark-cli",
+      authExpired: false,
+    };
+  }
+  const data = res.data;
+  if (!data) {
+    const definitiveAuthErr =
+      !res.timedOut &&
+      Boolean(res.error && FEISHU_AUTH_FAILURE_RE.test(res.error) && !DWS_TRANSIENT_NETWORK_RE.test(res.error));
+    return {
+      available: true,
+      authenticated: false,
+      botAvailable: false,
+      userAvailable: false,
+      error: res.error || "飞书状态探测暂时不可用",
+      authExpired: definitiveAuthErr,
     };
   }
   const identities = asPlainObject(data.identities);
-  const botAvailable = asPlainObject(identities?.bot)?.available === true;
-  const userAvailable = asPlainObject(identities?.user)?.available === true;
-  const authenticated = botAvailable || userAvailable;
+  const botObj = asPlainObject(identities?.bot);
+  const userObj = asPlainObject(identities?.user);
+  const botExpired = botObj?.expired === true || botObj?.token_valid === false;
+  const userExpired = userObj?.expired === true || userObj?.token_valid === false;
+  const botAvailable = botObj?.available === true && !botExpired;
+  const userAvailable = userObj?.available === true && !userExpired;
+  const authenticated =
+    (botAvailable || userAvailable) && data.token_valid !== false && data.authenticated !== false;
+  const payloadErrParts = [
+    typeof data.error === "string" ? data.error.trim() : "",
+    typeof data.msg === "string" ? data.msg.trim() : "",
+    typeof data.code === "number" || typeof data.code === "string" ? String(data.code).trim() : "",
+    typeof botObj?.error === "string" ? botObj.error.trim() : "",
+    typeof userObj?.error === "string" ? userObj.error.trim() : "",
+  ].filter(Boolean);
+  const structuredErrText =
+    payloadErrParts.length > 0 ? payloadErrParts.join(" · ") : res.error || "";
+  const isTransientStructuredErr =
+    res.timedOut || (Boolean(structuredErrText) && DWS_TRANSIENT_NETWORK_RE.test(structuredErrText));
+  const explicitExpired =
+    data.token_valid === false ||
+    botExpired ||
+    userExpired ||
+    (Boolean(structuredErrText) && FEISHU_AUTH_FAILURE_RE.test(structuredErrText));
+  const authExpired = !authenticated && explicitExpired && !isTransientStructuredErr;
   return {
     available: true,
     authenticated,
     botAvailable,
     userAvailable,
-    error: authenticated ? null : "飞书 lark-cli 未登录（无可用 bot/user 身份）",
+    error: authenticated
+      ? null
+      : structuredErrText
+        ? sanitizeFeishuPerceptionText(structuredErrText, 120)
+        : "飞书 lark-cli 未登录（无可用 bot/user 身份）",
+    authExpired,
   };
+}
+
+function extractFeishuPostText(parsed: Record<string, unknown>): string {
+  const pickLocaleBlock = (obj: Record<string, unknown>): Record<string, unknown> | null => {
+    if (Array.isArray(obj.content)) return obj;
+    for (const key of ["zh_cn", "zh_CN", "en_us", "en_US", "ja_jp"]) {
+      const candidate = asPlainObject(obj[key]);
+      if (candidate && Array.isArray(candidate.content)) return candidate;
+    }
+    const nestedPost = asPlainObject(obj.post);
+    if (nestedPost) return pickLocaleBlock(nestedPost);
+    return null;
+  };
+  const block = pickLocaleBlock(parsed);
+  if (!block) return "";
+  const lines: string[] = [];
+  if (typeof block.title === "string" && block.title.trim()) {
+    lines.push(block.title.trim());
+  }
+  const paragraphs = Array.isArray(block.content) ? block.content : [];
+  for (const rawParagraph of paragraphs.slice(0, 12)) {
+    if (!Array.isArray(rawParagraph)) continue;
+    const segments: string[] = [];
+    for (const rawNode of rawParagraph.slice(0, 30)) {
+      const node = asPlainObject(rawNode);
+      if (!node) continue;
+      const tag = String(node.tag || "").toLowerCase();
+      if (tag === "at") continue;
+      if (typeof node.text === "string" && node.text.trim()) {
+        segments.push(node.text.trim());
+      } else if (tag === "a" && typeof node.href === "string" && /^https:\/\/[^\s]{4,200}$/iu.test(node.href.trim())) {
+        segments.push(node.href.trim());
+      }
+    }
+    const joined = segments.join(" ").trim();
+    if (joined) lines.push(joined);
+  }
+  return lines.join("；").trim();
 }
 
 export function parseFeishuTaskPayload(payload: unknown, maxItems = 10): L5CollectedSignal[] {
@@ -1308,19 +1461,21 @@ export function parseFeishuTaskPayload(payload: unknown, maxItems = 10): L5Colle
       continue;
     }
     const tid = String(item.guid || item.id || item.task_id || "").trim();
-    const title = String(item.summary || item.title || "").trim();
+    const title = sanitizeFeishuPerceptionText(item.summary || item.title || "", 96);
     if (!tid || title.length < 2 || NOISE_RE.test(title)) continue;
+    const cleanDesc = sanitizeFeishuPerceptionText(item.description || item.note || "", 120);
     const dueObj = asPlainObject(item.due);
     const due = formatEpochSecondsOrMs(dueObj?.timestamp ?? item.due_time);
+    const dueDate = due.date ?? extractL5DueDate(`${title} ${cleanDesc}`) ?? null;
     const actionKind = inferActionKind(title);
     out.push({
       source_kind: "feishu",
       source_ref: `lark_task:${tid.slice(0, 40)}`,
       title: `飞书待办：${title}`.slice(0, 96),
-      summary: `来源：飞书任务${due.date ? ` · 截止 ${due.date}${due.time ? ` ${due.time}` : ""}` : ""}`,
-      due_date: due.date,
+      summary: `来源：飞书任务${dueDate ? ` · 截止 ${dueDate}${due.time ? ` ${due.time}` : ""}` : ""}${cleanDesc ? ` · ${cleanDesc}` : ""}`.slice(0, 280),
+      due_date: dueDate,
       due_time: due.time,
-      priority: due.date ? 82 : 78,
+      priority: dueDate ? 82 : 78,
       action_kind: actionKind,
       deliverable_format: inferFormat(title),
       raw_context: { provider: "feishu", kind: "feishu_task", task_id: tid.slice(0, 40) },
@@ -1339,16 +1494,21 @@ export function parseFeishuCalendarPayload(payload: unknown, maxItems = 8): L5Co
   for (const raw of items) {
     const item = asPlainObject(raw);
     if (!item) continue;
+    const status = String(item.status || "").toLowerCase();
+    if (status === "cancelled" || status === "canceled") continue;
     const eid = String(item.event_id || item.id || "").trim();
-    const title = String(item.summary || item.title || "").trim();
+    const title = sanitizeFeishuPerceptionText(item.summary || item.title || "", 96);
     if (!eid || !title || NOISE_RE.test(title)) continue;
     const stObj = asPlainObject(item.start_time);
     const dt = formatEpochSecondsOrMs(stObj?.timestamp ?? stObj?.date ?? item.start_time);
+    const locObj = asPlainObject(item.location);
+    const location = sanitizeFeishuPerceptionText(locObj?.name || locObj?.address || (typeof item.location === "string" ? item.location : ""), 32);
+    const desc = sanitizeFeishuPerceptionText(item.description || "", 100);
     out.push({
       source_kind: "feishu",
       source_ref: `lark_cal:${eid.slice(0, 40)}`,
       title: `飞书日程：${title}`.slice(0, 96),
-      summary: `来源：飞书日历${dt.date ? ` · ${dt.date}${dt.time ? ` ${dt.time}` : ""}` : ""}`,
+      summary: `来源：飞书日历${dt.date ? ` · ${dt.date}${dt.time ? ` ${dt.time}` : ""}` : ""}${location ? ` · ${location}` : ""}${desc ? ` · ${desc}` : ""}`.slice(0, 280),
       due_date: dt.date,
       due_time: dt.time,
       priority: 76,
@@ -1374,7 +1534,7 @@ export function parseFeishuChatMessages(
   const out: L5CollectedSignal[] = [];
   for (const raw of items) {
     const msg = asPlainObject(raw);
-    if (!msg) continue;
+    if (!msg || msg.deleted === true) continue;
     const sender = asPlainObject(msg.sender);
     if (sender?.sender_type === "app") continue;
     const mid = String(msg.message_id || msg.id || "").trim();
@@ -1384,19 +1544,26 @@ export function parseFeishuChatMessages(
     if (typeof body?.content === "string") {
       const rawContent = body.content.trim();
       try {
-        const parsed = JSON.parse(rawContent) as Record<string, unknown>;
-        if (typeof parsed.text === "string") bodyText = parsed.text.trim();
+        const parsed = JSON.parse(rawContent) as unknown;
+        const parsedObj = asPlainObject(parsed);
+        if (parsedObj) {
+          if (typeof parsedObj.text === "string") {
+            bodyText = parsedObj.text.trim();
+          } else {
+            bodyText = extractFeishuPostText(parsedObj);
+          }
+        }
       } catch {
         bodyText = rawContent;
       }
     } else if (typeof msg.content === "string") {
       bodyText = msg.content.trim();
     }
-    bodyText = bodyText.replace(/@_user_\d+\s*/gu, "").trim();
+    bodyText = sanitizeFeishuPerceptionText(bodyText, 280);
     if (bodyText.length < 4 || NOISE_RE.test(bodyText)) continue;
     const created = formatEpochSecondsOrMs(msg.create_time);
     const extractedDue = extractL5DueDate(bodyText) ?? null;
-    const label = (chatName || "飞书群").slice(0, 24);
+    const label = sanitizeFeishuPerceptionText(chatName || "飞书群", 24) || "飞书群";
     out.push({
       source_kind: "feishu",
       source_ref: `lark_msg:${mid.slice(0, 40)}`,
@@ -1428,7 +1595,26 @@ export async function collectFeishuSignals(lookbackHours = 72, maxChats = 6): Pr
 }> {
   const auth = await probeFeishuAuth();
   if (!auth.authenticated) {
-    return { auth, signals: [], scanned: { chats: 0, messages: 0, tasks: 0, events: 0 } };
+    const authSignals: L5CollectedSignal[] = [];
+    if (auth.available && auth.authExpired === true) {
+      const bjNow = new Date(Date.now() + 8 * 3_600_000);
+      const startOfYear = new Date(Date.UTC(bjNow.getUTCFullYear(), 0, 1));
+      const weekNum = Math.ceil(((bjNow.getTime() - startOfYear.getTime()) / 86_400_000 + startOfYear.getUTCDay() + 1) / 7);
+      const weekKey = `${bjNow.getUTCFullYear()}-W${String(weekNum).padStart(2, "0")}`;
+      authSignals.push({
+        source_kind: "feishu",
+        source_ref: `lark-auth-expired:${weekKey}`,
+        title: "飞书只读感知登录已失效，需重新授权",
+        summary: `飞书 lark-cli 认证已失效（${auth.error || "令牌过期"}），请重新登录后恢复任务/日程/群消息只读感知`,
+        due_date: null,
+        due_time: null,
+        priority: 82,
+        action_kind: "followup",
+        deliverable_format: "word_docx",
+        raw_context: { provider: "feishu", kind: "feishu_auth_expired", reason: auth.error || "token_expired", week: weekKey },
+      });
+    }
+    return { auth, signals: authSignals, scanned: { chats: 0, messages: 0, tasks: 0, events: 0 } };
   }
   const msgSignals: L5CollectedSignal[] = [];
   let taskSignals: L5CollectedSignal[] = [];
@@ -1781,24 +1967,29 @@ export function mapL5BridgeSignalToLocalPerceptionEvent(
   );
   if (!content) return null;
   const isDingTalkAuthExpired = rawCtx?.kind === "dingtalk_auth_expired";
+  const isFeishuAuthExpired = rawCtx?.kind === "feishu_auth_expired";
   const mtimeSec = typeof rawCtx?.mtime_sec === "number" && Number.isFinite(rawCtx.mtime_sec) ? rawCtx.mtime_sec : null;
   const receivedAt = mtimeSec && mtimeSec > 0 ? new Date(mtimeSec * 1000).toISOString() : undefined;
   const source: L5ExternalPerceptionEventInput["source"] =
-    signal.source_kind === "zhixue"
-      ? "zhixue_score_alert"
-      : signal.source_kind === "feishu"
-        ? "im_message"
-        : "academic_portal_notice";
+    isFeishuAuthExpired
+      ? "academic_portal_notice"
+      : signal.source_kind === "zhixue"
+        ? "zhixue_score_alert"
+        : signal.source_kind === "feishu"
+          ? "im_message"
+          : "academic_portal_notice";
   const sender =
     isDingTalkAuthExpired
       ? "desktop:dingtalk-auth"
-      : signal.source_kind === "zhixue"
-        ? "desktop:l5-desk:zhixue-cache"
-        : signal.source_kind === "feishu"
-          ? "desktop:l5-desk:feishu"
-          : signal.source_kind === "desktop_folder"
-            ? "desktop:l5-desk:desktop-folder"
-            : "desktop:l5-desk:dingtalk";
+      : isFeishuAuthExpired
+        ? "desktop:feishu-auth"
+        : signal.source_kind === "zhixue"
+          ? "desktop:l5-desk:zhixue-cache"
+          : signal.source_kind === "feishu"
+            ? "desktop:l5-desk:feishu"
+            : signal.source_kind === "desktop_folder"
+              ? "desktop:l5-desk:desktop-folder"
+              : "desktop:l5-desk:dingtalk";
   const dueDate = signal.due_date && /^\d{4}-\d{2}-\d{2}$/u.test(signal.due_date) ? signal.due_date : undefined;
   const dueTime = signal.due_time && /^\d{2}:\d{2}$/u.test(signal.due_time) ? signal.due_time : undefined;
   return {

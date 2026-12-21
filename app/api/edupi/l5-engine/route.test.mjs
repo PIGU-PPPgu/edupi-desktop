@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { createJiti } from "jiti";
 
@@ -1464,5 +1467,253 @@ test("PR #646 Codex P1 regression: approve/modify/permanentMute/replay fail clos
     if (prevDesktopToken === undefined) delete process.env.PI_DESKTOP_API_TOKEN;
     else process.env.PI_DESKTOP_API_TOKEN = prevDesktopToken;
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("Phase 16: l5-engine route wires Feishu read-only status, manual sync, toggle, wake catchup, and auth-expiry reporting", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "edupi-p16-route-"));
+  const cfgPath = path.join(root, "l5-bridge.json");
+  const watchedDir = path.join(root, "watched");
+  fs.mkdirSync(watchedDir, { recursive: true });
+  fs.writeFileSync(
+    cfgPath,
+    JSON.stringify({
+      watchedFolders: [watchedDir],
+      outputFolder: path.join(root, "out"),
+      dingtalkEnabled: false,
+      feishuEnabled: true,
+      lookbackHours: 72,
+      lastSyncedAt: "2026-12-20T01:00:00.000Z",
+      feishuLastSyncedAt: null,
+    })
+  );
+
+  const okBin = path.join(root, "mock-lark-ok.mjs");
+  fs.writeFileSync(
+    okBin,
+    `#!/usr/bin/env node
+const joined = process.argv.slice(2).join(" ");
+if (joined.startsWith("auth status")) {
+  console.log(JSON.stringify({ identities: { bot: { available: true }, user: { available: true } } }));
+} else if (joined.startsWith("im +chat-list")) {
+  console.log(JSON.stringify({ ok: true, data: { items: [{ chat_id: "oc_p16", name: "八年级数学教研群" }] } }));
+} else if (joined.startsWith("im +chat-messages-list")) {
+  console.log(JSON.stringify({
+    ok: true,
+    data: {
+      items: [{
+        message_id: "m-p16-1",
+        sender: { sender_type: "user" },
+        create_time: "1796544000000",
+        body: { content: JSON.stringify({ text: "请于 2026-12-27 前上交八年级数学期末复习计划（联系 13800138000）" }) }
+      }]
+    }
+  }));
+} else if (joined.startsWith("task +get-my-tasks")) {
+  console.log(JSON.stringify({
+    ok: true,
+    data: { items: [{ guid: "t-p16-1", summary: "核对八年级数学月考成绩汇总表", due: { timestamp: "1796630400" } }] }
+  }));
+} else if (joined.startsWith("calendar +agenda")) {
+  console.log(JSON.stringify({
+    ok: true,
+    data: { items: [{ event_id: "e-p16-1", summary: "初二数学集体备课会", start_time: { timestamp: "1796630400" } }] }
+  }));
+}
+`,
+    { mode: 0o755 }
+  );
+
+  const expiredBin = path.join(root, "mock-lark-expired.sh");
+  fs.writeFileSync(
+    expiredBin,
+    '#!/bin/sh\necho \'{"identities":{"bot":{"available":false,"expired":true,"error":"99991663 tenant_access_token expired"},"user":{"available":false}}}\'\nexit 1\n',
+    { mode: 0o755 }
+  );
+
+  const ingestedBatches = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const bodyText = Buffer.concat(chunks).toString("utf8");
+    if (req.method === "GET" && (req.url || "").startsWith("/health")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.method === "GET" && (req.url || "").startsWith("/inbox")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          connected: true,
+          pendingApprovals: [],
+          recentCompleted: [],
+          learnedPreferences: {
+            maxParentOutlineBullets: null,
+            suppressExamSuggestionsFridayAfternoon: false,
+            dismissedCategories: [],
+            recentFeedbackNotes: [],
+          },
+          recentTraces: [],
+          external_send: false,
+          fact_write: false,
+        })
+      );
+      return;
+    }
+    if (req.method === "POST" && req.url === "/perception/ingest") {
+      const parsed = bodyText ? JSON.parse(bodyText) : {};
+      const batch = Array.isArray(parsed.events) ? parsed.events : parsed.event ? [parsed.event] : [];
+      ingestedBatches.push(batch);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, accepted: batch.length, deduplicated: 0, external_send: false, fact_write: false }));
+      return;
+    }
+    res.writeHead(404);
+    res.end("{}");
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const prevUrl = process.env.EDUPI_L5_ENGINE_URL;
+  const prevAuth = process.env.EDUPI_L5_AUTH_TOKEN;
+  const prevDesktopToken = process.env.PI_DESKTOP_API_TOKEN;
+  const prevLarkBin = process.env.EDUPI_LARK_BIN;
+  const prevCfgPath = process.env.EDUPI_L5_BRIDGE_CONFIG_PATH;
+  const prevAllowAuto = process.env.EDUPI_L5_ALLOW_TEST_AUTO_PERCEPTION;
+
+  const desktopToken = "desktop-p16-token-0123456789abcdef";
+  process.env.EDUPI_L5_ENGINE_URL = `http://127.0.0.1:${port}`;
+  process.env.EDUPI_L5_AUTH_TOKEN = "p16-daemon-tok-0123456789abcdef";
+  process.env.PI_DESKTOP_API_TOKEN = desktopToken;
+  process.env.EDUPI_LARK_BIN = okBin;
+  process.env.EDUPI_L5_BRIDGE_CONFIG_PATH = cfgPath;
+  process.env.EDUPI_L5_ALLOW_TEST_AUTO_PERCEPTION = "1";
+
+  const authHdrs = {
+    "x-pi-desktop-token": desktopToken,
+    "content-type": "application/json",
+  };
+
+  try {
+    // 1. GET returns read-only feishuPerception status
+    const getRes = await GET(makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", { headers: { "x-pi-desktop-token": desktopToken } }));
+    assert.equal(getRes.status, 200);
+    const getJson = await getRes.json();
+    assert.equal(getJson.feishuPerception?.enabled, true);
+    assert.equal(getJson.feishuPerception?.available, true);
+    assert.equal(getJson.feishuPerception?.authenticated, true);
+    assert.equal(getJson.feishuPerception?.authExpired, false);
+    assert.equal(getJson.feishuPerception?.readOnly, true);
+    assert.equal(
+      getJson.feishuPerception?.lastSyncedAt,
+      null,
+      "bridge-wide lastSyncedAt from DingTalk/folder sync must not masquerade as Feishu lastSyncedAt"
+    );
+
+    // 2. POST sync_feishu_perception collects tasks/cal/IM, redacts phone, emits to /perception/ingest
+    const syncRes = await POST(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+        method: "POST",
+        headers: authHdrs,
+        body: JSON.stringify({ action: "sync_feishu_perception" }),
+      })
+    );
+    assert.equal(syncRes.status, 200);
+    const syncJson = await syncRes.json();
+    assert.equal(syncJson.ok, true);
+    assert.equal(typeof syncJson.feishuPerception?.lastSyncedAt, "string", "authenticated Feishu sync must populate feishuLastSyncedAt");
+    assert.equal(syncJson.external_send, false);
+    assert.equal(syncJson.fact_write, false);
+    assert.equal(syncJson.collected, 3);
+    assert.equal(syncJson.emitted, 3);
+    assert.equal(syncJson.scanned.tasks, 1);
+    assert.equal(syncJson.scanned.events, 1);
+    assert.equal(syncJson.scanned.messages, 1);
+    const syncedEvents = ingestedBatches.flat();
+    assert.equal(syncedEvents.length, 3);
+    assert.ok(syncedEvents.every((ev) => ev.sender === "desktop:l5-desk:feishu"));
+    assert.equal(JSON.stringify(syncedEvents).includes("13800138000"), false, "phone PII must be redacted before ingest");
+
+    // 3. GET ?wake=1 automatically triggers Feishu read-only perception catchup
+    const prevBatchCount = ingestedBatches.length;
+    const wakeRes = await GET(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine?wake=1", {
+        headers: { "x-pi-desktop-token": desktopToken },
+      })
+    );
+    assert.equal(wakeRes.status, 200);
+    const wakeJson = await wakeRes.json();
+    assert.equal(wakeJson.catchupTriggered, true);
+    const deadline = Date.now() + 3_000;
+    while (ingestedBatches.length <= prevBatchCount && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    assert.ok(ingestedBatches.length > prevBatchCount, "wake=1 catchup must automatically collect & emit Feishu signals");
+
+    // 4. POST set_feishu_perception(false) disables immediately and skips sync
+    const offRes = await POST(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+        method: "POST",
+        headers: authHdrs,
+        body: JSON.stringify({ action: "set_feishu_perception", enabled: false }),
+      })
+    );
+    assert.equal(offRes.status, 200);
+    const offJson = await offRes.json();
+    assert.equal(offJson.feishuPerception?.enabled, false);
+    const skipSyncRes = await POST(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+        method: "POST",
+        headers: authHdrs,
+        body: JSON.stringify({ action: "sync_feishu_perception" }),
+      })
+    );
+    const skipSyncJson = await skipSyncRes.json();
+    assert.equal(skipSyncJson.skipped, true);
+    assert.equal(skipSyncJson.reason, "disabled");
+
+    // 5. Re-enable with expired lark-cli -> GET surfaces authExpired: true & sync emits desktop:feishu-auth alert
+    process.env.EDUPI_LARK_BIN = expiredBin;
+    await POST(
+      makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+        method: "POST",
+        headers: authHdrs,
+        body: JSON.stringify({ action: "set_feishu_perception", enabled: true }),
+      })
+    );
+    const expGetJson = await (
+      await GET(makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", { headers: { "x-pi-desktop-token": desktopToken } }))
+    ).json();
+    assert.equal(expGetJson.feishuPerception?.authExpired, true);
+    assert.equal(expGetJson.feishuPerception?.authenticated, false);
+    const expSyncJson = await (
+      await POST(
+        makeRequest("http://127.0.0.1:30141/api/edupi/l5-engine", {
+          method: "POST",
+          headers: authHdrs,
+          body: JSON.stringify({ action: "sync_feishu_perception" }),
+        })
+      )
+    ).json();
+    assert.equal(expSyncJson.collected, 1);
+    assert.equal(expSyncJson.emitted, 1);
+    assert.ok(ingestedBatches.at(-1)?.some((ev) => ev.sender === "desktop:feishu-auth"));
+  } finally {
+    if (prevUrl === undefined) delete process.env.EDUPI_L5_ENGINE_URL;
+    else process.env.EDUPI_L5_ENGINE_URL = prevUrl;
+    if (prevAuth === undefined) delete process.env.EDUPI_L5_AUTH_TOKEN;
+    else process.env.EDUPI_L5_AUTH_TOKEN = prevAuth;
+    if (prevDesktopToken === undefined) delete process.env.PI_DESKTOP_API_TOKEN;
+    else process.env.PI_DESKTOP_API_TOKEN = prevDesktopToken;
+    if (prevLarkBin === undefined) delete process.env.EDUPI_LARK_BIN;
+    else process.env.EDUPI_LARK_BIN = prevLarkBin;
+    if (prevCfgPath === undefined) delete process.env.EDUPI_L5_BRIDGE_CONFIG_PATH;
+    else process.env.EDUPI_L5_BRIDGE_CONFIG_PATH = prevCfgPath;
+    if (prevAllowAuto === undefined) delete process.env.EDUPI_L5_ALLOW_TEST_AUTO_PERCEPTION;
+    else process.env.EDUPI_L5_ALLOW_TEST_AUTO_PERCEPTION = prevAllowAuto;
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

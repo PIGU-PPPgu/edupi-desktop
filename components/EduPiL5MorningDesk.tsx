@@ -87,11 +87,21 @@ interface L5DeskResponse {
       userName: string | null;
       corpName: string | null;
       error: string | null;
+      authExpired?: boolean;
+    };
+    feishuAuth?: {
+      available: boolean;
+      authenticated: boolean;
+      botAvailable: boolean;
+      userAvailable: boolean;
+      authExpired?: boolean;
+      error: string | null;
     };
     config: {
       watchedFolders: string[];
       outputFolder: string;
       dingtalkEnabled: boolean;
+      feishuEnabled?: boolean;
       lastSyncedAt: string | null;
     };
   };
@@ -117,8 +127,10 @@ export function EduPiL5MorningDesk({
   const [notice, setNotice] = useState<string | null>(null);
   const [clipOpen, setClipOpen] = useState(false);
   const [clipText, setClipText] = useState("");
+  const [clipSource, setClipSource] = useState<"feishu" | "dingtalk" | "manual_clip">("feishu");
   const [configOpen, setConfigOpen] = useState(false);
   const [foldersDraft, setFoldersDraft] = useState("");
+  const [feishuEnabledDraft, setFeishuEnabledDraft] = useState(true);
   const [hiddenDeliverableIds, setHiddenDeliverableIds] = useState<string[]>([]);
   const [hiddenAlertIds, setHiddenAlertIds] = useState<string[]>([]);
   const [hiddenTimelineIds, setHiddenTimelineIds] = useState<string[]>([]);
@@ -135,6 +147,7 @@ export function EduPiL5MorningDesk({
         setData(json);
         setFoldersDraft((json.localBridge?.config?.watchedFolders || []).join("\n"));
         setOutputDraft(json.localBridge?.config?.outputFolder || "");
+        setFeishuEnabledDraft(json.localBridge?.config?.feishuEnabled !== false);
       }
     } catch {
       // keep silent on offline desktop test environments
@@ -160,6 +173,7 @@ export function EduPiL5MorningDesk({
       const res = (await resp.json()) as {
         ok?: boolean;
         dingtalk?: { collected?: number };
+        feishu?: { collected?: number };
         desktopFolders?: { collected?: number };
         cloudIngest?: { accepted?: number; filtered_noise?: number };
         error?: string;
@@ -168,10 +182,11 @@ export function EduPiL5MorningDesk({
         setNotice(res.error || "同步失败，请确认已登录云端账号");
       } else {
         const dtCnt = res.dingtalk?.collected ?? 0;
+        const fsCnt = res.feishu?.collected ?? 0;
         const fdCnt = res.desktopFolders?.collected ?? 0;
         const filt = res.cloudIngest?.filtered_noise ?? 0;
         setNotice(
-          `同步完成：钉钉 ${dtCnt} 条 · 电脑文件夹 ${fdCnt} 份${filt > 0 ? `（已跳过 ${filt} 条无关消息）` : ""}`,
+          `只读同步完成：飞书 ${fsCnt} 条 · 钉钉 ${dtCnt} 条 · 电脑文件夹 ${fdCnt} 份${filt > 0 ? `（已跳过 ${filt} 条无关消息）` : ""}`,
         );
         await loadDesk();
       }
@@ -214,7 +229,7 @@ export function EduPiL5MorningDesk({
       const resp = await fetch("/api/edupi/l5-desk", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "ingest_clip", sourceKind: "dingtalk", noticeText: clean }),
+        body: JSON.stringify({ action: "ingest_clip", sourceKind: clipSource, noticeText: clean }),
       });
       const res = (await resp.json()) as { ok?: boolean; accepted?: number; filtered_noise?: number; error?: string };
       if (!resp.ok || !res.ok) {
@@ -425,11 +440,12 @@ export function EduPiL5MorningDesk({
           action: "save_config",
           watchedFolders: folders,
           outputFolder: outputDraft.trim(),
+          feishuEnabled: feishuEnabledDraft,
         }),
       });
       if (resp.ok) {
         setConfigOpen(false);
-        setNotice("已保存监控文件夹与本地微调目录");
+        setNotice("已保存感知来源与本地微调目录设置");
         await loadDesk();
       }
     } finally {
@@ -451,6 +467,29 @@ export function EduPiL5MorningDesk({
     (a) => a.status !== "done" && a.status !== "dismissed" && !hiddenAlertIds.includes(a.id),
   );
   const dtAuth = data?.localBridge?.dingtalkAuth;
+  const fsAuth = data?.localBridge?.feishuAuth;
+  const fsEnabled = data?.localBridge?.config?.feishuEnabled !== false;
+  const fsPillClass = !fsEnabled
+    ? ""
+    : fsAuth?.authExpired
+      ? "is-warn"
+      : fsAuth?.authenticated
+        ? "is-on"
+        : "";
+  const fsPillLabel = !fsEnabled
+    ? "飞书(已停用)"
+    : fsAuth?.authExpired
+      ? "飞书(授权过期)"
+      : fsAuth?.authenticated
+        ? "飞书(只读)"
+        : "飞书(未登录)";
+  const fsPillTitle = !fsEnabled
+    ? "已关闭飞书只读感知"
+    : fsAuth?.authExpired
+      ? `${fsAuth.error || "飞书令牌已过期"} · 请重新登录后恢复只读感知`
+      : fsAuth?.authenticated
+        ? `飞书只读感知已连通（${[fsAuth.botAvailable ? "群消息" : "", fsAuth.userAvailable ? "任务与日程" : ""].filter(Boolean).join(" / ") || "只读"}，绝不自动外发）`
+        : fsAuth?.error || "飞书 lark-cli 尚未登录（仅只读，绝不自动外发）";
 
   return (
     <section className="edupi-l5-desk" aria-label="今日安排">
@@ -459,6 +498,9 @@ export function EduPiL5MorningDesk({
           <div className="edupi-l5-desk__kicker">
             <span>今日安排</span>
             <span className="edupi-l5-desk__sources">
+              <em className={fsPillClass} title={fsPillTitle}>
+                {fsPillLabel}
+              </em>
               <em className={dtAuth?.authenticated ? "is-on" : ""}>
                 钉钉{dtAuth?.userName ? `(${dtAuth.userName})` : ""}
               </em>
@@ -521,11 +563,28 @@ export function EduPiL5MorningDesk({
 
       {clipOpen ? (
         <div className="edupi-l5-desk__drawer">
+          <div className="edupi-l5-desk__clip-sources" role="radiogroup" aria-label="通知来源">
+            {(
+              [
+                { id: "feishu", label: "飞书通知" },
+                { id: "dingtalk", label: "钉钉通知" },
+                { id: "manual_clip", label: "学校通知" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={`edupi-l5-btn${clipSource === opt.id ? " is-primary" : ""}`}
+                onClick={() => setClipSource(opt.id)}>
+                {opt.label}
+              </button>
+            ))}
+          </div>
           <textarea
             rows={3}
             value={clipText}
             onChange={(e) => setClipText(e.target.value)}
-            placeholder="粘贴钉钉群或学校通知，自动识别截止时间"
+            placeholder="粘贴飞书、钉钉群或学校通知，自动识别截止时间（仅只读入库，绝不自动外发）"
           />
           <div className="edupi-l5-desk__drawer-actions">
             <button type="button" className="edupi-l5-btn" onClick={() => setClipOpen(false)}>取消</button>
@@ -542,6 +601,14 @@ export function EduPiL5MorningDesk({
 
       {configOpen ? (
         <div className="edupi-l5-desk__drawer">
+          <label className="edupi-l5-field edupi-l5-field--check">
+            <input
+              type="checkbox"
+              checked={feishuEnabledDraft}
+              onChange={(e) => setFeishuEnabledDraft(e.target.checked)}
+            />
+            <span>启用飞书只读感知（仅读取任务 / 日程 / 群消息，绝不自动外发）</span>
+          </label>
           <label className="edupi-l5-field">
             <span>监控的桌面文件夹（每行一个绝对路径）</span>
             <textarea rows={3} value={foldersDraft} onChange={(e) => setFoldersDraft(e.target.value)} />
