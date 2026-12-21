@@ -69,9 +69,9 @@ export const PI_EMBLEM_META: Record<
 };
 
 export const PI_PLANET_ASSETS = {
-  rocketCorner: require('../../assets/images/pi-planet/pi-rocket-corner.png') as ImageSourcePropType,
-  painterCorner: require('../../assets/images/pi-planet/pi-painter-corner.png') as ImageSourcePropType,
-  waveFooter: require('../../assets/images/pi-planet/pi-wave-footer.png') as ImageSourcePropType,
+  origamiCorner: require('../../assets/images/pi-planet/pi-stage-origami.png') as ImageSourcePropType,
+  chalkCorner: require('../../assets/images/pi-planet/pi-stage-chalk.png') as ImageSourcePropType,
+  waveFooter: require('../../assets/images/pi-planet/pi-stage-wave.png') as ImageSourcePropType,
 } as const;
 
 /**
@@ -326,8 +326,9 @@ export function PiPlanetMiniEmblem({
 }
 
 /**
- * Scheme C top corner framing artwork: ringed purple π-planet + explorer riding π pencil rocket
- * on the top-left, joyful kid painter splashing lavender ribbon on the top-right.
+ * Original EduPi classroom stationery & geometry top-corner framing artwork:
+ * electric-purple origami starship + yellow set-square + compass + ringed planet on the top-left,
+ * A+ merit note + grading pen + purple/mint chalk + π charm on the top-right (zero characters).
  */
 export function PiPlanetHeaderStage({
   compact = false,
@@ -337,38 +338,38 @@ export function PiPlanetHeaderStage({
   style?: StyleProp<ViewStyle>;
 }) {
   const stageHeight = compact ? 92 : 126;
-  const rocketW = compact ? 114 : 154;
-  const rocketH = Math.round(rocketW * (606 / 680));
-  const painterW = compact ? 84 : 112;
-  const painterH = Math.round(painterW * (629 / 560));
+  const origamiW = compact ? 114 : 148;
+  const origamiH = Math.round(origamiW * (558 / 626));
+  const chalkW = compact ? 86 : 112;
+  const chalkH = Math.round(chalkW * (621 / 542));
 
   return (
     <View
       pointerEvents="none"
       style={[styles.headerStage, { height: stageHeight }, style]}>
       <Image
-        source={PI_PLANET_ASSETS.rocketCorner}
+        source={PI_PLANET_ASSETS.origamiCorner}
         style={[
-          styles.rocketCorner,
+          styles.origamiCorner,
           {
-            width: rocketW,
-            height: rocketH,
+            width: origamiW,
+            height: origamiH,
             top: compact ? -6 : -4,
-            left: compact ? -4 : -2,
+            left: compact ? -2 : 0,
           },
         ]}
         resizeMode="contain"
         accessibilityIgnoresInvertColors
       />
       <Image
-        source={PI_PLANET_ASSETS.painterCorner}
+        source={PI_PLANET_ASSETS.chalkCorner}
         style={[
-          styles.painterCorner,
+          styles.chalkCorner,
           {
-            width: painterW,
-            height: painterH,
-            top: compact ? -4 : 0,
-            right: compact ? -4 : -2,
+            width: chalkW,
+            height: chalkH,
+            top: compact ? -4 : -2,
+            right: compact ? -2 : 2,
           },
         ]}
         resizeMode="contain"
@@ -379,8 +380,9 @@ export function PiPlanetHeaderStage({
 }
 
 /**
- * Scheme C bottom scenic ribbon wave (cobalt wave + leaping star-tee kid + smiling yellow flower +
- * lightbulb flower + π charm). Smoothly fades out when keyboard opens or content grows.
+ * Original EduPi mathematical sine-wave & open textbook footer ribbon (electric-purple & mint
+ * intertwined waves + open textbook + protractor + pencil cup + launching paper plane + π charm).
+ * Smoothly fades out when keyboard opens or content grows.
  */
 export function PiPlanetFooterWave({
   visible = true,
@@ -478,10 +480,10 @@ const styles = StyleSheet.create({
     width: '100%',
     overflow: 'visible',
   },
-  rocketCorner: {
+  origamiCorner: {
     position: 'absolute',
   },
-  painterCorner: {
+  chalkCorner: {
     position: 'absolute',
   },
   footerWaveHost: {
@@ -490,7 +492,7 @@ const styles = StyleSheet.create({
   },
   footerWaveImg: {
     width: '100%',
-    aspectRatio: 1180 / 385,
+    aspectRatio: 1180 / 309,
   },
   pillBadge: {
     alignSelf: 'center',

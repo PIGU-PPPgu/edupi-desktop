@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 125;
+  return 126;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 126,
+    version: '1.0.0',
+    date: '2026-12-21',
+    title: '小派对话页全面升级为 100% 原创「EduPi 课堂文具 & 函数波浪」波普静物',
+    summary:
+      '将小派对话空态页的 3 处场景装饰替换为 EduPi 100% 独立原创的零人物校园静物波普插画：左上角「折纸星舰 + 三角尺 + 圆规 + 小土星」、右上角「A+ 批改便签 + 红笔 + 电光紫/薄荷绿粉笔 + 小 π」、底部「电光紫与薄荷绿函数正弦波浪 + 翻开课本 + 量角器 + 笔筒与纸飞机」，与 6 款灵动纯 π 徽章视觉完全统一，零版权隐患且更具校园教学辨识度。',
+    highlights: [
+      {
+        icon: 'pencil.and.ruler.fill',
+        title: '100% 原创课堂文具与函数波浪波普场景',
+        desc: '折纸星舰、三角尺、圆规、A+ 便签、粉笔与正弦书页波浪全套独立原创，与电光紫主题浑然一体。',
+      },
+      {
+        icon: 'sparkles',
+        title: '6 款灵动纯 π 家族全场景持续陪伴',
+        desc: '保留全部 6 枚粗黑线波普纯 π 徽章的原生轻浮呼吸与轻戳弹簧换款彩蛋，无任何外部角色元素。',
+      },
+    ],
+  },
   {
     build_number: 125,
     version: '1.0.0',
