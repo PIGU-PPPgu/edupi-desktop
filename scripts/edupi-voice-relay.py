@@ -4981,81 +4981,302 @@ async def _send_http_json(writer: asyncio.StreamWriter, status_code: int, obj: d
 # Per-Call Bidirectional Relay Handler (OpenAI GA Realtime + Qwen Realtime)
 # ============================================================================
 
+def _close_writer_quiet(writer: asyncio.StreamWriter | None) -> None:
+    if writer is None:
+        return
+    try:
+        writer.close()
+    except Exception:
+        pass
+
+
+async def _open_qwen_tts_ready_slot(
+    cfg: dict,
+    api_key: str,
+    voice_id: str,
+    connect_timeout: float = 10.0,
+    started_timeout: float = 10.0,
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str, float, str]:
+    """Opens a Qwen duplex TTS WebSocket and waits for `task-started` (zero token cost while idle)."""
+    tts_url = cfg.get("QWEN_AUDIO_TTS_WS_URL") or "wss://token-plan.maas.qianwenaiapi.com/api-ws/v1/inference"
+    tts_model = cfg.get("QWEN_AUDIO_TTS_MODEL") or "qwen-audio-3.0-tts-plus"
+    tr, tw = await open_upstream_ws(tts_url, api_key, timeout=connect_timeout)
+    tid = f"edupi-live-{uuid.uuid4().hex[:14]}"
+    try:
+        await ws_send_json(
+            tw,
+            {
+                "header": {"action": "run-task", "task_id": tid, "streaming": "duplex"},
+                "payload": {
+                    "task_group": "audio",
+                    "task": "tts",
+                    "function": "SpeechSynthesizer",
+                    "model": tts_model,
+                    "parameters": {
+                        "text_type": "PlainText",
+                        "voice": voice_id,
+                        "format": "pcm",
+                        "sample_rate": 16000,
+                        "volume": 65,
+                        "rate": 1.06,
+                        "pitch": 1.0,
+                    },
+                    "input": {},
+                },
+            },
+            mask_client=True,
+        )
+        deadline = time.time() + started_timeout
+        while time.time() < deadline:
+            rem = max(0.5, min(6.0, deadline - time.time()))
+            msg = await asyncio.wait_for(ws_recv_message(tr, tw, is_client_side=True), timeout=rem)
+            if not msg or msg[0] == 8:
+                raise RuntimeError("Qwen TTS 预热通道被关闭")
+            if msg[0] == 1:
+                ev = json.loads(msg[1].decode("utf-8", errors="ignore"))
+                he = str((ev.get("header") or {}).get("event") or "")
+                if he == "task-started":
+                    return (tr, tw, tid, time.monotonic(), voice_id)
+                if he == "task-failed":
+                    err_m = str((ev.get("header") or {}).get("error_message") or "task-failed")
+                    raise RuntimeError(f"Qwen TTS 预热失败: {err_m}")
+        raise RuntimeError("Qwen TTS 预热等待 task-started 超时")
+    except Exception:
+        _close_writer_quiet(tw)
+        raise
+
+
+class GlobalQwenTtsPool:
+    """Process-level standby pool of pre-warmed Qwen TTS (`task-started`) WebSockets.
+
+    Eliminates 3-18s `run-task -> task-started` cold queue stalls on Turn 1 and after >28s pauses
+    by keeping 2 hot slots ready for the default voice (and 1 for recently used voices) and
+    proactively rotating them before expiry with zero idle token cost.
+    """
+
+    MAX_SLOT_AGE_SEC = 25.0
+    REFRESH_AT_AGE_SEC = 13.0
+    TARGET_STANDBY_DEFAULT = 2
+    TARGET_STANDBY_ACTIVE = 1
+    ACTIVE_VOICE_TTL_SEC = 180.0
+    MAINTAIN_INTERVAL_SEC = 2.0
+
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self.api_key = (cfg.get("QWEN_AUDIO_API_KEY") or "").strip()
+        self.default_voice = (cfg.get("QWEN_AUDIO_TTS_VOICE") or "longanqian").strip() or "longanqian"
+        self._slots: dict[str, list[tuple[asyncio.StreamReader, asyncio.StreamWriter, str, float, str]]] = {}
+        self._warming: dict[str, set[asyncio.Task]] = {}
+        self._voice_interest_until: dict[str, float] = {}
+        self._fail_backoff_until: dict[str, float] = {}
+        self._fail_streak: dict[str, int] = {}
+        self._maintainer: asyncio.Task | None = None
+        self._closed = False
+
+    def is_enabled(self) -> bool:
+        return bool(self.api_key) and not self._closed
+
+    def start(self) -> None:
+        if not self.is_enabled():
+            return
+        if self._maintainer is None or self._maintainer.done():
+            self._maintainer = asyncio.create_task(self._maintain_loop())
+        self._top_up_voice(self.default_voice)
+
+    def register_voice_interest(self, voice_id: str) -> None:
+        if not self.is_enabled() or not voice_id:
+            return
+        if voice_id != self.default_voice:
+            self._voice_interest_until[voice_id] = time.monotonic() + self.ACTIVE_VOICE_TTL_SEC
+        self._top_up_voice(voice_id)
+
+    def _target_for_voice(self, voice_id: str, now: float) -> int:
+        if voice_id == self.default_voice:
+            return self.TARGET_STANDBY_DEFAULT
+        if self._voice_interest_until.get(voice_id, 0.0) > now:
+            return self.TARGET_STANDBY_ACTIVE
+        return 0
+
+    def _prune_voice(self, voice_id: str, now: float) -> list[tuple[asyncio.StreamReader, asyncio.StreamWriter, str, float, str]]:
+        cur = self._slots.get(voice_id)
+        if not cur:
+            return []
+        alive = []
+        for slot in cur:
+            tr, tw, _tid, ready_at, s_voice = slot
+            if s_voice == voice_id and not tr.at_eof() and not tw.is_closing() and (now - ready_at) < self.MAX_SLOT_AGE_SEC:
+                alive.append(slot)
+            else:
+                _close_writer_quiet(tw)
+        if alive:
+            self._slots[voice_id] = alive
+        else:
+            self._slots.pop(voice_id, None)
+        return alive
+
+    def _top_up_voice(self, voice_id: str) -> None:
+        if not self.is_enabled():
+            return
+        now = time.monotonic()
+        alive = self._prune_voice(voice_id, now)
+        target = self._target_for_voice(voice_id, now)
+        if target <= 0:
+            for slot in alive:
+                _close_writer_quiet(slot[1])
+            self._slots.pop(voice_id, None)
+            return
+        # Count fresh slots (not yet nearing refresh threshold) so replacement warms before expiry!
+        fresh_count = sum(1 for s in alive if (now - s[3]) < self.REFRESH_AT_AGE_SEC)
+        inflight = self._warming.setdefault(voice_id, set())
+        inflight.difference_update({t for t in inflight if t.done()})
+        needed = target - (fresh_count + len(inflight))
+        if needed <= 0:
+            return
+        if now < self._fail_backoff_until.get(voice_id, 0.0):
+            return
+        max_spawn = min(needed, max(0, target - len(inflight)))
+        for _ in range(max_spawn):
+            task = asyncio.create_task(self._warm_one(voice_id))
+            inflight.add(task)
+            task.add_done_callback(lambda t, v=voice_id: self._warming.get(v, set()).discard(t))
+
+    async def _warm_one(self, voice_id: str) -> None:
+        t0 = time.monotonic()
+        try:
+            slot = await _open_qwen_tts_ready_slot(self.cfg, self.api_key, voice_id, connect_timeout=10.0, started_timeout=13.0)
+            now = time.monotonic()
+            if self._closed or self._target_for_voice(voice_id, now) <= 0:
+                _close_writer_quiet(slot[1])
+                return
+            alive = self._prune_voice(voice_id, now)
+            max_keep = self._target_for_voice(voice_id, now) + 1
+            while len(alive) >= max_keep:
+                oldest = alive.pop(0)
+                _close_writer_quiet(oldest[1])
+            alive.append(slot)
+            self._slots[voice_id] = alive
+            self._fail_streak[voice_id] = 0
+            self._fail_backoff_until.pop(voice_id, None)
+            log.info(
+                "Global Qwen TTS hot slot ready voice=%s warm=%.0fms pool=%d",
+                voice_id,
+                (now - t0) * 1000.0,
+                len(alive),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            streak = self._fail_streak.get(voice_id, 0) + 1
+            self._fail_streak[voice_id] = streak
+            backoff = min(8.0, 1.2 * (2 ** min(streak - 1, 3)))
+            self._fail_backoff_until[voice_id] = time.monotonic() + backoff
+            log.warning(
+                "Global Qwen TTS hot slot warm failed voice=%s streak=%d retry_in=%.1fs: %s",
+                voice_id,
+                streak,
+                backoff,
+                str(exc)[:120],
+            )
+
+    async def _maintain_loop(self) -> None:
+        try:
+            while not self._closed:
+                now = time.monotonic()
+                voices = {self.default_voice} | set(self._slots.keys()) | set(self._voice_interest_until.keys())
+                for v in voices:
+                    if v != self.default_voice and self._voice_interest_until.get(v, 0.0) <= now:
+                        self._voice_interest_until.pop(v, None)
+                    self._top_up_voice(v)
+                await asyncio.sleep(self.MAINTAIN_INTERVAL_SEC)
+        except asyncio.CancelledError:
+            pass
+
+    def pop_ready(self, voice_id: str) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str] | None:
+        if not self.is_enabled():
+            return None
+        now = time.monotonic()
+        alive = self._prune_voice(voice_id, now)
+        if not alive:
+            self.register_voice_interest(voice_id)
+            return None
+        # Pop freshest slot (LIFO) for maximum remaining TTL margin!
+        tr, tw, tid, _ready_at, _s_voice = alive.pop()
+        if not alive:
+            self._slots.pop(voice_id, None)
+        self.register_voice_interest(voice_id)
+        return (tr, tw, tid)
+
+    async def acquire(self, voice_id: str) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str]:
+        ready = self.pop_ready(voice_id)
+        if ready is not None:
+            return ready
+        inflight = list(self._warming.get(voice_id, set()))
+        if inflight:
+            done, _ = await asyncio.wait(inflight, timeout=10.5, return_when=asyncio.FIRST_COMPLETED)
+            for _ in done:
+                pass
+            ready = self.pop_ready(voice_id)
+            if ready is not None:
+                return ready
+        tr, tw, tid, _ready_at, _s_voice = await _open_qwen_tts_ready_slot(
+            self.cfg, self.api_key, voice_id, connect_timeout=10.0, started_timeout=12.0
+        )
+        self.register_voice_interest(voice_id)
+        return (tr, tw, tid)
+
+    def status_snapshot(self) -> dict[str, int]:
+        now = time.monotonic()
+        out: dict[str, int] = {}
+        for v in sorted(set([self.default_voice]) | set(self._slots.keys())):
+            alive = self._prune_voice(v, now)
+            if alive or v == self.default_voice:
+                out[v] = len(alive)
+        return out
+
+    def close(self) -> None:
+        self._closed = True
+        if self._maintainer is not None and not self._maintainer.done():
+            self._maintainer.cancel()
+        self._maintainer = None
+        for tasks in self._warming.values():
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+        self._warming.clear()
+        for slots in self._slots.values():
+            for s in slots:
+                _close_writer_quiet(s[1])
+        self._slots.clear()
+
+
+GLOBAL_QWEN_TTS_POOL: GlobalQwenTtsPool | None = None
+
+
 class QwenTtsSlotPool:
     """Per-call pre-warmed Qwen TTS (`qwen-audio-3.0-tts-plus`) WebSocket pool.
 
-    On `token-plan.maas.qianwenaiapi.com`, `run-task -> task-started` cold queue allocation
-    takes 3-12s while streaming synthesis after `task-started` starts in ~0.65-0.85s (RTF ~0.6x).
-    Keeping 1 warm `task-started` slot ready per active call cuts Qwen duplex latency from
-    20-27s down to ~1.6-2.0s with zero stutter and zero token cost while idle.
+    For server-key calls, delegates to the process-level `GLOBAL_QWEN_TTS_POOL` for 0ms Turn-1
+    and post-idle slot acquisition. For BYOK custom-key calls, maintains a self-refreshing local slot.
     """
 
-    MAX_SLOT_AGE_SEC = 28.0
+    MAX_SLOT_AGE_SEC = 25.0
+    REFRESH_AT_AGE_SEC = 13.0
 
-    def __init__(self, cfg: dict, api_key: str, voice: str, ws_tag: str = ""):
+    def __init__(self, cfg: dict, api_key: str, voice: str, ws_tag: str = "", use_global_pool: bool = False):
         self.cfg = cfg
         self.api_key = api_key
         self.voice = voice
         self.ws_tag = ws_tag
+        self.use_global_pool = bool(use_global_pool)
         self._slot: tuple[asyncio.StreamReader, asyncio.StreamWriter, str, float, str] | None = None
         self._warming_task: asyncio.Task | None = None
         self._closed = False
 
     def _close_writer_quiet(self, writer: asyncio.StreamWriter | None) -> None:
-        if writer is None:
-            return
-        try:
-            writer.close()
-        except Exception:
-            pass
+        _close_writer_quiet(writer)
 
     async def _open_ready_slot(self, voice_id: str) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str, float, str]:
-        tts_url = self.cfg.get("QWEN_AUDIO_TTS_WS_URL") or "wss://token-plan.maas.qianwenaiapi.com/api-ws/v1/inference"
-        tts_model = self.cfg.get("QWEN_AUDIO_TTS_MODEL") or "qwen-audio-3.0-tts-plus"
-        tr, tw = await open_upstream_ws(tts_url, self.api_key, timeout=12.0)
-        tid = f"edupi-live-{uuid.uuid4().hex[:14]}"
-        try:
-            await ws_send_json(
-                tw,
-                {
-                    "header": {"action": "run-task", "task_id": tid, "streaming": "duplex"},
-                    "payload": {
-                        "task_group": "audio",
-                        "task": "tts",
-                        "function": "SpeechSynthesizer",
-                        "model": tts_model,
-                        "parameters": {
-                            "text_type": "PlainText",
-                            "voice": voice_id,
-                            "format": "pcm",
-                            "sample_rate": 16000,
-                            "volume": 65,
-                            "rate": 1.06,
-                            "pitch": 1.0,
-                        },
-                        "input": {},
-                    },
-                },
-                mask_client=True,
-            )
-            deadline = time.time() + 18.0
-            while time.time() < deadline:
-                rem = max(0.5, min(10.0, deadline - time.time()))
-                msg = await asyncio.wait_for(ws_recv_message(tr, tw, is_client_side=True), timeout=rem)
-                if not msg or msg[0] == 8:
-                    raise RuntimeError("Qwen TTS 预热通道被关闭")
-                if msg[0] == 1:
-                    ev = json.loads(msg[1].decode("utf-8", errors="ignore"))
-                    he = str((ev.get("header") or {}).get("event") or "")
-                    if he == "task-started":
-                        return (tr, tw, tid, time.monotonic(), voice_id)
-                    if he == "task-failed":
-                        err_m = str((ev.get("header") or {}).get("error_message") or "task-failed")
-                        raise RuntimeError(f"Qwen TTS 预热失败: {err_m}")
-            raise RuntimeError("Qwen TTS 预热等待 task-started 超时")
-        except Exception:
-            self._close_writer_quiet(tw)
-            raise
+        return await _open_qwen_tts_ready_slot(self.cfg, self.api_key, voice_id, connect_timeout=10.0, started_timeout=12.0)
 
     async def _warm_bg(self, voice_id: str) -> None:
         try:
@@ -5075,15 +5296,24 @@ class QwenTtsSlotPool:
     def start_warm(self) -> None:
         if self._closed:
             return
+        if self.use_global_pool and GLOBAL_QWEN_TTS_POOL is not None and GLOBAL_QWEN_TTS_POOL.is_enabled():
+            GLOBAL_QWEN_TTS_POOL.register_voice_interest(self.voice)
+            return
+        now = time.monotonic()
         if self._slot is not None:
             tr, tw, _tid, ready_at, s_voice = self._slot
-            if s_voice == self.voice and not tr.at_eof() and (time.monotonic() - ready_at) < self.MAX_SLOT_AGE_SEC:
+            age = now - ready_at
+            if s_voice == self.voice and not tr.at_eof() and not tw.is_closing() and age < self.REFRESH_AT_AGE_SEC:
                 return
-            self._close_writer_quiet(tw)
-            self._slot = None
+            if s_voice != self.voice or tr.at_eof() or tw.is_closing() or age >= self.MAX_SLOT_AGE_SEC:
+                self._close_writer_quiet(tw)
+                self._slot = None
         if self._warming_task is not None and not self._warming_task.done():
             return
         self._warming_task = asyncio.create_task(self._warm_bg(self.voice))
+
+    def ensure_warm(self) -> None:
+        self.start_warm()
 
     def set_voice(self, next_voice: str) -> None:
         if next_voice == self.voice:
@@ -5098,23 +5328,27 @@ class QwenTtsSlotPool:
         self.start_warm()
 
     async def acquire(self) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str]:
+        if self.use_global_pool and GLOBAL_QWEN_TTS_POOL is not None and GLOBAL_QWEN_TTS_POOL.is_enabled():
+            return await GLOBAL_QWEN_TTS_POOL.acquire(self.voice)
+
+        now = time.monotonic()
         if self._slot is not None:
             tr, tw, tid, ready_at, s_voice = self._slot
             self._slot = None
-            if s_voice == self.voice and not tr.at_eof() and (time.monotonic() - ready_at) < self.MAX_SLOT_AGE_SEC:
+            if s_voice == self.voice and not tr.at_eof() and not tw.is_closing() and (now - ready_at) < self.MAX_SLOT_AGE_SEC:
                 self.start_warm()
                 return (tr, tw, tid)
             self._close_writer_quiet(tw)
 
         if self._warming_task is not None and not self._warming_task.done():
             try:
-                await asyncio.wait_for(asyncio.shield(self._warming_task), timeout=16.0)
+                await asyncio.wait_for(asyncio.shield(self._warming_task), timeout=12.0)
             except Exception:
                 pass
             if self._slot is not None:
                 tr, tw, tid, ready_at, s_voice = self._slot
                 self._slot = None
-                if s_voice == self.voice and not tr.at_eof() and (time.monotonic() - ready_at) < self.MAX_SLOT_AGE_SEC:
+                if s_voice == self.voice and not tr.at_eof() and not tw.is_closing() and (time.monotonic() - ready_at) < self.MAX_SLOT_AGE_SEC:
                     self.start_warm()
                     return (tr, tw, tid)
                 self._close_writer_quiet(tw)
@@ -5138,10 +5372,17 @@ def _clean_tts_delta(text: str) -> str:
 
 
 class QwenStreamingTtsTurn:
-    """Streams live text deltas into a pre-warmed Qwen TTS WS and flushes 16kHz WAV chunks to iOS."""
+    """Streams live text deltas into a hot Qwen TTS WS and flushes low-latency 16kHz WAV chunks to iOS.
 
-    FIRST_PCM16_BYTES = 24_000  # 0.75s @ 16kHz mono PCM16 (anti-stutter cushion)
-    NEXT_PCM16_BYTES = 16_000   # 0.50s @ 16kHz mono PCM16
+    M140 tuning for native AVAudioPlayerNode:
+    - First chunk flushes immediately at >=8,000B (250ms) OR after 160ms max hold (eliminates 1.1-3.1s dead wait).
+    - Subsequent chunks flush at >=11,200B (350ms) OR after 250ms max hold using non-cancelling asyncio.wait.
+    """
+
+    FIRST_PCM16_BYTES = 8_000   # 250ms @ 16kHz mono PCM16 (typical DashScope first frame ~10.7KB flushes in 0ms!)
+    NEXT_PCM16_BYTES = 11_200   # 350ms @ 16kHz mono PCM16
+    FIRST_MAX_HOLD_SEC = 0.16   # Never sit on partial first audio >160ms
+    NEXT_MAX_HOLD_SEC = 0.25    # Keep streaming chunks smooth on jittery upstream
 
     def __init__(
         self,
@@ -5160,10 +5401,12 @@ class QwenStreamingTtsTurn:
         self.ws_tag = ws_tag
         self.text_q: asyncio.Queue[str | None] = asyncio.Queue()
         self._text_buf: list[str] = []
+        self._sent_text_chunks = 0
         self._finished_text = False
         self.cancelled = False
         self.active = True
         self.chunk_seq = 0
+        self._total_pcm_bytes = 0
         self._tts_writer: asyncio.StreamWriter | None = None
         self._on_done_cb = None
         self._t0 = time.monotonic()
@@ -5177,8 +5420,10 @@ class QwenStreamingTtsTurn:
             return
         self._text_buf.append(cleaned)
         joined = "".join(self._text_buf)
-        if len(joined) >= 6 or any(ch in cleaned for ch in "，。！？；：、,.!?;\n"):
+        min_chars = 4 if self._sent_text_chunks == 0 else 6
+        if len(joined) >= min_chars or any(ch in cleaned for ch in "，。！？；：、,.!?;\n"):
             self._text_buf.clear()
+            self._sent_text_chunks += 1
             self.text_q.put_nowait(joined)
 
     def finish(self, on_done_cb=None) -> None:
@@ -5187,6 +5432,7 @@ class QwenStreamingTtsTurn:
         self._finished_text = True
         self._on_done_cb = on_done_cb
         if self._text_buf:
+            self._sent_text_chunks += 1
             self.text_q.put_nowait("".join(self._text_buf))
             self._text_buf.clear()
         self.text_q.put_nowait(None)
@@ -5195,10 +5441,7 @@ class QwenStreamingTtsTurn:
         self.cancelled = True
         self.active = False
         if self._tts_writer is not None:
-            try:
-                self._tts_writer.close()
-            except Exception:
-                pass
+            _close_writer_quiet(self._tts_writer)
             self._tts_writer = None
         if not self.task.done():
             self.task.cancel()
@@ -5207,6 +5450,7 @@ class QwenStreamingTtsTurn:
         if self.cancelled:
             return
         if raw_pcm16:
+            self._total_pcm_bytes += len(raw_pcm16)
             self.acoustic_gate.note_ai_audio_sent(len(raw_pcm16) / 32000.0)
             wav_bytes = wrap_pcm16_as_wav(raw_pcm16, sample_rate=16000, channels=1)
             seq = self.chunk_seq
@@ -5231,79 +5475,189 @@ class QwenStreamingTtsTurn:
             )
 
     async def _run(self) -> None:
-        tr = None
         tw = None
+        sent_history: list[str] = []
+        sent_finish = False
         try:
-            tr, tw, tid = await self.pool.acquire()
-            self._tts_writer = tw
-            if self.cancelled:
-                return
+            first_pcm_ms: float | None = None
+            first_chunk_ms: float | None = None
+            acquire_ms: float = 0.0
 
-            first_audio_logged = False
-            pcm_buf = bytearray()
+            for attempt in range(2):
+                if self.cancelled:
+                    return
+                t_acq0 = time.monotonic()
+                tr, tw, tid = await self.pool.acquire()
+                acquire_ms += (time.monotonic() - t_acq0) * 1000.0
+                self._tts_writer = tw
+                if self.cancelled:
+                    return
 
-            async def sender():
-                sent_any = False
-                while not self.cancelled:
-                    item = await self.text_q.get()
-                    if self.cancelled:
+                pcm_buf = bytearray()
+                buf_first_at: float | None = None
+                attempt_failed_zero_audio = False
+
+                async def flush_buf(final: bool = False) -> None:
+                    nonlocal first_chunk_ms, buf_first_at
+                    if not pcm_buf and not final:
                         return
-                    if item is None:
+                    raw_out = bytes(pcm_buf)
+                    pcm_buf.clear()
+                    buf_first_at = None
+                    await self._send_pcm16_chunk(raw_out, final=final)
+                    if raw_out and first_chunk_ms is None:
+                        first_chunk_ms = (time.monotonic() - self._t0) * 1000.0
+                        log.info(
+                            "Qwen streaming TTS first_chunk ws=%s turn=%d acquire=%.0fms first_pcm=%.0fms first_chunk=%.0fms bytes=%d",
+                            self.ws_tag,
+                            self.turn_id,
+                            acquire_ms,
+                            first_pcm_ms if first_pcm_ms is not None else -1.0,
+                            first_chunk_ms,
+                            len(raw_out),
+                        )
+
+                async def sender():
+                    nonlocal sent_finish
+                    # Replay already-dequeued text if retrying after a stale 0-audio slot drop
+                    for prev_txt in sent_history:
+                        if self.cancelled:
+                            return
+                        await ws_send_json(
+                            tw,
+                            {"header": {"action": "continue-task", "task_id": tid, "streaming": "duplex"}, "payload": {"input": {"text": prev_txt}}},
+                            mask_client=True,
+                        )
+                    if sent_finish:
                         await ws_send_json(
                             tw,
                             {"header": {"action": "finish-task", "task_id": tid, "streaming": "duplex"}, "payload": {"input": {}}},
                             mask_client=True,
                         )
                         return
-                    if item.strip():
-                        sent_any = True
-                        await ws_send_json(
-                            tw,
-                            {"header": {"action": "continue-task", "task_id": tid, "streaming": "duplex"}, "payload": {"input": {"text": item}}},
-                            mask_client=True,
-                        )
-                if not sent_any:
-                    return
 
-            async def receiver():
-                nonlocal first_audio_logged
-                deadline = time.time() + 28.0
-                while not self.cancelled and time.time() < deadline:
-                    rem = max(0.5, min(14.0, deadline - time.time()))
-                    try:
-                        msg = await asyncio.wait_for(ws_recv_message(tr, tw, is_client_side=True), timeout=rem)
-                    except asyncio.TimeoutError:
-                        break
-                    if not msg or msg[0] == 8 or self.cancelled:
-                        break
-                    if msg[0] == 2:
-                        pcm_buf.extend(msg[1])
-                        if not first_audio_logged:
-                            first_audio_logged = True
-                            log.info(
-                                "Qwen streaming TTS first PCM ws=%s turn=%d t=%.0fms",
-                                self.ws_tag,
-                                self.turn_id,
-                                (time.monotonic() - self._t0) * 1000.0,
+                    while not self.cancelled:
+                        item = await self.text_q.get()
+                        if self.cancelled:
+                            return
+                        if item is None:
+                            sent_finish = True
+                            await ws_send_json(
+                                tw,
+                                {"header": {"action": "finish-task", "task_id": tid, "streaming": "duplex"}, "payload": {"input": {}}},
+                                mask_client=True,
                             )
-                        thresh = self.FIRST_PCM16_BYTES if self.chunk_seq == 0 else self.NEXT_PCM16_BYTES
-                        if len(pcm_buf) >= thresh:
-                            raw_out = bytes(pcm_buf)
-                            pcm_buf.clear()
-                            await self._send_pcm16_chunk(raw_out, final=False)
-                    elif msg[0] == 1:
-                        ev = json.loads(msg[1].decode("utf-8", errors="ignore"))
-                        he = str((ev.get("header") or {}).get("event") or "")
-                        if he in ("task-finished", "task-failed"):
-                            if he == "task-failed":
-                                log.warning("Qwen streaming TTS failed ws=%s: %s", self.ws_tag, str(ev)[:160])
-                            break
-                if not self.cancelled:
-                    raw_tail = bytes(pcm_buf)
-                    pcm_buf.clear()
-                    await self._send_pcm16_chunk(raw_tail, final=True)
+                            return
+                        if item.strip():
+                            sent_history.append(item)
+                            await ws_send_json(
+                                tw,
+                                {"header": {"action": "continue-task", "task_id": tid, "streaming": "duplex"}, "payload": {"input": {"text": item}}},
+                                mask_client=True,
+                            )
 
-            await asyncio.gather(sender(), receiver())
+                async def receiver():
+                    nonlocal first_pcm_ms, buf_first_at, attempt_failed_zero_audio
+                    deadline = time.monotonic() + 28.0
+                    recv_task: asyncio.Task | None = None
+                    got_task_finished = False
+                    try:
+                        while not self.cancelled:
+                            now = time.monotonic()
+                            rem = deadline - now
+                            if rem <= 0:
+                                break
+                            if recv_task is None:
+                                recv_task = asyncio.create_task(ws_recv_message(tr, tw, is_client_side=True))
+
+                            wait_sec = min(14.0, rem)
+                            if pcm_buf and buf_first_at is not None:
+                                max_hold = self.FIRST_MAX_HOLD_SEC if self.chunk_seq == 0 else self.NEXT_MAX_HOLD_SEC
+                                hold_rem = max_hold - (now - buf_first_at)
+                                if hold_rem <= 0:
+                                    await flush_buf(final=False)
+                                    continue
+                                wait_sec = min(wait_sec, hold_rem)
+
+                            done, _ = await asyncio.wait({recv_task}, timeout=wait_sec)
+                            if recv_task not in done:
+                                # Non-cancelling timeout: flush buffered PCM immediately without touching active WS read!
+                                if pcm_buf:
+                                    await flush_buf(final=False)
+                                continue
+
+                            msg = recv_task.result()
+                            recv_task = None
+                            if not msg or msg[0] == 8 or self.cancelled:
+                                if not self.cancelled and self._total_pcm_bytes == 0 and not pcm_buf:
+                                    attempt_failed_zero_audio = True
+                                break
+                            if msg[0] == 2:
+                                if not pcm_buf:
+                                    buf_first_at = time.monotonic()
+                                pcm_buf.extend(msg[1])
+                                if first_pcm_ms is None:
+                                    first_pcm_ms = (time.monotonic() - self._t0) * 1000.0
+                                thresh = self.FIRST_PCM16_BYTES if self.chunk_seq == 0 else self.NEXT_PCM16_BYTES
+                                if len(pcm_buf) >= thresh:
+                                    await flush_buf(final=False)
+                            elif msg[0] == 1:
+                                ev = json.loads(msg[1].decode("utf-8", errors="ignore"))
+                                he = str((ev.get("header") or {}).get("event") or "")
+                                if he in ("task-finished", "task-failed"):
+                                    if he == "task-failed":
+                                        log.warning("Qwen streaming TTS failed ws=%s: %s", self.ws_tag, str(ev)[:160])
+                                        if self._total_pcm_bytes == 0 and not pcm_buf:
+                                            attempt_failed_zero_audio = True
+                                    else:
+                                        got_task_finished = True
+                                    break
+                        if not self.cancelled and not (attempt_failed_zero_audio and attempt == 0 and not got_task_finished):
+                            await flush_buf(final=True)
+                    finally:
+                        if recv_task is not None and not recv_task.done():
+                            recv_task.cancel()
+                            await asyncio.gather(recv_task, return_exceptions=True)
+
+                sender_task = asyncio.create_task(sender())
+                receiver_task = asyncio.create_task(receiver())
+                try:
+                    results = await asyncio.gather(sender_task, receiver_task, return_exceptions=True)
+                    for res in results:
+                        if isinstance(res, asyncio.CancelledError):
+                            raise res
+                        if isinstance(res, Exception):
+                            if self._total_pcm_bytes == 0 and attempt == 0:
+                                attempt_failed_zero_audio = True
+                            else:
+                                raise res
+                finally:
+                    for t_sub in (sender_task, receiver_task):
+                        if not t_sub.done():
+                            t_sub.cancel()
+                    await asyncio.gather(sender_task, receiver_task, return_exceptions=True)
+
+                _close_writer_quiet(tw)
+                tw = None
+                self._tts_writer = None
+
+                if attempt == 0 and attempt_failed_zero_audio and not self.cancelled and self._total_pcm_bytes == 0:
+                    log.warning("Qwen streaming TTS retrying on fresh slot ws=%s turn=%d (stale 0-audio slot)", self.ws_tag, self.turn_id)
+                    continue
+                break
+
+            total_ms = (time.monotonic() - self._t0) * 1000.0
+            log.info(
+                "Qwen streaming TTS done ws=%s turn=%d acquire=%.0fms first_pcm=%.0fms first_chunk=%.0fms total=%.0fms chunks=%d aud=%.2fs",
+                self.ws_tag,
+                self.turn_id,
+                acquire_ms,
+                first_pcm_ms if first_pcm_ms is not None else -1.0,
+                first_chunk_ms if first_chunk_ms is not None else -1.0,
+                total_ms,
+                self.chunk_seq,
+                self._total_pcm_bytes / 32000.0,
+            )
             if not self.cancelled and self._on_done_cb is not None:
                 await self._on_done_cb()
         except asyncio.CancelledError:
@@ -5317,11 +5671,7 @@ class QwenStreamingTtsTurn:
                     pass
         finally:
             self.active = False
-            if tw is not None:
-                try:
-                    tw.close()
-                except Exception:
-                    pass
+            _close_writer_quiet(tw)
             self._tts_writer = None
 
 
@@ -5467,11 +5817,13 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     "openai_cooling_down": is_openai_server_key_cooling_down(),
                     "ffmpeg_available": bool(shutil.which("ffmpeg")),
                     "cached_greetings": sorted(GREETING_CACHE.keys()),
+                    "qwen_tts_hot_slots": GLOBAL_QWEN_TTS_POOL.status_snapshot() if GLOBAL_QWEN_TTS_POOL else {},
                     "features": [
                         "aec_skip_greeting",
                         "voice_end_call",
                         "unified_session_background_dispatch",
                         "qwen_fast_streaming_tts",
+                        "qwen_global_hot_tts_pool",
                         "wslh_voice_tools",
                         "walkie_talkie",
                         "undo_5s",
@@ -5715,16 +6067,25 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
             await ws_send_json(c_writer, {"type": "error", "message": last_connect_err[:140]}, lock=c_lock)
             return
 
-        # Pre-warm a dedicated Qwen TTS slot immediately in parallel so first-turn speech starts in ~1.6s!
+        # Bind Qwen TTS slot pool (server-key calls share global 0ms standby pool; BYOK uses local warm pool)
         qwen_tts_pool: QwenTtsSlotPool | None = None
         if kind == "qwen":
+            using_custom_qwen_key = bool(
+                voice_auth.get("using_custom_key") and voice_auth.get("effective_kind") == "qwen"
+            )
             qwen_tts_key = (
                 str(voice_auth.get("custom_api_key") or "").strip()
-                if (voice_auth.get("using_custom_key") and voice_auth.get("effective_kind") == "qwen")
+                if using_custom_qwen_key
                 else cfg.get("QWEN_AUDIO_API_KEY", "").strip()
             )
             if qwen_tts_key:
-                qwen_tts_pool = QwenTtsSlotPool(cfg, qwen_tts_key, voice, ws_tag=workspace_id[:8])
+                qwen_tts_pool = QwenTtsSlotPool(
+                    cfg,
+                    qwen_tts_key,
+                    voice,
+                    ws_tag=workspace_id[:8],
+                    use_global_pool=not using_custom_qwen_key,
+                )
                 qwen_tts_pool.start_warm()
 
         # Deliver compact ready (~200B); skip forced 2.5s greeting when client uses instant AEC chime!
@@ -6049,6 +6410,8 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                         dur_ms,
                         acoustic_gate.noise_floor_rms,
                     )
+                    if kind == "qwen" and qwen_tts_pool is not None:
+                        qwen_tts_pool.ensure_warm()
                     await ws_send_json(c_writer, {"type": "vad_stop"}, lock=c_lock)
                 elif t == "conversation.item.input_audio_transcription.completed":
                     tr = str(ev.get("transcript") or "").strip()
@@ -6057,6 +6420,8 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                         await ws_send_json(c_writer, {"type": "user_transcript", "text": tr}, lock=c_lock)
                 elif t == "response.created":
                     cancel_active_qwen_tts()
+                    if kind == "qwen" and qwen_tts_pool is not None:
+                        qwen_tts_pool.ensure_warm()
                     acoustic_gate.on_response_created()
                     turn_state["turn_id"] += 1
                     turn_state["chunk_seq"] = 0
@@ -6392,6 +6757,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
 
 
 async def main():
+    global GLOBAL_QWEN_TTS_POOL
     cfg = load_runtime_config()
     servers = [await asyncio.start_server(lambda r, w: handle_client(cfg, r, w), HOST, PORT)]
     extra_bridge = os.environ.get("VOICE_RELAY_BRIDGE_HOST", "172.18.0.1").strip()
@@ -6410,6 +6776,9 @@ async def main():
         bool(cfg.get("QWEN_AUDIO_API_KEY")),
         bool(shutil.which("ffmpeg")),
     )
+    if cfg.get("QWEN_AUDIO_API_KEY"):
+        GLOBAL_QWEN_TTS_POOL = GlobalQwenTtsPool(cfg)
+        GLOBAL_QWEN_TTS_POOL.start()
     asyncio.create_task(warm_greeting_cache(cfg))
 
     stop = asyncio.Event()
@@ -6423,6 +6792,9 @@ async def main():
     try:
         await stop.wait()
     finally:
+        if GLOBAL_QWEN_TTS_POOL is not None:
+            GLOBAL_QWEN_TTS_POOL.close()
+            GLOBAL_QWEN_TTS_POOL = None
         for srv in servers:
             srv.close()
         await asyncio.gather(*(srv.wait_closed() for srv in servers), return_exceptions=True)
