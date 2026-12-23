@@ -199,6 +199,40 @@ async def run_checks():
         vr.ws_recv_message = orig_recv
         vr.ws_send_json = orig_send
 
+    # 3. M141 Full-Duplex Barge-In Regression: streaming chunks MUST NOT wipe barge_streak,
+    #    normal AEC-ducked speech (RMS ~0.032) MUST trigger barge-in in 200ms, and late chunks
+    #    from the interrupted turn MUST NOT re-lock the acoustic gate!
+    import struct, math
+    def make_pcm_rms(target_rms, n=1600):
+        amp = int(min(32000, target_rms * 32768.0 * math.sqrt(2.0)))
+        samples = [int(amp * math.sin(2 * math.pi * 440 * i / 16000)) for i in range(n)]
+        return struct.pack('<' + 'h' * n, *samples)
+
+    gate = vr.VoiceAcousticGate(ws_tag='duplex')
+    gate.noise_floor_rms = 0.003  # Matches real iOS .voiceChat hardware AEC floor
+    t = 100.0
+    # Turn 1 starts playing chunk 0 (0.35s)
+    gate.note_ai_audio_sent(0.35, now=t, turn_id=1)
+    assert gate.is_ai_audible(now=t + 0.05) is True
+    # Echo residual (RMS 0.006) MUST stay suppressed
+    out0, barge0, _, _ = gate.process_chunk(make_pcm_rms(0.006), response_active=True, now=t + 0.35)
+    assert barge0 is False and not any(out0[0])
+    # User starts normal-volume interruption (RMS 0.032) at t+0.40 -> streak=1
+    out1, barge1, _, _ = gate.process_chunk(make_pcm_rms(0.032), response_active=True, now=t + 0.40)
+    assert barge1 is False and gate.barge_streak == 1
+    # CRITICAL: Next streaming TTS chunk of SAME turn arrives mid-interruption! Must NOT wipe barge_streak!
+    gate.note_ai_audio_sent(0.35, now=t + 0.45, turn_id=1)
+    assert gate.barge_streak == 1, f'Streaming chunk wiped barge_streak back to {gate.barge_streak}!'
+    # Next 100ms of user speech (t+0.50, 200ms total) MUST trigger barge-in and flush 2 prebuf chunks!
+    out2, barge2, _, _ = gate.process_chunk(make_pcm_rms(0.032), response_active=True, now=t + 0.50)
+    assert barge2 is True and len(out2) == 2 and gate.barge_unlocked is True
+    # Late in-flight chunk from interrupted turn_id=1 MUST NOT re-lock gate!
+    gate.note_ai_audio_sent(0.35, now=t + 0.52, turn_id=1)
+    assert gate.is_ai_audible(now=t + 0.53) is False
+    # Brand-new turn_id=2 DOES re-arm gate cleanly!
+    gate.note_ai_audio_sent(0.35, now=t + 2.0, turn_id=2)
+    assert gate.is_ai_audible(now=t + 2.05) is True and gate.barge_unlocked is False
+
 asyncio.run(run_checks())
 `,
     ],

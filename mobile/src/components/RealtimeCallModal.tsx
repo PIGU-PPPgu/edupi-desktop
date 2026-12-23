@@ -863,8 +863,8 @@ export function RealtimeCallModal({
               if (Date.now() < openingHoldUntilRef.current) {
                 break;
               }
-              // True full-duplex barge-in: teacher spoke while Bot was speaking -> flush output in <5ms!
-              if (callStateRef.current === 'speaking') {
+              // True full-duplex barge-in: teacher spoke while Bot was speaking or thinking -> flush output in <5ms!
+              if (callStateRef.current === 'speaking' || callStateRef.current === 'thinking') {
                 activeTurnIdRef.current += 1;
                 if (usingNativeDuplexRef.current) {
                   flushNativeDuplexPlayback();
