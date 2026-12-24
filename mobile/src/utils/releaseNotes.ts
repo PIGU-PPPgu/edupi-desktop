@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 127;
+  return 128;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 128,
+    version: '1.0.0',
+    date: '2026-12-24',
+    title: '支持自定义实时语音双工模型 + 三处显眼切换入口 & 全双工插话优化',
+    summary:
+      '全面升级实时语音双工体验：① 在设置页「小派助手与自动帮忙」、云端 AI 模型与密钥页以及通话顶栏三处新增显眼入口，随时一眼切换实时语音引擎；② 全新支持「自定义实时语音双工模型」，内置阿里云百炼 Omni 原生直出、OpenAI GA / Beta 及通义文字+流式 TTS 共 4 套模板与协议，密钥云端 AES-256-GCM 加密存储并支持一键测速连通；③ 配合服务端热池流式 TTS 与声学门限修复，显著降低首音延迟并支持随时开口自然插话。',
+    highlights: [
+      {
+        icon: 'waveform',
+        title: '三处显眼入口，随时一键换实时语音模型',
+        desc: '设置页一级入口、AI 模型页紫框直达卡、通话页顶栏醒目胶囊全部打通，通话中修改后自动热切换重连。',
+      },
+      {
+        icon: 'bolt.fill',
+        title: '自定义实时双工模型 + 4 套模板 + 一键测速',
+        desc: '自由填写公网 wss:// 地址、协议模式、模型 ID、音色与加密密钥，支持阿里云百炼 Omni 原生直出与一键实测握手延迟。',
+      },
+    ],
+  },
   {
     build_number: 127,
     version: '1.0.0',

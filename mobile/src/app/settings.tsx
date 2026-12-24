@@ -34,9 +34,11 @@ import {
 } from '@/components/ProactiveDeliveryPolicySheet';
 import { ReminderInboxSheet } from '@/components/ReminderInboxSheet';
 import { UrgentCallSettingsSheet } from '@/components/UrgentCallSettingsSheet';
+import { VoiceModelConfigSheet } from '@/components/VoiceModelConfigSheet';
 import { ReleaseChangelogSheet } from '@/components/WhatsNewModal';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
 import { subscribeAppControlEvents } from '@/state/appControl';
+import { useBotPrefs } from '@/state/botPrefs';
 import {
   useAgentMemoryGovernanceQuery,
   useAiModelConfigQuery,
@@ -46,6 +48,7 @@ import {
   useL4CockpitQuery,
   useRemindersQuery,
   useSaveL4PolicyMutation,
+  useVoiceModelConfigQuery,
   useWorkspaceConnectorsQuery,
 } from '@/state/queries';
 import { useSession } from '@/state/session';
@@ -72,6 +75,7 @@ import {
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
+import { formatRealtimeProviderBadge, getVoiceProtocolSpec } from '@/utils/botCallState';
 import { CURRENT_APP_BUILD, CURRENT_APP_VERSION } from '@/utils/releaseNotes';
 
 // M120: Module-level pure option definitions for root-level Settings Appearance Quick-Control Card
@@ -111,6 +115,8 @@ export default function SettingsScreen() {
   const sessionsQuery = useChatSessionsQuery(true);
   const remindersQuery = useRemindersQuery(true);
   const aiConfigQuery = useAiModelConfigQuery(true);
+  const voiceConfigQuery = useVoiceModelConfigQuery(true);
+  const botPrefs = useBotPrefs();
   const memoryGovQuery = useAgentMemoryGovernanceQuery(true);
   const harnessQuery = useHarnessQuery(true);
   const l4CockpitQuery = useL4CockpitQuery(true);
@@ -143,6 +149,7 @@ export default function SettingsScreen() {
   const [wslhConnectOpen, setWslhConnectOpen] = useState(false);
   const [connectorsOpen, setConnectorsOpen] = useState(false);
   const [aiConfigOpen, setAiConfigOpen] = useState(false);
+  const [voiceConfigOpen, setVoiceConfigOpen] = useState(false);
   const [harnessOpen, setHarnessOpen] = useState(false);
   const [coreCapOpen, setCoreCapOpen] = useState(false);
   const [betaAdminOpen, setBetaAdminOpen] = useState(false);
@@ -161,7 +168,10 @@ export default function SettingsScreen() {
       if (t === 'all' || t === 'current' || t === 'account') setAccountOpen(false);
       if (t === 'all' || t === 'current' || t === 'wslh_connect') setWslhConnectOpen(false);
       if (t === 'all' || t === 'current' || t === 'connectors') setConnectorsOpen(false);
-      if (t === 'all' || t === 'current' || t === 'ai_config') setAiConfigOpen(false);
+      if (t === 'all' || t === 'current' || t === 'ai_config') {
+        setAiConfigOpen(false);
+        setVoiceConfigOpen(false);
+      }
       if (t === 'all' || t === 'current' || t === 'harness_skills') setHarnessOpen(false);
       if (t === 'all' || t === 'current' || t === 'core_capabilities') setCoreCapOpen(false);
       if (t === 'all' || t === 'current') setBetaAdminOpen(false);
@@ -185,6 +195,20 @@ export default function SettingsScreen() {
   } · ${getFontScaleLabel(fontScalePreset)}字号`;
 
   const isOwnerAccount = Boolean(aiConfigQuery.data?.quota?.is_owner);
+  const savedVoiceRt = voiceConfigQuery.data?.voice_realtime ?? aiConfigQuery.data?.voice_realtime;
+  const activeVoiceProvider = savedVoiceRt?.active_provider ?? botPrefs.provider;
+  const activeVoiceName =
+    activeVoiceProvider === 'custom'
+      ? savedVoiceRt?.custom?.voice || botPrefs.voice
+      : savedVoiceRt?.active_voice || botPrefs.voice;
+  const voiceModelBadge = formatRealtimeProviderBadge(activeVoiceProvider, {
+    label: savedVoiceRt?.custom?.label ?? botPrefs.customLabel,
+    modelId: savedVoiceRt?.custom?.model_id ?? botPrefs.customModelId,
+  });
+  const voiceModelSubtitle =
+    activeVoiceProvider === 'custom'
+      ? `${savedVoiceRt?.custom?.model_id || botPrefs.customModelId || '自定义模型'} · ${getVoiceProtocolSpec(savedVoiceRt?.custom?.protocol ?? botPrefs.customProtocol).badge} · 音色 ${activeVoiceName}`
+      : `音色 ${activeVoiceName} · 支持自定义 WSS 双工模型与一键测速`;
   const harness = harnessQuery.data;
   const enabledSkillsCount = (harness?.skills ?? []).filter((s) => s.enabled).length;
   const enabledMcpCount = (harness?.mcp_servers ?? []).filter((m) => m.enabled).length;
@@ -393,6 +417,14 @@ export default function SettingsScreen() {
               onPress={() => setAiConfigOpen(true)}
             />
             <Row
+              title="实时语音双工模型"
+              subtitle={voiceModelSubtitle}
+              icon="waveform"
+              value={voiceModelBadge}
+              chevron
+              onPress={() => setVoiceConfigOpen(true)}
+            />
+            <Row
               title="自动帮忙权限与排版习惯"
               subtitle={`${deliverySummary.autoCount} 项直出 · ${deliverySummary.configuredCount} 项已定版式 · ${styleLabel}`}
               icon="slider.horizontal.3"
@@ -586,7 +618,18 @@ export default function SettingsScreen() {
       <AgentMemoryPrefSheet visible={memoryGovOpen} onClose={() => setMemoryGovOpen(false)} />
       <WslhConnectSheet visible={wslhConnectOpen} onClose={() => setWslhConnectOpen(false)} />
       <ChinaConnectorsSheet visible={connectorsOpen} onClose={() => setConnectorsOpen(false)} />
-      <AiModelConfigSheet visible={aiConfigOpen} onClose={() => setAiConfigOpen(false)} />
+      <AiModelConfigSheet
+        visible={aiConfigOpen}
+        onClose={() => setAiConfigOpen(false)}
+        onOpenVoiceConfig={() => {
+          setAiConfigOpen(false);
+          setVoiceConfigOpen(true);
+        }}
+      />
+      <VoiceModelConfigSheet
+        visible={voiceConfigOpen}
+        onClose={() => setVoiceConfigOpen(false)}
+      />
       <HarnessSkillsMcpSheet visible={harnessOpen} onClose={() => setHarnessOpen(false)} />
       <ReminderInboxSheet visible={remindersOpen} onClose={() => setRemindersOpen(false)} />
       <UrgentCallSettingsSheet visible={urgentCallOpen} onClose={() => setUrgentCallOpen(false)} />

@@ -22,6 +22,7 @@ import {
   fetchAiModelConfig,
   fetchArtifactsList,
   fetchChatSessions,
+  fetchVoiceModelConfig,
   fetchClassroomObjects,
   fetchClassroomProfile,
   fetchClassroomRecordings,
@@ -53,6 +54,7 @@ import {
   saveAiModelConfig,
   saveDeliverableSpecApi,
   saveL4Policy,
+  saveVoiceModelConfig,
   setExecutionTarget,
   setThinkingLevel,
   setToolPreset,
@@ -134,6 +136,7 @@ export const queryKeys = {
   classroom: (workspaceId: string | null, domain: ClassroomDomain) =>
     ['classroom', workspaceId, domain] as const,
   aiModelConfig: (workspaceId: string | null) => ['ai-model-config', workspaceId] as const,
+  voiceModelConfig: (workspaceId: string | null) => ['voice-model-config', workspaceId] as const,
   harness: (workspaceId: string | null) => ['harness', workspaceId] as const,
   chatSessions: (workspaceId: string | null) => ['chat-sessions', workspaceId] as const,
   workspaceStudentEvents: (workspaceId: string | null) =>
@@ -720,6 +723,36 @@ export function useSaveAiModelConfigMutation() {
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.aiModelConfig(workspaceId) });
+    },
+  });
+}
+
+export function useVoiceModelConfigQuery(enabled = true) {
+  const { workspaceId, phase } = useSession();
+  return useQuery({
+    queryKey: queryKeys.voiceModelConfig(workspaceId),
+    queryFn: () => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return fetchVoiceModelConfig(workspaceId);
+    },
+    enabled: phase === 'ready' && Boolean(workspaceId) && enabled,
+    staleTime: 60_000,
+  });
+}
+
+export function useSaveVoiceModelConfigMutation() {
+  const { workspaceId } = useSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: Parameters<typeof saveVoiceModelConfig>[1]) => {
+      if (!workspaceId) throw new Error('尚未选择工作区。');
+      return saveVoiceModelConfig(workspaceId, params);
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.voiceModelConfig(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.aiModelConfig(workspaceId) }),
+      ]);
     },
   });
 }

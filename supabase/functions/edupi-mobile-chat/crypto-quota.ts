@@ -2,9 +2,146 @@
 // Protects all external beta user API keys at rest (zero plaintext in DB) and prevents bill leakage
 // while guaranteeing ZERO restriction on the owner's account/workspace.
 
+import { validateSafeExternalWssUrl } from "./security-guards.ts";
+
 // deno-lint-ignore no-explicit-any
 type AdminDb = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 type Row = Record<string, unknown>;
+
+export const VOICE_REALTIME_PROFILE_KEY = "__voice_realtime__";
+
+export type VoiceRealtimeProtocol =
+  | "openai-ga"
+  | "openai-beta"
+  | "qwen-omni-native"
+  | "qwen-text-tts";
+
+export type VoiceRealtimeProviderId = "openai-mini" | "openai-pro" | "qwen" | "custom";
+
+export interface VoiceRealtimeCustomStored {
+  label?: string | null;
+  protocol: VoiceRealtimeProtocol;
+  ws_url: string;
+  model_id: string;
+  voice: string;
+  api_key?: string | null;
+  use_beta_header?: boolean;
+  updated_at?: string | null;
+}
+
+export interface VoiceRealtimeConfigStored {
+  active_provider: VoiceRealtimeProviderId;
+  active_voice?: string | null;
+  custom?: VoiceRealtimeCustomStored | null;
+  updated_at?: string | null;
+}
+
+export interface VoiceRealtimeCustomSanitized {
+  label: string | null;
+  protocol: VoiceRealtimeProtocol;
+  ws_url: string;
+  model_id: string;
+  voice: string;
+  has_api_key: boolean;
+  api_key_masked: string | null;
+  use_beta_header: boolean;
+  updated_at: string | null;
+}
+
+export interface VoiceRealtimeConfigSanitized {
+  active_provider: VoiceRealtimeProviderId;
+  active_voice: string | null;
+  custom: VoiceRealtimeCustomSanitized | null;
+  updated_at: string | null;
+}
+
+export function normalizeVoiceRealtimeProtocol(raw: unknown): VoiceRealtimeProtocol {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (s === "openai-beta" || s === "qwen-omni-native" || s === "qwen-text-tts") {
+    return s;
+  }
+  return "openai-ga";
+}
+
+export function normalizeVoiceRealtimeProvider(raw: unknown): VoiceRealtimeProviderId {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (s === "openai-pro" || s === "qwen" || s === "custom") {
+    return s;
+  }
+  return "openai-mini";
+}
+
+export function parseVoiceRealtimeConfigFromSavedProfiles(
+  rawSavedProfiles: unknown,
+): VoiceRealtimeConfigStored | null {
+  if (!rawSavedProfiles || typeof rawSavedProfiles !== "object" || Array.isArray(rawSavedProfiles)) {
+    return null;
+  }
+  const slot = (rawSavedProfiles as Record<string, unknown>)[VOICE_REALTIME_PROFILE_KEY];
+  if (!slot || typeof slot !== "object" || Array.isArray(slot)) {
+    return null;
+  }
+  const obj = slot as Record<string, unknown>;
+  let custom: VoiceRealtimeCustomStored | null = null;
+  if (obj.custom && typeof obj.custom === "object" && !Array.isArray(obj.custom)) {
+    const c = obj.custom as Record<string, unknown>;
+    const wsUrl = typeof c.ws_url === "string" ? c.ws_url.trim() : "";
+    const modelId = typeof c.model_id === "string" ? c.model_id.trim() : "";
+    const voice = typeof c.voice === "string" ? c.voice.trim() : "";
+    if (wsUrl || modelId) {
+      custom = {
+        label: typeof c.label === "string" && c.label.trim() ? c.label.trim().slice(0, 60) : null,
+        protocol: normalizeVoiceRealtimeProtocol(c.protocol),
+        ws_url: wsUrl,
+        model_id: modelId,
+        voice,
+        api_key: typeof c.api_key === "string" && c.api_key.trim() ? c.api_key.trim() : null,
+        use_beta_header: c.use_beta_header === true,
+        updated_at: typeof c.updated_at === "string" ? c.updated_at : null,
+      };
+    }
+  }
+  return {
+    active_provider: normalizeVoiceRealtimeProvider(obj.active_provider),
+    active_voice: typeof obj.active_voice === "string" && obj.active_voice.trim() ? obj.active_voice.trim().slice(0, 80) : null,
+    custom,
+    updated_at: typeof obj.updated_at === "string" ? obj.updated_at : null,
+  };
+}
+
+export async function sanitizeVoiceRealtimeConfigForClient(
+  stored: VoiceRealtimeConfigStored | null,
+): Promise<VoiceRealtimeConfigSanitized> {
+  if (!stored) {
+    return {
+      active_provider: "openai-mini",
+      active_voice: null,
+      custom: null,
+      updated_at: null,
+    };
+  }
+  let custom: VoiceRealtimeCustomSanitized | null = null;
+  if (stored.custom) {
+    const plain = await decryptSecret(stored.custom.api_key);
+    custom = {
+      label: stored.custom.label || null,
+      protocol: stored.custom.protocol,
+      ws_url: stored.custom.ws_url,
+      model_id: stored.custom.model_id,
+      voice: stored.custom.voice || "",
+      has_api_key: Boolean(plain),
+      api_key_masked: maskPlainSecret(plain),
+      use_beta_header: Boolean(stored.custom.use_beta_header),
+      updated_at: stored.custom.updated_at || null,
+    };
+  }
+  return {
+    active_provider: stored.active_provider,
+    active_voice: stored.active_voice || null,
+    custom,
+    updated_at: stored.updated_at || null,
+  };
+}
 
 const ENC_PREFIX = "enc:v1:";
 const OWNER_WORKSPACE_IDS = new Set([
@@ -383,7 +520,15 @@ export async function authorizeAndConsumeVoiceCall(params: {
   using_custom_key: boolean;
   allow_server_fallback: boolean;
   custom_api_key: string | null;
-  effective_kind: "openai" | "qwen";
+  effective_kind: "openai" | "qwen" | "custom";
+  custom_realtime?: {
+    label: string | null;
+    protocol: VoiceRealtimeProtocol;
+    ws_url: string;
+    model_id: string;
+    voice: string;
+    use_beta_header: boolean;
+  } | null;
   trial_remaining: number;
   voice_calls_used: number;
   voice_trial_limit: number;
@@ -401,6 +546,111 @@ export async function authorizeAndConsumeVoiceCall(params: {
 
   const customOpenAiVoiceKey = await decryptSecret(aiRow?.voice_openai_api_key);
   const customQwenVoiceKey = await decryptSecret(aiRow?.voice_qwen_api_key);
+  const wantCustom =
+    params.requestedKind === "custom" ||
+    String(params.requestedProvider || "").trim().toLowerCase() === "custom";
+
+  if (wantCustom) {
+    const voiceCfg = parseVoiceRealtimeConfigFromSavedProfiles(aiRow?.saved_profiles);
+    const customSpec = voiceCfg?.custom;
+    if (!customSpec || !customSpec.ws_url || !customSpec.model_id) {
+      const msg = "尚未完成自定义实时语音双工配置，请在设置「实时语音双工模型」中填写 WSS 地址与模型 ID。";
+      return {
+        allowed: false,
+        code: "custom_voice_unconfigured",
+        error: msg,
+        reason: msg,
+        billing_tier: policy.billing_tier,
+        is_owner: policy.is_owner,
+        using_custom_key: false,
+        allow_server_fallback: false,
+        custom_api_key: null,
+        effective_kind: "custom",
+        custom_realtime: null,
+        trial_remaining: policy.voice_trial_remaining,
+        voice_calls_used: policy.voice_calls_used,
+        voice_trial_limit: policy.voice_trial_limit,
+      };
+    }
+    let validatedWsUrl: string;
+    let hostLower = "";
+    try {
+      validatedWsUrl = validateSafeExternalWssUrl(customSpec.ws_url, "自定义语音 WSS 地址");
+      hostLower = new URL(validatedWsUrl).hostname.toLowerCase();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "自定义语音 WSS 地址无效或不安全";
+      return {
+        allowed: false,
+        code: "custom_voice_invalid_url",
+        error: msg,
+        reason: msg,
+        billing_tier: policy.billing_tier,
+        is_owner: policy.is_owner,
+        using_custom_key: false,
+        allow_server_fallback: false,
+        custom_api_key: null,
+        effective_kind: "custom",
+        custom_realtime: null,
+        trial_remaining: policy.voice_trial_remaining,
+        voice_calls_used: policy.voice_calls_used,
+        voice_trial_limit: policy.voice_trial_limit,
+      };
+    }
+
+    let decryptedCustomKey = await decryptSecret(customSpec.api_key);
+    // Strict official-host convenience only: NEVER reuse OpenAI/Qwen keys on third-party proxy domains!
+    if (!decryptedCustomKey && hostLower === "api.openai.com" && customOpenAiVoiceKey) {
+      decryptedCustomKey = customOpenAiVoiceKey;
+    } else if (
+      !decryptedCustomKey &&
+      (hostLower === "dashscope.aliyuncs.com" || hostLower === "dashscope-intl.aliyuncs.com") &&
+      customQwenVoiceKey
+    ) {
+      decryptedCustomKey = customQwenVoiceKey;
+    }
+
+    if (!decryptedCustomKey) {
+      const msg = "自定义实时语音模型缺少 API Key，请在「实时语音双工模型」中填写后重试。";
+      return {
+        allowed: false,
+        code: "custom_voice_key_required",
+        error: msg,
+        reason: msg,
+        billing_tier: policy.billing_tier,
+        is_owner: policy.is_owner,
+        using_custom_key: false,
+        allow_server_fallback: false,
+        custom_api_key: null,
+        effective_kind: "custom",
+        custom_realtime: null,
+        trial_remaining: policy.voice_trial_remaining,
+        voice_calls_used: policy.voice_calls_used,
+        voice_trial_limit: policy.voice_trial_limit,
+      };
+    }
+
+    return {
+      allowed: true,
+      billing_tier: policy.billing_tier,
+      is_owner: policy.is_owner,
+      using_custom_key: true,
+      allow_server_fallback: false,
+      custom_api_key: decryptedCustomKey,
+      effective_kind: "custom",
+      custom_realtime: {
+        label: customSpec.label || null,
+        protocol: customSpec.protocol,
+        ws_url: validatedWsUrl,
+        model_id: customSpec.model_id,
+        voice: customSpec.voice || "",
+        use_beta_header: Boolean(customSpec.use_beta_header),
+      },
+      trial_remaining: policy.voice_trial_remaining,
+      voice_calls_used: policy.voice_calls_used,
+      voice_trial_limit: policy.voice_trial_limit,
+    };
+  }
+
   const wantKind: "openai" | "qwen" = params.requestedKind === "qwen" || String(params.requestedProvider || "").includes("qwen")
     ? "qwen"
     : "openai";
@@ -612,6 +862,14 @@ export async function migratePlaintextWorkspaceKeys(adminDb: AdminDb): Promise<{
       if (typeof copy.api_key === "string" && copy.api_key.trim() && !isEncryptedSecret(copy.api_key)) {
         copy.api_key = await encryptSecret(copy.api_key);
         changed = true;
+      }
+      if (k === VOICE_REALTIME_PROFILE_KEY && copy.custom && typeof copy.custom === "object" && !Array.isArray(copy.custom)) {
+        const customCopy = { ...(copy.custom as Row) };
+        if (typeof customCopy.api_key === "string" && customCopy.api_key.trim() && !isEncryptedSecret(customCopy.api_key)) {
+          customCopy.api_key = await encryptSecret(customCopy.api_key);
+          copy.custom = customCopy;
+          changed = true;
+        }
       }
       nextProfiles[k] = copy;
     }

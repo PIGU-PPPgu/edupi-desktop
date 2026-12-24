@@ -31,12 +31,78 @@ export interface UndoVoiceActionResponse {
   error?: string;
 }
 
+export interface RealtimeProbeResponse {
+  ok: boolean;
+  provider?: string;
+  protocol?: string;
+  audio_mode?: 'native' | 'qwen-tts';
+  model?: string;
+  voice?: string;
+  connect_ms?: number;
+  handshake_ms?: number;
+  total_ms?: number;
+  supports_tools?: boolean;
+  fallback_minimal_session?: boolean;
+  note?: string;
+  error?: string;
+}
+
 export function buildVoiceRelayHttpUrl(
-  pathSuffix: '/command' | '/undo',
+  pathSuffix: '/command' | '/undo' | '/test-realtime',
   supabaseBaseUrl: string = SUPABASE_URL,
 ): string {
   const clean = supabaseBaseUrl.trim().replace(/\/+$/u, '');
   return `${clean}/voice-realtime${pathSuffix}`;
+}
+
+export async function testRealtimeVoiceConnection(params: {
+  token: string;
+  workspaceId: string;
+  provider: 'openai-mini' | 'openai-pro' | 'qwen' | 'custom';
+  voice?: string;
+  wsUrl?: string;
+  modelId?: string;
+  protocol?: 'openai-ga' | 'openai-beta' | 'qwen-omni-native' | 'qwen-text-tts';
+  apiKey?: string;
+  useBetaHeader?: boolean;
+}): Promise<RealtimeProbeResponse> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 14_000);
+  try {
+    const res = await fetch(buildVoiceRelayHttpUrl('/test-realtime'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        token: params.token,
+        workspace_id: params.workspaceId,
+        provider: params.provider,
+        ...(params.voice ? { voice: params.voice.trim() } : {}),
+        ...(params.wsUrl ? { ws_url: params.wsUrl.trim() } : {}),
+        ...(params.modelId ? { model_id: params.modelId.trim() } : {}),
+        ...(params.protocol ? { protocol: params.protocol } : {}),
+        ...(params.apiKey ? { api_key: params.apiKey.trim() } : {}),
+        ...(params.useBetaHeader !== undefined ? { use_beta_header: params.useBetaHeader } : {}),
+      }),
+      signal: controller.signal,
+    });
+    const raw = await res.text();
+    try {
+      const parsed = JSON.parse(raw) as RealtimeProbeResponse;
+      if (!res.ok && parsed.ok !== false) {
+        return { ok: false, error: parsed.error || `实时语音连通测试失败 (HTTP ${res.status})` };
+      }
+      return parsed;
+    } catch {
+      return { ok: false, error: `实时语音连通测试失败 (HTTP ${res.status})` };
+    }
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return { ok: false, error: '连接超时（14s），请检查 WSS 地址或网络是否可达' };
+    }
+    return { ok: false, error: err instanceof Error ? err.message : '网络连接异常' };
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 export async function sendWalkieTalkieCommand(params: {

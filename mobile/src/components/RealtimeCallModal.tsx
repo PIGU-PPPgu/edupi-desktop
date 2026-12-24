@@ -45,6 +45,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getSupabaseClient } from '@/api';
 import { SUPABASE_URL } from '@/api/config';
 import { BotAvatarCanvas } from '@/components/BotAvatarCanvas';
+import { VoiceModelConfigSheet } from '@/components/VoiceModelConfigSheet';
 import {
   collectAppControlSnapshot,
   executeAppControlCommands,
@@ -77,6 +78,7 @@ import {
   buildVoiceRelayWsUrl,
   DEFAULT_BOT_APPEARANCE,
   formatCallDuration,
+  formatRealtimeProviderBadge,
   mapCallStateToBotVisual,
   REALTIME_PROVIDERS_ZH,
   REALTIME_VOICES_BY_PROVIDER,
@@ -84,6 +86,7 @@ import {
   type BotAvatarAppearance,
   type BotCallState,
   type RealtimeProviderId,
+  type VoiceRealtimeProtocol,
 } from '@/utils/botCallState';
 import {
   arrayBufferToBase64,
@@ -110,8 +113,11 @@ export interface RealtimeCallModalProps {
 interface RelayServerMessage {
   type?: string;
   provider?: string;
+  protocol?: string;
+  audio_mode?: string;
   model?: string;
   voice?: string;
+  custom_label?: string | null;
   session_id?: string | null;
   wslh_linked?: boolean;
   qwen_buffered?: boolean;
@@ -166,6 +172,8 @@ export function RealtimeCallModal({
   const [appearance, setAppearance] = useState<BotAvatarAppearance>(DEFAULT_BOT_APPEARANCE);
   const [provider, setProvider] = useState<RealtimeProviderId>('qwen');
   const [voice, setVoice] = useState<string>('longanqian');
+  const [customLabel, setCustomLabel] = useState<string | null>(null);
+  const [customModelId, setCustomModelId] = useState<string | null>(null);
   const [autoGreeting, setAutoGreeting] = useState(false);
   const [hardwareAecActive, setHardwareAecActive] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -188,6 +196,7 @@ export function RealtimeCallModal({
   const [micLevel, setMicLevel] = useState(0);
   const [pokeToken, setPokeToken] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [voiceConfigOpen, setVoiceConfigOpen] = useState(false);
   const [textInputOpen, setTextInputOpen] = useState(false);
   const [textDraft, setTextDraft] = useState('');
   const [reconnectNonce, setReconnectNonce] = useState(0);
@@ -294,6 +303,9 @@ export function RealtimeCallModal({
       provider: RealtimeProviderId;
       voice: string;
       autoGreeting: boolean;
+      customLabel?: string | null;
+      customModelId?: string | null;
+      customProtocol?: VoiceRealtimeProtocol | null;
     }) => {
       setAppearance({
         shape: loaded.shape,
@@ -309,6 +321,8 @@ export function RealtimeCallModal({
       setProvider(loaded.provider);
       setVoice(loaded.voice);
       setAutoGreeting(loaded.autoGreeting);
+      setCustomLabel(loaded.customLabel ?? null);
+      setCustomModelId(loaded.customModelId ?? null);
     };
     const unsub = subscribeBotPrefs(applyLoaded);
     prefsReadyRef.current = hydrateBotPrefs()
@@ -338,6 +352,7 @@ export function RealtimeCallModal({
         }
         if (ev.sheet === 'all' || ev.sheet === 'current') {
           setSettingsOpen(false);
+          setVoiceConfigOpen(false);
           setTextInputOpen(false);
         }
         return;
@@ -736,11 +751,22 @@ export function RealtimeCallModal({
             case 'ready': {
               setPokeToken((p) => p + 1);
               triggerSuccessHaptic();
-              if (msg.provider === 'openai-mini' || msg.provider === 'openai-pro' || msg.provider === 'qwen') {
+              if (
+                msg.provider === 'openai-mini' ||
+                msg.provider === 'openai-pro' ||
+                msg.provider === 'qwen' ||
+                msg.provider === 'custom'
+              ) {
                 setProvider(msg.provider);
+                providerRef.current = msg.provider;
+              }
+              if (msg.provider === 'custom') {
+                if (msg.custom_label) setCustomLabel(msg.custom_label);
+                if (msg.model) setCustomModelId(msg.model);
               }
               if (msg.voice) {
                 setVoice(msg.voice);
+                voiceRef.current = msg.voice;
               }
               if (msg.greeting_streamed) {
                 activeTurnIdRef.current = 0;
@@ -1279,6 +1305,11 @@ export function RealtimeCallModal({
 
   const handleSelectProvider = (nextProv: RealtimeProviderId) => {
     triggerSelectionHaptic();
+    if (nextProv === 'custom' && !customModelId) {
+      setSettingsOpen(false);
+      setVoiceConfigOpen(true);
+      return;
+    }
     const nextVoice = resolveVoiceForProvider(nextProv, voice);
     providerRef.current = nextProv;
     voiceRef.current = nextVoice;
@@ -1367,9 +1398,13 @@ export function RealtimeCallModal({
   };
 
   const visual = mapCallStateToBotVisual(callState);
-  const currentProviderSpec = useMemo(
-    () => REALTIME_PROVIDERS_ZH.find((p) => p.id === provider) || REALTIME_PROVIDERS_ZH[0],
-    [provider],
+  const currentProviderBadge = useMemo(
+    () =>
+      formatRealtimeProviderBadge(provider, {
+        label: customLabel,
+        modelId: customModelId,
+      }),
+    [provider, customLabel, customModelId],
   );
   const currentVoices = REALTIME_VOICES_BY_PROVIDER[provider] || REALTIME_VOICES_BY_PROVIDER['openai-mini'];
 
@@ -1434,19 +1469,40 @@ export function RealtimeCallModal({
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="切换实时语音模型或小派形象"
+            accessibilityLabel="切换实时语音模型或自定义双工模型"
             onPress={() => {
               triggerLightHaptic();
               setSettingsOpen(true);
             }}
             style={[
               styles.modelPill,
-              { backgroundColor: colors.surfaceSoft, borderColor: colors.separator },
+              {
+                backgroundColor: provider === 'custom' ? colors.accentSoft : colors.surface,
+                borderColor: provider === 'custom' ? colors.accent : colors.separator,
+              },
             ]}>
-            <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-              {currentProviderSpec.shortLabel}
+            <SymbolIcon
+              name="waveform"
+              size={13}
+              color={provider === 'custom' ? colors.accent : colors.accent}
+            />
+            <Text
+              numberOfLines={1}
+              style={[
+                typography.caption1,
+                {
+                  color: provider === 'custom' ? colors.accent : colors.text,
+                  fontWeight: '700',
+                  maxWidth: 165,
+                },
+              ]}>
+              {currentProviderBadge}
             </Text>
-            <SymbolIcon name="slider.horizontal.3" size={13} color={colors.textMuted} />
+            <SymbolIcon
+              name="slider.horizontal.3"
+              size={13}
+              color={provider === 'custom' ? colors.accent : colors.textMuted}
+            />
           </Pressable>
         </View>
 
@@ -1802,7 +1858,11 @@ export function RealtimeCallModal({
                           ]}>
                           {p.label}
                         </Text>
-                        <Text style={[typography.caption1, { color: colors.textMuted }]}>{p.desc}</Text>
+                        <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                          {p.id === 'custom' && (customLabel || customModelId)
+                            ? `已配置：${customLabel || customModelId} · 点击切换或下方编辑`
+                            : p.desc}
+                        </Text>
                       </View>
                       {active ? (
                         <SymbolIcon name="checkmark.circle.fill" size={20} color={colors.accent} />
@@ -1810,13 +1870,40 @@ export function RealtimeCallModal({
                     </Pressable>
                   );
                 })}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="自定义实时语音双工模型与测速"
+                  onPress={() => {
+                    triggerSelectionHaptic();
+                    setSettingsOpen(false);
+                    setVoiceConfigOpen(true);
+                  }}
+                  style={[
+                    styles.deepLinkRow,
+                    {
+                      backgroundColor: colors.accentSoft,
+                      borderColor: colors.accent,
+                      borderRadius: radii.md,
+                    },
+                  ]}>
+                  <SymbolIcon name="waveform" size={16} color={colors.accent} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={[typography.footnote, { color: colors.accent, fontWeight: '700' }]}>
+                      自定义双工模型 / WSS 地址 / 一键测速
+                    </Text>
+                    <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                      支持阿里云百炼 Omni 原生直出、OpenAI 代理及自定义密钥
+                    </Text>
+                  </View>
+                  <SymbolIcon name="chevron.right" size={13} color={colors.accent} />
+                </Pressable>
               </View>
             </View>
 
             {/* Voice selector for active provider */}
             <View style={{ gap: 8 }}>
               <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-                通话音色（{currentProviderSpec.shortLabel}）
+                通话音色（{currentProviderBadge}）
               </Text>
               <View style={styles.chipWrap}>
                 {currentVoices.map((v) => {
@@ -2085,6 +2172,20 @@ export function RealtimeCallModal({
             ) : null}
           </ScrollView>
         </Sheet>
+
+        <VoiceModelConfigSheet
+          visible={voiceConfigOpen}
+          onClose={() => setVoiceConfigOpen(false)}
+          onSaved={(saved) => {
+            providerRef.current = saved.provider;
+            voiceRef.current = saved.voice;
+            setProvider(saved.provider);
+            setVoice(saved.voice);
+            setCustomLabel(saved.customLabel ?? null);
+            setCustomModelId(saved.customModelId ?? null);
+            setReconnectNonce((n) => n + 1);
+          }}
+        />
       </KeyboardAvoidingView>
     </Modal>
   );

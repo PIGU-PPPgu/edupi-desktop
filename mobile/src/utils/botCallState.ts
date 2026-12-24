@@ -184,7 +184,13 @@ export function formatCallDuration(totalSeconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-export type RealtimeProviderId = 'openai-mini' | 'openai-pro' | 'qwen';
+export type RealtimeProviderId = 'openai-mini' | 'openai-pro' | 'qwen' | 'custom';
+
+export type VoiceRealtimeProtocol =
+  | 'openai-ga'
+  | 'openai-beta'
+  | 'qwen-omni-native'
+  | 'qwen-text-tts';
 
 export interface RealtimeProviderSpec {
   id: RealtimeProviderId;
@@ -194,12 +200,135 @@ export interface RealtimeProviderSpec {
   defaultVoice: string;
 }
 
+export interface VoiceRealtimeProtocolSpec {
+  id: VoiceRealtimeProtocol;
+  label: string;
+  badge: string;
+  desc: string;
+  defaultVoice: string;
+  suggestedVoices: readonly { id: string; label: string; desc: string }[];
+}
+
+export interface CustomRealtimeTemplate {
+  id: string;
+  label: string;
+  shortLabel: string;
+  desc: string;
+  protocol: VoiceRealtimeProtocol;
+  wsUrl: string;
+  modelId: string;
+  voice: string;
+  useBetaHeader: boolean;
+}
+
+export const VOICE_REALTIME_PROTOCOLS_ZH: readonly VoiceRealtimeProtocolSpec[] = [
+  {
+    id: 'openai-ga',
+    label: 'OpenAI GA 实时协议',
+    badge: '原生双工',
+    desc: '24kHz PCM 原生音频直出 · 适配 OpenAI 官方及兼容代理',
+    defaultVoice: 'coral',
+    suggestedVoices: [
+      { id: 'coral', label: 'Coral', desc: '温暖自然' },
+      { id: 'marin', label: 'Marin', desc: '清脆亲和' },
+      { id: 'cedar', label: 'Cedar', desc: '沉稳男声' },
+      { id: 'alloy', label: 'Alloy', desc: '均衡清晰' },
+    ],
+  },
+  {
+    id: 'qwen-omni-native',
+    label: '阿里云百炼 Omni 原生直出',
+    badge: '原生双工',
+    desc: '16kHz 收音 / 24kHz 原生音频直出 · 无需二次 TTS 跳数',
+    defaultVoice: 'Cherry',
+    suggestedVoices: [
+      { id: 'Cherry', label: 'Cherry', desc: '亲切女声' },
+      { id: 'Chelsie', label: 'Chelsie', desc: '柔和自然' },
+      { id: 'Serena', label: 'Serena', desc: '知性沉稳' },
+      { id: 'Ethan', label: 'Ethan', desc: '清朗男声' },
+    ],
+  },
+  {
+    id: 'openai-beta',
+    label: 'OpenAI Beta / 第三方兼容网关',
+    badge: '原生双工',
+    desc: '附带 OpenAI-Beta: realtime=v1 请求头 · 适配中转与旧版网关',
+    defaultVoice: 'alloy',
+    suggestedVoices: [
+      { id: 'alloy', label: 'Alloy', desc: '均衡清晰' },
+      { id: 'shimmer', label: 'Shimmer', desc: '明亮轻快' },
+      { id: 'verse', label: 'Verse', desc: '自然生动' },
+      { id: 'coral', label: 'Coral', desc: '温暖自然' },
+    ],
+  },
+  {
+    id: 'qwen-text-tts',
+    label: '通义文字实时 + 流式 TTS',
+    badge: '热池 TTS',
+    desc: '上游出文字 + CosyVoice 流式合成 · 适合音频慢或仅出文字网关',
+    defaultVoice: 'longanqian',
+    suggestedVoices: [
+      { id: 'longanqian', label: '龙安倩', desc: '温暖自然' },
+      { id: 'longanlingxi', label: '龙安灵汐', desc: '轻快亲和' },
+      { id: 'longanlingxin', label: '龙安灵心', desc: '知性沉稳' },
+      { id: 'longanlufeng', label: '龙安路风', desc: '清朗男声' },
+    ],
+  },
+];
+
+export const CUSTOM_REALTIME_TEMPLATES_ZH: readonly CustomRealtimeTemplate[] = [
+  {
+    id: 'dashscope-omni',
+    label: '阿里云百炼 Omni（原生直出）',
+    shortLabel: '百炼 Omni 原生',
+    desc: 'qwen-omni-turbo-realtime · 原生音频全双工，延迟极低',
+    protocol: 'qwen-omni-native',
+    wsUrl: 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime',
+    modelId: 'qwen-omni-turbo-realtime',
+    voice: 'Cherry',
+    useBetaHeader: false,
+  },
+  {
+    id: 'openai-ga-official',
+    label: 'OpenAI 官方 / 兼容代理（GA）',
+    shortLabel: 'OpenAI GA',
+    desc: 'gpt-realtime-mini · 支持官方或替换自定义代理域名',
+    protocol: 'openai-ga',
+    wsUrl: 'wss://api.openai.com/v1/realtime',
+    modelId: 'gpt-realtime-mini',
+    voice: 'coral',
+    useBetaHeader: false,
+  },
+  {
+    id: 'openai-beta-proxy',
+    label: 'OpenAI Beta / 第三方中转站',
+    shortLabel: 'Beta 兼容网关',
+    desc: 'gpt-4o-realtime-preview · 自动附带 OpenAI-Beta 握手头',
+    protocol: 'openai-beta',
+    wsUrl: 'wss://api.openai.com/v1/realtime',
+    modelId: 'gpt-4o-realtime-preview',
+    voice: 'alloy',
+    useBetaHeader: true,
+  },
+  {
+    id: 'qwen-token-plan',
+    label: '通义文字实时 + 流式 TTS',
+    shortLabel: '通义文字+TTS',
+    desc: 'qwen-audio-3.0-realtime-plus · 配合 CosyVoice 热池流式出声',
+    protocol: 'qwen-text-tts',
+    wsUrl: 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime',
+    modelId: 'qwen-audio-3.0-realtime-plus',
+    voice: 'longanqian',
+    useBetaHeader: false,
+  },
+];
+
 export const REALTIME_PROVIDERS_ZH: readonly RealtimeProviderSpec[] = [
   {
     id: 'openai-mini',
     shortLabel: 'OpenAI 极速',
     label: 'OpenAI 极速实时（硬件全双工）',
-    desc: 'gpt-realtime-mini · 支持随时插话 · ~0.7s 首音（推荐）',
+    desc: 'gpt-realtime-mini · 支持随时插话 · ~0.7s 首音',
     defaultVoice: 'coral',
   },
   {
@@ -211,10 +340,17 @@ export const REALTIME_PROVIDERS_ZH: readonly RealtimeProviderSpec[] = [
   },
   {
     id: 'qwen',
-    shortLabel: '通义整句',
-    label: '阿里云通义实时 · 整句备选',
-    desc: 'qwen-audio-3.0 · 整句缓冲防卡顿，适合中文音色偏好',
+    shortLabel: '通义实时',
+    label: '阿里云通义实时 · 热池流式',
+    desc: 'qwen-audio-3.0 + CosyVoice 流式热池 · 中文音色自然、免配即用',
     defaultVoice: 'longanqian',
+  },
+  {
+    id: 'custom',
+    shortLabel: '自定义双工',
+    label: '自定义实时语音双工模型',
+    desc: '自填 WSS 地址、协议类型、模型 ID、音色与自带加密密钥',
+    defaultVoice: 'Cherry',
   },
 ];
 
@@ -240,12 +376,43 @@ export const REALTIME_VOICES_BY_PROVIDER: Record<
     { id: 'longanlingxin', label: '龙安灵心', desc: '知性沉稳' },
     { id: 'longanlufeng', label: '龙安路风', desc: '清朗男声' },
   ],
+  custom: [
+    { id: 'Cherry', label: 'Cherry', desc: '百炼亲切女声' },
+    { id: 'Chelsie', label: 'Chelsie', desc: '百炼柔和自然' },
+    { id: 'Serena', label: 'Serena', desc: '百炼知性沉稳' },
+    { id: 'Ethan', label: 'Ethan', desc: '百炼清朗男声' },
+    { id: 'coral', label: 'Coral', desc: 'OpenAI 温暖' },
+    { id: 'alloy', label: 'Alloy', desc: 'OpenAI 均衡' },
+    { id: 'longanqian', label: '龙安倩', desc: 'CosyVoice 女声' },
+  ],
 };
 
 export function resolveVoiceForProvider(provider: RealtimeProviderId, voice?: string): string {
+  const clean = typeof voice === 'string' ? voice.trim() : '';
+  if (provider === 'custom') {
+    return clean || 'Cherry';
+  }
   const list = REALTIME_VOICES_BY_PROVIDER[provider] || REALTIME_VOICES_BY_PROVIDER['openai-mini'];
-  if (voice && list.some((v) => v.id === voice)) return voice;
+  if (clean && list.some((v) => v.id === clean)) return clean;
   return list[0].id;
+}
+
+export function getVoiceProtocolSpec(protocol?: VoiceRealtimeProtocol | null): VoiceRealtimeProtocolSpec {
+  return (
+    VOICE_REALTIME_PROTOCOLS_ZH.find((p) => p.id === protocol) || VOICE_REALTIME_PROTOCOLS_ZH[0]
+  );
+}
+
+export function formatRealtimeProviderBadge(
+  provider: RealtimeProviderId,
+  customMeta?: { label?: string | null; modelId?: string | null } | null,
+): string {
+  if (provider === 'custom') {
+    const tag = (customMeta?.label || customMeta?.modelId || '').trim();
+    if (!tag) return '自定义双工';
+    return tag.length > 16 ? `自定义 · ${tag.slice(0, 14)}…` : `自定义 · ${tag}`;
+  }
+  return REALTIME_PROVIDERS_ZH.find((p) => p.id === provider)?.shortLabel || '通义实时';
 }
 
 export function buildVoiceRelayWsUrl(supabaseBaseUrl: string): string {

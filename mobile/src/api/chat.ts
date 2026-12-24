@@ -161,6 +161,37 @@ export interface WorkspaceQuotaSummary {
   invite_label: string | null;
 }
 
+export interface VoiceRealtimeCustomConfig {
+  label: string | null;
+  protocol: 'openai-ga' | 'openai-beta' | 'qwen-omni-native' | 'qwen-text-tts';
+  ws_url: string;
+  model_id: string;
+  voice: string;
+  has_api_key: boolean;
+  api_key_masked: string | null;
+  use_beta_header: boolean;
+  updated_at: string | null;
+}
+
+export interface VoiceRealtimeConfig {
+  active_provider: 'openai-mini' | 'openai-pro' | 'qwen' | 'custom';
+  active_voice: string | null;
+  custom: VoiceRealtimeCustomConfig | null;
+  updated_at: string | null;
+}
+
+export interface VoiceModelConfigResponse {
+  ok: boolean;
+  voice_realtime: VoiceRealtimeConfig;
+  has_voice_openai_key: boolean;
+  voice_openai_key_masked: string | null;
+  has_voice_qwen_key: boolean;
+  voice_qwen_key_masked: string | null;
+  encrypted_at_rest?: boolean;
+  encryption_cipher?: string;
+  quota?: WorkspaceQuotaSummary;
+}
+
 export interface AiModelConfig {
   provider: string;
   base_url: string;
@@ -175,6 +206,7 @@ export interface AiModelConfig {
   voice_openai_key_masked?: string | null;
   has_voice_qwen_key?: boolean;
   voice_qwen_key_masked?: string | null;
+  voice_realtime?: VoiceRealtimeConfig | null;
   has_image_key?: boolean;
   image_key_masked?: string | null;
   encrypted_at_rest?: boolean;
@@ -1131,6 +1163,66 @@ export async function testAiModelConfig(
       ...(params.baseUrl ? { base_url: params.baseUrl.trim() } : {}),
       ...(params.modelId ? { model_id: params.modelId.trim() } : {}),
       ...(params.apiKey ? { api_key: params.apiKey.trim() } : {}),
+    },
+  });
+}
+
+export async function fetchVoiceModelConfig(
+  workspaceId: string,
+): Promise<VoiceModelConfigResponse> {
+  return chatFetch<VoiceModelConfigResponse>(workspaceId, {
+    method: 'GET',
+    query: { mode: 'voice_config' },
+  });
+}
+
+export async function saveVoiceModelConfig(
+  workspaceId: string,
+  params: {
+    activeProvider: 'openai-mini' | 'openai-pro' | 'qwen' | 'custom';
+    activeVoice?: string;
+    clearCustom?: boolean;
+    custom?: {
+      label?: string;
+      protocol: 'openai-ga' | 'openai-beta' | 'qwen-omni-native' | 'qwen-text-tts';
+      wsUrl: string;
+      modelId: string;
+      voice: string;
+      apiKey?: string;
+      clearApiKey?: boolean;
+      useBetaHeader?: boolean;
+    };
+    voiceOpenAiApiKey?: string;
+    clearVoiceOpenAiKey?: boolean;
+    voiceQwenApiKey?: string;
+    clearVoiceQwenKey?: boolean;
+  },
+): Promise<VoiceModelConfigResponse> {
+  return chatFetch<VoiceModelConfigResponse>(workspaceId, {
+    method: 'POST',
+    body: {
+      action: 'save_voice_config',
+      active_provider: params.activeProvider,
+      ...(params.activeVoice !== undefined ? { active_voice: params.activeVoice.trim() } : {}),
+      ...(params.clearCustom ? { clear_custom: true } : {}),
+      ...(params.custom
+        ? {
+            custom: {
+              label: params.custom.label?.trim() || '',
+              protocol: params.custom.protocol,
+              ws_url: params.custom.wsUrl.trim(),
+              model_id: params.custom.modelId.trim(),
+              voice: params.custom.voice.trim(),
+              ...(params.custom.apiKey !== undefined ? { api_key: params.custom.apiKey.trim() } : {}),
+              ...(params.custom.clearApiKey ? { clear_api_key: true } : {}),
+              use_beta_header: Boolean(params.custom.useBetaHeader),
+            },
+          }
+        : {}),
+      ...(params.voiceOpenAiApiKey !== undefined ? { voice_openai_api_key: params.voiceOpenAiApiKey.trim() } : {}),
+      ...(params.clearVoiceOpenAiKey ? { clear_voice_openai_key: true } : {}),
+      ...(params.voiceQwenApiKey !== undefined ? { voice_qwen_api_key: params.voiceQwenApiKey.trim() } : {}),
+      ...(params.clearVoiceQwenKey ? { clear_voice_qwen_key: true } : {}),
     },
   });
 }

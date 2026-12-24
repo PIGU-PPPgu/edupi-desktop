@@ -23,6 +23,7 @@ from collections import deque
 import datetime
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import math
@@ -479,10 +480,13 @@ class VoiceAcousticGate:
 
 def resolve_provider_and_voice(cfg: dict, req_provider: str | None, req_voice: str | None) -> tuple[str, str, str]:
     """Returns (provider_id, kind, voice_id) with automatic fallback if a provider key is absent or OpenAI quota is cooling down."""
+    pid = (req_provider or "").strip()
+    if pid == "custom":
+        return "custom", "custom", (req_voice or "").strip()
+
     has_openai = bool(cfg.get("OPENAI_REALTIME_API_KEY")) and not is_openai_server_key_cooling_down()
     has_qwen = bool(cfg.get("QWEN_AUDIO_API_KEY"))
 
-    pid = (req_provider or "").strip()
     if pid not in PROVIDERS:
         pid = "openai-mini" if has_openai else "qwen"
 
@@ -618,11 +622,231 @@ async def ws_recv_message(
             return (assembled_op, fragments[0] if len(fragments) == 1 else b"".join(fragments))
 
 
-async def open_upstream_ws(full_url: str, api_key: str, timeout: float = 10.0):
+CUSTOM_PROTOCOLS = ("openai-ga", "openai-beta", "qwen-omni-native", "qwen-text-tts")
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+_BENCHMARK_NET = ipaddress.ip_network("198.18.0.0/15")
+_BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".localdomain", ".home.arpa")
+_SAFE_EXTRA_HEADER_NAMES = {"openai-beta"}
+
+
+def normalize_custom_protocol(raw: str | None) -> str:
+    s = str(raw or "").strip().lower()
+    if s in CUSTOM_PROTOCOLS:
+        return s
+    return "openai-ga"
+
+
+def _is_private_or_reserved_ip(ip_str: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_str.strip().strip("[]"))
+    except ValueError:
+        return True
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return _is_private_or_reserved_ip(str(ip.ipv4_mapped))
+    if (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    ):
+        return True
+    if isinstance(ip, ipaddress.IPv4Address):
+        if ip in _CGNAT_NET or ip in _BENCHMARK_NET:
+            return True
+    return False
+
+
+def validate_and_resolve_public_wss_url(raw_url: str) -> tuple[str, str, int, str]:
+    """Validates a user-supplied wss:// URL and resolves public IP(s) to block SSRF & DNS rebinding."""
+    clean = str(raw_url or "").strip()
+    if not clean or len(clean) > 512:
+        raise ValueError("自定义实时语音 WSS 地址无效")
+    u = urllib.parse.urlparse(clean)
+    if u.scheme.lower() != "wss":
+        raise ValueError("自定义实时语音地址仅支持 wss:// 加密连接")
+    if u.username or u.password:
+        raise ValueError("自定义实时语音地址不允许包含内嵌认证信息")
+    host = (u.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise ValueError("自定义实时语音地址缺少有效域名")
+    if (
+        host == "localhost"
+        or host == "metadata.google.internal"
+        or any(host.endswith(sfx) for sfx in _BLOCKED_HOST_SUFFIXES)
+        or ("." not in host and ":" not in host)
+    ):
+        raise ValueError("自定义实时语音地址不允许指向本机或内网域名")
+    port = u.port or 443
+    if port < 1 or port > 65535:
+        raise ValueError("自定义实时语音地址端口无效")
+
+    try:
+        # Direct IP literal check before DNS lookup
+        ipaddress.ip_address(host.strip("[]"))
+        if _is_private_or_reserved_ip(host):
+            raise ValueError("自定义实时语音地址不允许指向私有或保留 IP")
+        return clean, host, port, host.strip("[]")
+    except ValueError as ip_err:
+        if "不允许指向" in str(ip_err):
+            raise
+
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except Exception as exc:
+        raise ValueError(f"无法解析语音服务域名 {host}：{exc}") from exc
+    if not infos:
+        raise ValueError(f"语音服务域名 {host} 未返回可用 IP")
+
+    resolved_ips: list[str] = []
+    for info in infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        ip_str = str(sockaddr[0])
+        if _is_private_or_reserved_ip(ip_str):
+            raise ValueError(f"语音服务域名 {host} 解析到内网或保留地址，已安全拦截")
+        if ip_str not in resolved_ips:
+            resolved_ips.append(ip_str)
+    if not resolved_ips:
+        raise ValueError(f"语音服务域名 {host} 未解析到公网 IP")
+    return clean, host, port, resolved_ips[0]
+
+
+def build_realtime_upstream_url(base_ws_url: str, model_id: str) -> str:
+    clean_base = str(base_ws_url or "").strip()
+    clean_model = str(model_id or "").strip()
+    if not clean_model:
+        return clean_base
+    u = urllib.parse.urlparse(clean_base)
+    q = urllib.parse.parse_qs(u.query, keep_blank_values=True)
+    if "model" in q and any(v.strip() for v in q["model"]):
+        return clean_base
+    sep = "&" if u.query else "?"
+    return f"{clean_base}{sep}model={urllib.parse.quote(clean_model)}"
+
+
+def build_upstream_session_payload(
+    protocol: str,
+    instructions: str,
+    voice: str,
+    tools: list[dict],
+    minimal_fallback: bool = False,
+) -> dict:
+    proto = normalize_custom_protocol(protocol)
+    if proto == "openai-ga":
+        session_obj: dict = {
+            "type": "realtime",
+            "instructions": instructions,
+            "output_modalities": ["audio"],
+            "audio": {
+                "input": {
+                    "format": {"type": "audio/pcm", "rate": 24000},
+                    "turn_detection": {
+                        "type": "server_vad",
+                        "threshold": 0.65,
+                        "prefix_padding_ms": 300,
+                        "silence_duration_ms": 580,
+                        "create_response": True,
+                        "interrupt_response": True,
+                    },
+                },
+                "output": {
+                    "format": {"type": "audio/pcm", "rate": 24000},
+                    "voice": voice or "coral",
+                },
+            },
+        }
+        if not minimal_fallback:
+            session_obj["tools"] = tools
+            session_obj["tool_choice"] = "auto"
+            session_obj["audio"]["input"]["noise_reduction"] = {"type": "far_field"}
+            session_obj["audio"]["input"]["transcription"] = {
+                "model": "gpt-4o-mini-transcribe",
+                "language": "zh",
+            }
+        return {"type": "session.update", "session": session_obj}
+
+    if proto == "openai-beta":
+        session_obj = {
+            "modalities": ["text", "audio"],
+            "instructions": instructions,
+            "voice": voice or "alloy",
+            "input_audio_format": "pcm16",
+            "output_audio_format": "pcm16",
+            "turn_detection": {
+                "type": "server_vad",
+                "threshold": 0.55,
+                "prefix_padding_ms": 280,
+                "silence_duration_ms": 520,
+                "create_response": True,
+                "interrupt_response": True,
+            },
+        }
+        if not minimal_fallback:
+            session_obj["tools"] = tools
+            session_obj["tool_choice"] = "auto"
+            session_obj["input_audio_transcription"] = {"model": "whisper-1"}
+        return {"type": "session.update", "session": session_obj}
+
+    if proto == "qwen-omni-native":
+        session_obj = {
+            "modalities": ["text", "audio"],
+            "instructions": instructions,
+            "voice": voice or "Cherry",
+            "input_audio_format": "pcm16",
+            "output_audio_format": "pcm24",
+            "turn_detection": {
+                "type": "server_vad",
+                "threshold": 0.48,
+                "prefix_padding_ms": 260,
+                "silence_duration_ms": 500,
+            },
+        }
+        if not minimal_fallback and tools:
+            session_obj["tools"] = tools
+            session_obj["tool_choice"] = "auto"
+        return {"type": "session.update", "session": session_obj}
+
+    # qwen-text-tts (Qwen Realtime text output + CosyVoice streaming TTS)
+    session_obj = {
+        "modalities": ["text"],
+        "instructions": instructions,
+        "input_audio_format": "pcm16",
+        "turn_detection": {
+            "type": "server_vad",
+            "threshold": 0.45,
+            "prefix_padding_ms": 250,
+            "silence_duration_ms": 480,
+        },
+    }
+    if not minimal_fallback:
+        session_obj["tools"] = tools
+        session_obj["tool_choice"] = "auto"
+        session_obj["input_audio_transcription"] = {"model": "fun-asr"}
+    return {"type": "session.update", "session": session_obj}
+
+
+async def open_upstream_ws(
+    full_url: str,
+    api_key: str,
+    timeout: float = 10.0,
+    extra_headers: dict[str, str] | None = None,
+    validate_ssrf: bool = False,
+):
     u = urllib.parse.urlparse(full_url)
+    host = u.hostname or ""
+    port = u.port or 443
+    connect_host = host
+    if validate_ssrf:
+        loop = asyncio.get_running_loop()
+        _, host, port, connect_host = await loop.run_in_executor(
+            None, validate_and_resolve_public_wss_url, full_url
+        )
     ctx = ssl.create_default_context()
     reader, writer = await asyncio.wait_for(
-        asyncio.open_connection(u.hostname, u.port or 443, ssl=ctx),
+        asyncio.open_connection(connect_host, port, ssl=ctx, server_hostname=host),
         timeout=timeout,
     )
     try:
@@ -632,16 +856,25 @@ async def open_upstream_ws(full_url: str, api_key: str, timeout: float = 10.0):
     except Exception:
         pass
     ws_key = base64.b64encode(os.urandom(16)).decode()
-    path = u.path + ("?" + u.query if u.query else "")
-    req = (
-        f"GET {path} HTTP/1.1\r\n"
-        f"Host: {u.hostname}\r\n"
-        f"Upgrade: websocket\r\n"
-        f"Connection: Upgrade\r\n"
-        f"Sec-WebSocket-Key: {ws_key}\r\n"
-        f"Sec-WebSocket-Version: 13\r\n"
-        f"Authorization: Bearer {api_key}\r\n\r\n"
-    )
+    path = (u.path or "/") + ("?" + u.query if u.query else "")
+    host_header = host if port == 443 else f"{host}:{port}"
+    safe_key = str(api_key or "").replace("\r", "").replace("\n", "").strip()
+    lines = [
+        f"GET {path} HTTP/1.1",
+        f"Host: {host_header}",
+        "Upgrade: websocket",
+        "Connection: Upgrade",
+        f"Sec-WebSocket-Key: {ws_key}",
+        "Sec-WebSocket-Version: 13",
+        f"Authorization: Bearer {safe_key}",
+    ]
+    if isinstance(extra_headers, dict):
+        for hk, hv in extra_headers.items():
+            clean_hk = str(hk or "").replace("\r", "").replace("\n", "").strip()
+            clean_hv = str(hv or "").replace("\r", "").replace("\n", "").strip()
+            if clean_hk.lower() in _SAFE_EXTRA_HEADER_NAMES and clean_hv:
+                lines.append(f"{clean_hk}: {clean_hv}")
+    req = "\r\n".join(lines) + "\r\n\r\n"
     writer.write(req.encode("utf-8"))
     await writer.drain()
     head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=timeout)
@@ -650,6 +883,240 @@ async def open_upstream_ws(full_url: str, api_key: str, timeout: float = 10.0):
         writer.close()
         raise RuntimeError(f"Upstream WS handshake failed: {status_line}")
     return reader, writer
+
+
+async def configure_upstream_session(
+    u_reader: asyncio.StreamReader,
+    u_writer: asyncio.StreamWriter,
+    u_lock: asyncio.Lock,
+    protocol: str,
+    instructions: str,
+    voice: str,
+    tools: list[dict],
+    allow_minimal_fallback: bool = False,
+    timeout: float = 8.0,
+) -> bool:
+    """Sends session.update and waits for session.updated. Returns True if minimal fallback was needed."""
+    attempts = [False, True] if allow_minimal_fallback else [False]
+    last_err = "语音会话参数同步超时"
+    for is_fallback in attempts:
+        payload = build_upstream_session_payload(
+            protocol=protocol,
+            instructions=instructions,
+            voice=voice,
+            tools=tools,
+            minimal_fallback=is_fallback,
+        )
+        await ws_send_json(u_writer, payload, mask_client=True, lock=u_lock)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            rem = max(0.5, deadline - time.time())
+            upd = await asyncio.wait_for(
+                ws_recv_message(u_reader, u_writer, is_client_side=True, write_lock=u_lock),
+                timeout=rem,
+            )
+            if not upd or upd[0] == 8:
+                raise RuntimeError("语音参数同步中断")
+            if upd[0] != 1:
+                continue
+            ev = json.loads(upd[1].decode("utf-8", errors="ignore"))
+            if ev.get("type") == "session.updated":
+                return is_fallback
+            if ev.get("type") == "error":
+                err_obj = ev.get("error") or {}
+                err_m = str(err_obj.get("message") or err_obj.get("code") or "语音会话配置失败")
+                last_err = f"{err_obj.get('code') or ''} {err_m}".strip()
+                if not is_fallback and allow_minimal_fallback:
+                    log.warning(
+                        "Custom session.update rejected (%s); retrying minimal session without tools/transcription",
+                        last_err[:120],
+                    )
+                    break
+                raise RuntimeError(last_err)
+    raise RuntimeError(last_err)
+
+
+async def test_realtime_connection_async(cfg: dict, req_body: dict) -> dict:
+    """Authenticated dry-run handshake probe for built-in or custom realtime duplex voice models."""
+    token = str(req_body.get("token") or "").strip()
+    workspace_id = str(req_body.get("workspace_id") or "").strip()
+    if not token or not workspace_id:
+        raise PermissionError("缺少登录凭证或工作区 ID")
+
+    loop = asyncio.get_running_loop()
+    # Always verify Supabase JWT + workspace membership first (consumes ZERO voice quota!)
+    await loop.run_in_executor(None, verify_user_and_load_briefing_sync, cfg, token, workspace_id)
+
+    req_provider = str(req_body.get("provider") or "custom").strip().lower()
+    req_voice = str(req_body.get("voice") or "").strip()
+
+    t0 = time.monotonic()
+    validate_ssrf = False
+    extra_headers: dict[str, str] | None = None
+    allow_minimal_fallback = False
+
+    if req_provider == "custom":
+        ws_url_in = str(req_body.get("ws_url") or "").strip()
+        model_id_in = str(req_body.get("model_id") or "").strip()
+        protocol_in = normalize_custom_protocol(req_body.get("protocol"))
+        api_key_in = str(req_body.get("api_key") or "").strip()
+        use_beta_in = bool(req_body.get("use_beta_header"))
+
+        saved_custom: dict | None = None
+        saved_key = ""
+        if not api_key_in or not ws_url_in or not model_id_in:
+            try:
+                va = await loop.run_in_executor(
+                    None,
+                    authorize_voice_quota_sync,
+                    cfg,
+                    token,
+                    workspace_id,
+                    "custom",
+                    "custom",
+                    False,
+                )
+                saved_custom = va.get("custom_realtime") if isinstance(va.get("custom_realtime"), dict) else None
+                saved_key = str(va.get("custom_api_key") or "").strip()
+            except PermissionError:
+                saved_custom = None
+                saved_key = ""
+
+        ws_url = ws_url_in or (str(saved_custom.get("ws_url") or "").strip() if saved_custom else "")
+        model_id = model_id_in or (str(saved_custom.get("model_id") or "").strip() if saved_custom else "")
+        protocol = (
+            protocol_in
+            if req_body.get("protocol")
+            else normalize_custom_protocol(saved_custom.get("protocol") if saved_custom else None)
+        )
+        voice = (
+            req_voice
+            or (str(saved_custom.get("voice") or "").strip() if saved_custom else "")
+            or ("Cherry" if protocol == "qwen-omni-native" else "longanqian" if protocol == "qwen-text-tts" else "coral")
+        )
+        use_beta = use_beta_in or (
+            bool(saved_custom.get("use_beta_header")) if (saved_custom and "use_beta_header" not in req_body) else False
+        )
+
+        if not ws_url:
+            raise ValueError("请先填写自定义 WSS 地址")
+        if not model_id:
+            raise ValueError("请先填写自定义模型 ID")
+
+        if api_key_in:
+            upstream_key = api_key_in
+        elif saved_key and saved_custom and saved_custom.get("ws_url"):
+            prev_netloc = (urllib.parse.urlparse(str(saved_custom["ws_url"])).netloc or "").lower()
+            next_netloc = (urllib.parse.urlparse(ws_url).netloc or "").lower()
+            if prev_netloc != next_netloc:
+                raise ValueError("更换语音服务域名测试时，请输入新域名对应的 API Key")
+            upstream_key = saved_key
+        else:
+            raise ValueError("请先输入该自定义实时语音模型的 API Key")
+
+        upstream_url = build_realtime_upstream_url(ws_url, model_id)
+        validate_ssrf = True
+        allow_minimal_fallback = True
+        if use_beta or protocol == "openai-beta":
+            extra_headers = {"OpenAI-Beta": "realtime=v1"}
+        provider_id = "custom"
+    else:
+        provider_id, kind, voice = resolve_provider_and_voice(cfg, req_provider, req_voice)
+        va = await loop.run_in_executor(
+            None,
+            authorize_voice_quota_sync,
+            cfg,
+            token,
+            workspace_id,
+            provider_id,
+            kind,
+            False,
+        )
+        eff_kind = str(va.get("effective_kind") or kind)
+        if va.get("using_custom_key") and eff_kind in ("openai", "qwen") and eff_kind != kind:
+            provider_id, kind, voice = resolve_provider_and_voice(
+                cfg, "qwen" if eff_kind == "qwen" else "openai-mini", req_voice
+            )
+        model_id = PROVIDERS[provider_id]["model"]
+        protocol = "openai-ga" if kind == "openai" else "qwen-text-tts"
+        if va.get("using_custom_key"):
+            upstream_key = str(va.get("custom_api_key") or "").strip()
+        elif va.get("allow_server_fallback") is True:
+            upstream_key = (
+                cfg.get("OPENAI_REALTIME_API_KEY", "").strip()
+                if kind == "openai"
+                else cfg.get("QWEN_AUDIO_API_KEY", "").strip()
+            )
+        else:
+            upstream_key = ""
+        if not upstream_key:
+            raise ValueError("当前内置引擎未配置 API Key")
+        upstream_url = (
+            f"wss://api.openai.com/v1/realtime?model={urllib.parse.quote(model_id)}"
+            if kind == "openai"
+            else f"{cfg['QWEN_AUDIO_REALTIME_WS_URL']}?model={urllib.parse.quote(cfg['QWEN_AUDIO_REALTIME_MODEL'])}"
+        )
+
+    audio_mode = "qwen-tts" if protocol == "qwen-text-tts" else "native"
+    u_reader = None
+    u_writer = None
+    try:
+        u_reader, u_writer = await open_upstream_ws(
+            upstream_url,
+            upstream_key,
+            timeout=8.0,
+            extra_headers=extra_headers,
+            validate_ssrf=validate_ssrf,
+        )
+        t_conn = time.monotonic()
+        u_lock = asyncio.Lock()
+        created_msg = await asyncio.wait_for(
+            ws_recv_message(u_reader, u_writer, is_client_side=True, write_lock=u_lock),
+            timeout=6.0,
+        )
+        if not created_msg or created_msg[0] != 1:
+            raise RuntimeError("上游未返回 session.created 握手消息")
+        created_ev = json.loads(created_msg[1].decode("utf-8", errors="ignore"))
+        if created_ev.get("type") == "error":
+            err_obj = created_ev.get("error") or {}
+            raise RuntimeError(str(err_obj.get("message") or err_obj.get("code") or "上游拒绝会话"))
+
+        fallback_used = await configure_upstream_session(
+            u_reader=u_reader,
+            u_writer=u_writer,
+            u_lock=u_lock,
+            protocol=protocol,
+            instructions="你是 EduPi 实时语音助手小派，请保持简洁自然。",
+            voice=voice,
+            tools=REALTIME_OPENAI_TOOLS[:1],
+            allow_minimal_fallback=allow_minimal_fallback,
+            timeout=6.0,
+        )
+        t_done = time.monotonic()
+        return {
+            "ok": True,
+            "provider": provider_id,
+            "protocol": protocol,
+            "audio_mode": audio_mode,
+            "model": model_id,
+            "voice": voice,
+            "connect_ms": int((t_conn - t0) * 1000),
+            "handshake_ms": int((t_done - t_conn) * 1000),
+            "total_ms": int((t_done - t0) * 1000),
+            "supports_tools": not fallback_used,
+            "fallback_minimal_session": fallback_used,
+            "note": (
+                "连通成功（纯语音双工模式，当前上游模型不支持工具参数，已自动兼容）"
+                if fallback_used
+                else "连通成功 · 实时全双工握手正常"
+            ),
+        }
+    finally:
+        if u_writer is not None:
+            try:
+                u_writer.close()
+            except Exception:
+                pass
 
 
 # ============================================================================
@@ -5827,6 +6294,28 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     await _send_http_json(c_writer, 500, {"ok": False, "error": str(exc)[:180]})
                 return
 
+            if http_method == "POST" and http_path.endswith("/test-realtime"):
+                try:
+                    content_len = int(headers.get("content-length") or "0")
+                except ValueError:
+                    content_len = 0
+                if content_len <= 0 or content_len > 256 * 1024:
+                    await _send_http_json(c_writer, 400, {"ok": False, "error": "测速请求体无效"})
+                    return
+                body_bytes = await asyncio.wait_for(c_reader.readexactly(content_len), timeout=10.0)
+                req_body = json.loads(body_bytes.decode("utf-8"))
+                try:
+                    result = await test_realtime_connection_async(cfg, req_body)
+                    await _send_http_json(c_writer, 200, result)
+                except PermissionError as pe:
+                    await _send_http_json(c_writer, 401, {"ok": False, "error": str(pe)})
+                except ValueError as ve:
+                    await _send_http_json(c_writer, 400, {"ok": False, "error": str(ve)})
+                except Exception as exc:
+                    log.warning("Realtime probe failed: %s", exc)
+                    await _send_http_json(c_writer, 502, {"ok": False, "error": str(exc)[:220]})
+                return
+
             avail = []
             if cfg.get("OPENAI_REALTIME_API_KEY") and not is_openai_server_key_cooling_down():
                 avail.extend(["openai-mini", "openai-pro"])
@@ -5854,6 +6343,8 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                         "undo_5s",
                         "openai_to_qwen_failover",
                         "internal_m4a_asr",
+                        "custom_realtime_duplex",
+                        "test_realtime_probe",
                     ],
                 },
             )
@@ -5934,13 +6425,36 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
             return
 
         eff_kind = str(voice_auth.get("effective_kind") or kind)
-        if voice_auth.get("using_custom_key") and eff_kind in ("openai", "qwen") and eff_kind != kind:
-            provider_id, kind, voice = resolve_provider_and_voice(
-                cfg,
-                "qwen" if eff_kind == "qwen" else "openai-mini",
-                auth_req.get("voice"),
+        custom_rt = (
+            voice_auth.get("custom_realtime")
+            if isinstance(voice_auth.get("custom_realtime"), dict)
+            else None
+        )
+        if eff_kind == "custom" and custom_rt:
+            provider_id = "custom"
+            kind = "custom"
+            active_protocol = normalize_custom_protocol(custom_rt.get("protocol"))
+            model_id = str(custom_rt.get("model_id") or "").strip()
+            voice = (
+                str(auth_req.get("voice") or "").strip()
+                or str(custom_rt.get("voice") or "").strip()
+                or (
+                    "Cherry"
+                    if active_protocol == "qwen-omni-native"
+                    else "longanqian"
+                    if active_protocol == "qwen-text-tts"
+                    else "coral"
+                )
             )
-        model_id = PROVIDERS[provider_id]["model"]
+        else:
+            if voice_auth.get("using_custom_key") and eff_kind in ("openai", "qwen") and eff_kind != kind:
+                provider_id, kind, voice = resolve_provider_and_voice(
+                    cfg,
+                    "qwen" if eff_kind == "qwen" else "openai-mini",
+                    auth_req.get("voice"),
+                )
+            active_protocol = "openai-ga" if kind == "openai" else "qwen-text-tts"
+            model_id = PROVIDERS[provider_id]["model"]
 
         if opening_briefing:
             instructions = (
@@ -5962,36 +6476,57 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
             active_realtime_tools = list(REALTIME_OPENAI_TOOLS) + (list(WSLH_VOICE_TOOLS) if wslh_token else [])
 
         can_failover_to_qwen = bool(
-            not voice_auth.get("using_custom_key")
+            kind != "custom"
+            and not voice_auth.get("using_custom_key")
             and voice_auth.get("allow_server_fallback") is True
             and cfg.get("QWEN_AUDIO_API_KEY", "").strip()
         )
         if kind == "openai" and can_failover_to_qwen and is_openai_server_key_cooling_down():
             provider_id, kind, voice = resolve_provider_and_voice(cfg, "qwen", auth_req.get("voice"))
+            active_protocol = "qwen-text-tts"
             model_id = PROVIDERS[provider_id]["model"]
 
         u_reader = None
         last_connect_err = "实时语音通道连接失败"
         for attempt in range(2):
-            model_id = PROVIDERS[provider_id]["model"]
-            if voice_auth.get("using_custom_key"):
+            if kind == "custom" and custom_rt:
+                active_protocol = normalize_custom_protocol(custom_rt.get("protocol"))
+                model_id = str(custom_rt.get("model_id") or "").strip()
                 upstream_key = str(voice_auth.get("custom_api_key") or "").strip()
-            elif voice_auth.get("allow_server_fallback") is True:
-                upstream_key = cfg.get("OPENAI_REALTIME_API_KEY", "").strip() if kind == "openai" else cfg.get("QWEN_AUDIO_API_KEY", "").strip()
+                upstream_url = build_realtime_upstream_url(str(custom_rt.get("ws_url") or ""), model_id)
+                use_beta_hdr = bool(custom_rt.get("use_beta_header")) or active_protocol == "openai-beta"
+                extra_hdrs = {"OpenAI-Beta": "realtime=v1"} if use_beta_hdr else None
+                validate_ssrf = True
+                allow_min_fallback = True
             else:
-                upstream_key = ""
+                active_protocol = "openai-ga" if kind == "openai" else "qwen-text-tts"
+                model_id = PROVIDERS[provider_id]["model"]
+                extra_hdrs = None
+                validate_ssrf = False
+                allow_min_fallback = False
+                if voice_auth.get("using_custom_key"):
+                    upstream_key = str(voice_auth.get("custom_api_key") or "").strip()
+                elif voice_auth.get("allow_server_fallback") is True:
+                    upstream_key = cfg.get("OPENAI_REALTIME_API_KEY", "").strip() if kind == "openai" else cfg.get("QWEN_AUDIO_API_KEY", "").strip()
+                else:
+                    upstream_key = ""
+                if kind == "openai":
+                    upstream_url = f"wss://api.openai.com/v1/realtime?model={urllib.parse.quote(model_id)}"
+                else:
+                    upstream_url = f"{cfg['QWEN_AUDIO_REALTIME_WS_URL']}?model={urllib.parse.quote(cfg['QWEN_AUDIO_REALTIME_MODEL'])}"
 
             if not upstream_key:
-                await ws_send_json(c_writer, {"type": "error", "code": "byok_required", "message": "请先在「模型与密钥」中配置对应的语音 API Key"}, lock=c_lock)
+                await ws_send_json(c_writer, {"type": "error", "code": "byok_required", "message": "请先在「实时语音双工模型」中配置对应的语音 API Key"}, lock=c_lock)
                 return
 
-            if kind == "openai":
-                upstream_url = f"wss://api.openai.com/v1/realtime?model={urllib.parse.quote(model_id)}"
-            else:
-                upstream_url = f"{cfg['QWEN_AUDIO_REALTIME_WS_URL']}?model={urllib.parse.quote(cfg['QWEN_AUDIO_REALTIME_MODEL'])}"
-
             try:
-                u_reader, u_writer = await open_upstream_ws(upstream_url, upstream_key, timeout=10.0)
+                u_reader, u_writer = await open_upstream_ws(
+                    upstream_url,
+                    upstream_key,
+                    timeout=10.0,
+                    extra_headers=extra_hdrs,
+                    validate_ssrf=validate_ssrf,
+                )
                 created_msg = await asyncio.wait_for(ws_recv_message(u_reader, u_writer, is_client_side=True, write_lock=u_lock), timeout=8.0)
                 if not created_msg or created_msg[0] != 1:
                     raise RuntimeError("语音会话初始化失败")
@@ -6001,73 +6536,17 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     err_txt = str(err_obj.get("message") or err_obj.get("code") or "语音上游拒绝连接")
                     raise RuntimeError(f"{err_obj.get('code') or ''} {err_txt}".strip())
 
-                if kind == "openai":
-                    session_payload = {
-                        "type": "session.update",
-                        "session": {
-                            "type": "realtime",
-                            "instructions": instructions,
-                            "output_modalities": ["audio"],
-                            "tools": active_realtime_tools,
-                            "tool_choice": "auto",
-                            "audio": {
-                                "input": {
-                                    "format": {"type": "audio/pcm", "rate": 24000},
-                                    "noise_reduction": {"type": "far_field"},
-                                    "transcription": {"model": "gpt-4o-mini-transcribe", "language": "zh"},
-                                    "turn_detection": {
-                                        "type": "server_vad",
-                                        "threshold": 0.65,
-                                        "prefix_padding_ms": 300,
-                                        "silence_duration_ms": 580,
-                                        "create_response": True,
-                                        "interrupt_response": True,
-                                    },
-                                },
-                                "output": {
-                                    "format": {"type": "audio/pcm", "rate": 24000},
-                                    "voice": voice,
-                                },
-                            },
-                        },
-                    }
-                else:
-                    session_payload = {
-                        "type": "session.update",
-                        "session": {
-                            "modalities": ["text"],
-                            "instructions": instructions,
-                            "tools": active_realtime_tools,
-                            "tool_choice": "auto",
-                            "input_audio_format": "pcm16",
-                            "turn_detection": {
-                                "type": "server_vad",
-                                "threshold": 0.45,
-                                "prefix_padding_ms": 250,
-                                "silence_duration_ms": 480,
-                            },
-                            "input_audio_transcription": {"model": "fun-asr"},
-                        },
-                    }
-
-                await ws_send_json(u_writer, session_payload, mask_client=True)
-                deadline = time.time() + 8.0
-                session_ready = False
-                while time.time() < deadline:
-                    upd = await asyncio.wait_for(ws_recv_message(u_reader, u_writer, is_client_side=True), timeout=8.0)
-                    if not upd or upd[0] == 8:
-                        raise RuntimeError("语音参数同步中断")
-                    if upd[0] == 1:
-                        ev = json.loads(upd[1].decode("utf-8", errors="ignore"))
-                        if ev.get("type") == "session.updated":
-                            session_ready = True
-                            break
-                        if ev.get("type") == "error":
-                            err_obj = ev.get("error") or {}
-                            err_m = str(err_obj.get("message") or err_obj.get("code") or "语音会话配置失败")
-                            raise RuntimeError(f"{err_obj.get('code') or ''} {err_m}".strip())
-                if not session_ready:
-                    raise RuntimeError("语音会话参数同步超时")
+                await configure_upstream_session(
+                    u_reader=u_reader,
+                    u_writer=u_writer,
+                    u_lock=u_lock,
+                    protocol=active_protocol,
+                    instructions=instructions,
+                    voice=voice,
+                    tools=active_realtime_tools,
+                    allow_minimal_fallback=allow_min_fallback,
+                    timeout=8.0,
+                )
                 break
             except Exception as exc:
                 last_connect_err = str(exc)
@@ -6083,6 +6562,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                         mark_openai_quota_exhausted(last_connect_err)
                     log.warning("OpenAI Realtime failed (%s); auto-failing over call to Qwen Realtime ws=%s", last_connect_err[:120], workspace_id[:8])
                     provider_id, kind, voice = resolve_provider_and_voice(cfg, "qwen", auth_req.get("voice"))
+                    active_protocol = "qwen-text-tts"
                     continue
                 log.error("Upstream connect error (%s %s): %s", provider_id, peer, last_connect_err)
                 await ws_send_json(c_writer, {"type": "error", "message": f"实时语音通道连接失败：{last_connect_err[:140]}"}, lock=c_lock)
@@ -6092,11 +6572,14 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
             await ws_send_json(c_writer, {"type": "error", "message": last_connect_err[:140]}, lock=c_lock)
             return
 
-        # Bind Qwen TTS slot pool (server-key calls share global 0ms standby pool; BYOK uses local warm pool)
+        audio_mode = "qwen-tts" if active_protocol == "qwen-text-tts" else "native"
+        input_sample_rate = 24000 if active_protocol in ("openai-ga", "openai-beta") else 16000
+
+        # Bind Qwen TTS slot pool ONLY when protocol uses text-out + CosyVoice streaming TTS!
         qwen_tts_pool: QwenTtsSlotPool | None = None
-        if kind == "qwen":
+        if audio_mode == "qwen-tts":
             using_custom_qwen_key = bool(
-                voice_auth.get("using_custom_key") and voice_auth.get("effective_kind") == "qwen"
+                voice_auth.get("using_custom_key") and voice_auth.get("effective_kind") in ("qwen", "custom")
             )
             qwen_tts_key = (
                 str(voice_auth.get("custom_api_key") or "").strip()
@@ -6114,12 +6597,13 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                 qwen_tts_pool.start_warm()
 
         # Deliver compact ready (~200B); skip forced 2.5s greeting when client uses instant AEC chime!
+        default_provider_voice = (PROVIDERS.get(provider_id) or {}).get("default_voice", "coral")
         greeting_chunks = (
             []
             if skip_greeting
             else (
                 GREETING_CACHE.get(f"{kind}:{voice}")
-                or GREETING_CACHE.get(f"{kind}:{PROVIDERS[provider_id]['default_voice']}")
+                or GREETING_CACHE.get(f"{kind}:{default_provider_voice}")
                 or next(iter(GREETING_CACHE.values()), [])
             )
         )
@@ -6128,8 +6612,11 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
             {
                 "type": "ready",
                 "provider": provider_id,
+                "protocol": active_protocol,
+                "audio_mode": audio_mode,
                 "model": model_id,
                 "voice": voice,
+                "custom_label": (custom_rt.get("label") if custom_rt else None),
                 "wslh_linked": bool(wslh_token),
                 "qwen_buffered": False,
                 "opening_briefing_active": bool(opening_briefing),
@@ -6205,15 +6692,15 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                 turn_state["tts_turn"] = None
 
         async def send_upstream_response_create() -> None:
-            if kind == "openai":
-                await ws_send_json(u_writer, {"type": "response.create"}, mask_client=True, lock=u_lock)
-            else:
+            if audio_mode == "qwen-tts":
                 await ws_send_json(
                     u_writer,
                     {"type": "response.create", "response": {"modalities": ["text"]}},
                     mask_client=True,
                     lock=u_lock,
                 )
+            else:
+                await ws_send_json(u_writer, {"type": "response.create"}, mask_client=True, lock=u_lock)
 
         if opening_briefing:
             cue = (
@@ -6240,7 +6727,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
         # eliminates China<->US cross-border audio underrun/stutter while keeping <0.7s latency!
         # Qwen token-plan generates slower than 1x realtime (RTF 4x-10x), so buffer the entire sentence
         # and flush continuously in smooth 16kHz WAV chunks on response.done (ZERO mid-sentence stutter!).
-        FIRST_CHUNK_BYTES = 28_800
+        FIRST_CHUNK_BYTES = 16_000 if active_protocol == "qwen-omni-native" else 28_800
         NEXT_CHUNK_BYTES = 28_800
 
         async def flush_audio_chunk(final: bool = False):
@@ -6344,7 +6831,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                             # Immediately mute phone speaker so remaining barge-in speech is echo-free
                             await ws_send_json(c_writer, {"type": "vad_start", "barge_in": True}, lock=c_lock)
                         for pcm16_out in chunks_to_send:
-                            if kind == "openai":
+                            if input_sample_rate == 24000:
                                 if pcm16_out and any(pcm16_out):
                                     raw24 = upsample_pcm16_16k_to_24k(pcm16_out)
                                 else:
@@ -6407,13 +6894,23 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                         )
                         await send_upstream_response_create()
                 elif t == "set_voice":
-                    _, _, next_v = resolve_provider_and_voice(cfg, provider_id, data.get("voice"))
-                    if next_v != voice:
+                    if provider_id == "custom":
+                        next_v = str(data.get("voice") or "").strip()[:80]
+                    else:
+                        _, _, next_v = resolve_provider_and_voice(cfg, provider_id, data.get("voice"))
+                    if next_v and next_v != voice:
                         voice = next_v
-                        if kind == "openai":
+                        if active_protocol == "openai-ga":
                             await ws_send_json(
                                 u_writer,
                                 {"type": "session.update", "session": {"type": "realtime", "audio": {"output": {"voice": voice}}}},
+                                mask_client=True,
+                                lock=u_lock,
+                            )
+                        elif active_protocol in ("openai-beta", "qwen-omni-native"):
+                            await ws_send_json(
+                                u_writer,
+                                {"type": "session.update", "session": {"voice": voice}},
                                 mask_client=True,
                                 lock=u_lock,
                             )
@@ -6455,7 +6952,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                         dur_ms,
                         acoustic_gate.noise_floor_rms,
                     )
-                    if kind == "qwen" and qwen_tts_pool is not None:
+                    if audio_mode == "qwen-tts" and qwen_tts_pool is not None:
                         qwen_tts_pool.ensure_warm()
                     await ws_send_json(c_writer, {"type": "vad_stop"}, lock=c_lock)
                 elif t == "conversation.item.input_audio_transcription.completed":
@@ -6465,7 +6962,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                         await ws_send_json(c_writer, {"type": "user_transcript", "text": tr}, lock=c_lock)
                 elif t == "response.created":
                     cancel_active_qwen_tts()
-                    if kind == "qwen" and qwen_tts_pool is not None:
+                    if audio_mode == "qwen-tts" and qwen_tts_pool is not None:
                         qwen_tts_pool.ensure_warm()
                     acoustic_gate.on_response_created()
                     turn_state["barge_suppressed_turn_id"] = -1
@@ -6598,7 +7095,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     if turn_state.get("barge_suppressed_turn_id") == turn_state["turn_id"] or acoustic_gate.barge_unlocked:
                         continue
                     turn_state["pcm_buf"].extend(base64.b64decode(ev["delta"]))
-                    if kind != "qwen":
+                    if audio_mode == "native":
                         threshold = FIRST_CHUNK_BYTES if turn_state["chunk_seq"] == 0 else NEXT_CHUNK_BYTES
                         if len(turn_state["pcm_buf"]) >= threshold:
                             await flush_audio_chunk(final=False)
@@ -6617,7 +7114,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                         {"type": "assistant_text_delta", "turn_id": turn_state["turn_id"], "delta": delta},
                         lock=c_lock,
                     )
-                    if kind == "qwen" and qwen_tts_pool is not None and delta:
+                    if audio_mode == "qwen-tts" and qwen_tts_pool is not None and delta:
                         cur_tts: QwenStreamingTtsTurn | None = turn_state.get("tts_turn")
                         if cur_tts is None:
                             cur_tts = QwenStreamingTtsTurn(
@@ -6765,7 +7262,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                         )
 
                     cur_tts: QwenStreamingTtsTurn | None = turn_state.get("tts_turn")
-                    if kind == "qwen" and cur_tts is not None:
+                    if audio_mode == "qwen-tts" and cur_tts is not None:
                         # Non-blocking finish: upstream_to_client immediately returns to listening for barge-in!
                         cur_tts.finish(on_done_cb=_finalize_turn)
                     else:
