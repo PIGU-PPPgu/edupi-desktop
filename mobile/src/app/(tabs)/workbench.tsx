@@ -32,6 +32,7 @@ import {
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
+import { PiPlanetEmblemPerch } from '@/components/PiPlanetDecor';
 import {
   Button,
   Card,
@@ -41,6 +42,7 @@ import {
   Row,
   Screen,
   SectionHeader,
+  StatStrip,
   SymbolIcon,
   triggerLightHaptic,
 } from '@/ui';
@@ -56,7 +58,7 @@ interface AssetTileItem {
 }
 
 export default function ArchiveScreen() {
-  const { colors, radii, spacing, typography } = useTheme();
+  const { colors, isPiPlanet, radii, spacing, typography } = useTheme();
   const router = useRouter();
   const { workspaceId } = useSession();
   const wslh = useWslhSession();
@@ -224,7 +226,11 @@ export default function ArchiveScreen() {
         />
       }>
       {/* #1 Focal Hero Card: EduPi Native Teaching Asset Vault (M124: External connectors demoted to helpers!) */}
-      <Card variant="elevated" padding="lg">
+      <View style={{ position: 'relative', paddingTop: isPiPlanet ? 28 : 0 }}>
+        {isPiPlanet ? (
+          <PiPlanetEmblemPerch variant="memphis" size={46} right={16} topOffset={0} />
+        ) : null}
+        <Card variant="elevated" padding="lg" radius="xl">
         <View style={{ gap: spacing.md }}>
           <View style={{ gap: spacing.sm }}>
             <View style={styles.heroTopRow}>
@@ -242,7 +248,7 @@ export default function ArchiveScreen() {
               <Text numberOfLines={1} style={[typography.footnote, { color: colors.textMuted }]}>
                 {latestZhixueSnap
                   ? `含已同步学情：${latestZhixueSnap.class_name} ${latestZhixueSnap.subject_name}${typeof latestZhixueSnap.avg_score_rate === 'number' ? `（均分率 ${latestZhixueSnap.avg_score_rate}%）` : ''}`
-                  : `${students.length} 名学生图谱 · ${templatesCount} 套启用版式 · 随时检索复用`}
+                  : `${students.length} 名学生图谱 · ${templatesCount} 套启用版式`}
               </Text>
             </View>
             <Button
@@ -258,39 +264,19 @@ export default function ArchiveScreen() {
             />
           </View>
 
-          {/* Crisp 3-Metric Vault Strip */}
-          <View style={[styles.metricRow, { borderTopColor: colors.separator }]}>
-            {metrics.map((m, idx) => (
-              <React.Fragment key={m.key}>
-                {idx > 0 ? (
-                  <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
-                ) : null}
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={m.onPress}
-                  style={({ pressed }) => [styles.metricCell, { opacity: pressed ? 0.65 : 1 }]}>
-                  <Text
-                    style={[
-                      typography.title3,
-                      {
-                        color: m.accent ? colors.accent : colors.text,
-                        fontWeight: '700',
-                        fontVariant: ['tabular-nums'],
-                      },
-                    ]}>
-                    {m.value}
-                  </Text>
-                  <Text
-                    numberOfLines={1}
-                    style={[typography.caption2, { color: colors.textMuted, fontWeight: '500' }]}>
-                    {m.label}
-                  </Text>
-                </Pressable>
-              </React.Fragment>
-            ))}
-          </View>
+          {/* Unified StatStrip Vault Bar */}
+          <StatStrip
+            items={metrics.map((m) => ({
+              key: m.key,
+              label: m.label,
+              numericValue: m.value,
+              accent: m.accent,
+              onPress: m.onPress,
+            }))}
+          />
         </View>
-      </Card>
+        </Card>
+      </View>
 
       {/* 2. Pure 2x2 Teaching Asset Grid (Zero Settings Mixed In!) */}
       <View style={{ gap: spacing.xs }}>

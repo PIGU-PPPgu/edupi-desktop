@@ -56,6 +56,11 @@ import { ChatMessageBubble } from '@/components/ChatMessageBubble';
 import { ChatSkillPickerSheet } from '@/components/ChatSkillPickerSheet';
 import { ChinaConnectorsSheet } from '@/components/ChinaConnectorsSheet';
 import { HarnessSkillsMcpSheet } from '@/components/HarnessSkillsMcpSheet';
+import {
+  PiPlanetEmblemPerch,
+  PiPlanetFooterWave,
+  PiPlanetHeaderStage,
+} from '@/components/PiPlanetDecor';
 import { RealtimeCallModal } from '@/components/RealtimeCallModal';
 import { VoiceCallModal } from '@/components/VoiceCallModal';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
@@ -342,7 +347,7 @@ function isImageDocument(name: string, mime?: string | null): boolean {
 }
 
 export default function ChatModalScreen() {
-  const { colors, radii, spacing, typography } = useTheme();
+  const { colors, isPiPlanet, radii, shadows, spacing, typography } = useTheme();
   const reducedMotion = useReducedMotion();
   const { showToast } = useToast();
   const { workspaceId } = useSession();
@@ -2312,13 +2317,17 @@ export default function ChatModalScreen() {
             }
           }}
           contentContainerStyle={{
-            paddingTop: spacing.md,
+            paddingTop: isPiPlanet && !loading && messages.length === 0 ? 4 : spacing.md,
             paddingHorizontal: spacing.md,
-            paddingBottom: spacing.xl,
+            paddingBottom:
+              isPiPlanet && !loading && messages.length === 0
+                ? Math.max(150, insets.bottom + 136)
+                : spacing.xl,
             gap: spacing.md,
             flexGrow: 1,
           }}>
         {/* Live Runtime Target & Harness Status Strip (slimmed in active chats to maximize viewport) */}
+        {!(isPiPlanet && !loading && messages.length === 0) ? (
         <View style={styles.statusRow}>
           <Pressable
             accessibilityRole="button"
@@ -2371,27 +2380,239 @@ export default function ChatModalScreen() {
             <Pill label={`任务：${linkedTaskTitle}`} tone="neutral" icon="link" />
           ) : null}
         </View>
+        ) : null}
 
         {loading ? (
           <View style={styles.centerBlock}>
             <DissolveOrb variant="pi" state="thinking" size={116} dots={80} />
           </View>
+        ) : messages.length === 0 && isPiPlanet ? (
+          <View style={styles.piEmptyWrap}>
+            <PiPlanetHeaderStage />
+
+            <Text style={[styles.piHeroTitle, { color: colors.text }]}>
+              EduPi，小派帮你
+            </Text>
+
+            {/* 4 Clean Mode Pills */}
+            <View style={styles.piModeChipGrid}>
+              {EDITORIAL_STARTER_DECK.map((card) => (
+                <Pressable
+                  key={card.id}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    triggerLightHaptic();
+                    if (card.route) {
+                      router.push(card.route as Href);
+                    } else if (card.prompt) {
+                      setDraft(card.prompt);
+                      inputRef.current?.focus();
+                    }
+                  }}
+                  style={({ pressed }) => [
+                    styles.piModeChip,
+                    {
+                      backgroundColor: pressed ? colors.accentSoft : colors.surfaceSoft,
+                      borderColor: colors.border,
+                      borderRadius: radii.pill,
+                    },
+                  ]}>
+                  <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                    {card.title.replace(/^40 分钟|^全网免登录|^高情商/, '').trim() || card.title}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            {/* Center-Stage Real Interactive Composer with Perched Pop-Doodle π Emblem */}
+            <View style={styles.piComposerAnchor}>
+              <PiPlanetEmblemPerch variant="plane" size={52} right={16} />
+              <View
+                style={[
+                  styles.piComposerCard,
+                  shadows.md,
+                  {
+                    backgroundColor: colors.surface,
+                    borderColor: hasComposerContent || sending ? colors.accentBorder : colors.border,
+                  },
+                ]}>
+                {attachments.length > 0 ? (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={[styles.attachStrip, { paddingHorizontal: 14, paddingTop: 10 }]}>
+                    {attachments.map((att) => (
+                      <View
+                        key={att.id}
+                        style={[
+                          styles.attachChip,
+                          { backgroundColor: colors.surfaceSoft, borderColor: colors.border },
+                        ]}>
+                        <SymbolIcon
+                          name={att.kind === 'image' ? 'photo' : 'doc.text'}
+                          size={13}
+                          color={colors.accent}
+                        />
+                        <Text
+                          numberOfLines={1}
+                          style={[typography.caption1, { color: colors.text, maxWidth: 140 }]}>
+                          {att.name}
+                        </Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          hitSlop={6}
+                          onPress={() => setAttachments((prev) => prev.filter((x) => x.id !== att.id))}>
+                          <SymbolIcon name="xmark" size={10} color={colors.textDim} />
+                        </Pressable>
+                      </View>
+                    ))}
+                  </ScrollView>
+                ) : null}
+
+                <TextInput
+                  ref={inputRef}
+                  value={draft}
+                  onChangeText={setDraft}
+                  placeholder={
+                    linkedTaskTitle
+                      ? `围绕「${linkedTaskTitle}」继续提问…`
+                      : '今天教学想准备什么？'
+                  }
+                  placeholderTextColor={colors.textDim}
+                  multiline
+                  style={[typography.body, styles.piComposerInput, { color: colors.text }]}
+                />
+
+                {/* Scheme C Signature Periwinkle-Lavender Action Footer Bar */}
+                <View
+                  style={[
+                    styles.piComposerTray,
+                    {
+                      backgroundColor: colors.surfaceSoft,
+                      borderTopColor: colors.separator,
+                    },
+                  ]}>
+                  <View style={styles.piTrayGroup}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="导入照片或文件"
+                      hitSlop={6}
+                      onPress={() => {
+                        triggerLightHaptic();
+                        setAttachMenuOpen(true);
+                      }}
+                      style={({ pressed }) => [
+                        styles.piTrayIconBtn,
+                        { opacity: pressed ? 0.65 : 1 },
+                      ]}>
+                      <SymbolIcon name="plus" size={16} color={colors.textMuted} weight="semibold" />
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="调用教学技能"
+                      hitSlop={6}
+                      onPress={() => {
+                        triggerLightHaptic();
+                        setSkillPickerOpen(true);
+                      }}
+                      style={({ pressed }) => [
+                        styles.piTrayTagBtn,
+                        {
+                          backgroundColor: colors.surface,
+                          borderColor: colors.border,
+                          opacity: pressed ? 0.72 : 1,
+                        },
+                      ]}>
+                      <SymbolIcon name="sparkles" size={11} color={colors.accent} weight="semibold" />
+                      <Text style={[typography.caption2, { color: colors.textMuted, fontWeight: '600' }]}>
+                        教学技能
+                      </Text>
+                    </Pressable>
+                  </View>
+
+                  <View style={styles.piTrayGroup}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={voiceRecorderState.isRecording ? '停止语音输入' : '语音输入'}
+                      disabled={voiceProcessing}
+                      hitSlop={6}
+                      onPress={() => void handleToggleComposerVoice()}
+                      style={({ pressed }) => [
+                        styles.piTrayIconBtn,
+                        { opacity: pressed ? 0.65 : 1 },
+                      ]}>
+                      <SymbolIcon
+                        name={voiceRecorderState.isRecording ? 'stop.fill' : 'mic.fill'}
+                        size={16}
+                        color={voiceRecorderState.isRecording ? colors.danger : colors.textMuted}
+                        weight="semibold"
+                      />
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="发送"
+                      disabled={!hasComposerContent || sending || parsingAttachment}
+                      onPress={() => void handlePrimarySend()}
+                      style={({ pressed }) => [
+                        styles.piSendCircle,
+                        {
+                          backgroundColor:
+                            hasComposerContent && !parsingAttachment
+                              ? colors.accent
+                              : colors.accentBorder,
+                          opacity: pressed ? 0.8 : 1,
+                        },
+                      ]}>
+                      <SymbolIcon name="paperplane.fill" size={13} color="#FFFFFF" weight="semibold" />
+                    </Pressable>
+                  </View>
+                </View>
+              </View>
+            </View>
+
+            {/* 3 Crisp Rounded Suggestion Pills with Trailing ↗ */}
+            <View style={styles.piPromptList}>
+              {(wslh.linked ? WSLH_STARTER_PROMPTS.slice(0, 3) : STARTER_PROMPTS.slice(0, 3)).map(
+                (prompt) => (
+                  <Pressable
+                    key={prompt}
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      void handlePrimarySend(prompt);
+                    }}
+                    style={({ pressed }) => [
+                      styles.piPromptPill,
+                      {
+                        backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                        borderColor: colors.border,
+                        borderRadius: radii.pill,
+                      },
+                    ]}>
+                    <Text
+                      numberOfLines={1}
+                      style={[typography.caption1, { color: colors.text, fontWeight: '500', flexShrink: 1 }]}>
+                      {prompt}
+                    </Text>
+                    <SymbolIcon name="arrow.up.right" size={11} color={colors.textMuted} weight="semibold" />
+                  </Pressable>
+                ),
+              )}
+            </View>
+          </View>
         ) : messages.length === 0 ? (
-          <View style={{ gap: spacing.xl, marginTop: 4 }}>
+          <View style={{ gap: spacing.lg, marginTop: 4 }}>
             <View style={styles.heroCentered}>
               <DissolveOrb
                 variant="pi"
                 state={runtime.desktop_online || runtime.cloud_online ? 'idle' : 'searching'}
-                size={120}
-                dots={84}
+                size={96}
+                dots={72}
                 interactive
               />
               <View style={styles.heroTextCentered}>
                 <Text style={[typography.title2, { color: colors.text, textAlign: 'center' }]}>
                   有什么教学或班务需要帮忙？
-                </Text>
-                <Text style={[typography.caption1, { color: colors.textMuted, textAlign: 'center' }]}>
-                  点下方卡片直接起手，或直接语音/打字告诉我
                 </Text>
               </View>
             </View>
@@ -2477,7 +2698,7 @@ export default function ChatModalScreen() {
             <View style={{ gap: spacing.xs }}>
               <SectionHeader title="常用指令" />
               <GroupedList variant="flat">
-                {(wslh.linked ? [...WSLH_STARTER_PROMPTS, ...STARTER_PROMPTS.slice(0, 1)] : STARTER_PROMPTS).map(
+                {(wslh.linked ? WSLH_STARTER_PROMPTS.slice(0, 2) : STARTER_PROMPTS.slice(0, 2)).map(
                   (prompt) => (
                     <Row
                       key={prompt}
@@ -2533,6 +2754,16 @@ export default function ChatModalScreen() {
           </View>
         )}
         </ScrollView>
+
+        {isPiPlanet && !loading && messages.length === 0 ? (
+          <PiPlanetFooterWave
+            visible={keyboardOverlap === 0}
+            style={[
+              styles.piPinnedFooterWave,
+              { bottom: Math.max(0, insets.bottom - 10) },
+            ]}
+          />
+        ) : null}
 
         {showScrollBottomBtn ? (
           <Pressable
@@ -2614,6 +2845,7 @@ export default function ChatModalScreen() {
       ) : null}
 
       {/* Composer Dock — Mathematically Positioned Above Keyboard via useKeyboardOverlap */}
+      {!(isPiPlanet && !loading && messages.length === 0) ? (
       <View
         style={[
           styles.composerWrap,
@@ -2657,7 +2889,7 @@ export default function ChatModalScreen() {
           </ScrollView>
         ) : null}
 
-        {/* Collapsible LeiBox Reasoning Effort Slider */}
+        {/* Collapsible LeiBox Reasoning Effort Slider + Thinking Visibility Toggle */}
         {thinkingSliderOpen ? (
           <View
             style={[
@@ -2666,12 +2898,33 @@ export default function ChatModalScreen() {
                 backgroundColor: colors.surface,
                 borderColor: colors.separator,
                 borderRadius: radii.md,
+                gap: 8,
               },
             ]}>
             <ReasoningEffortSlider
               value={thinkingLevel}
               onChange={(next) => void handleSelectThinking(next)}
             />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="切换思考过程显示或隐藏"
+              onPress={handleToggleThinkingDisplay}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                paddingTop: 6,
+                borderTopWidth: StyleSheet.hairlineWidth,
+                borderTopColor: colors.separator,
+              }}>
+              <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '500' }]}>
+                回复中展示思考过程条
+              </Text>
+              <Pill
+                label={thinkingDisplayMode === 'show' ? '已展示' : '已隐藏'}
+                tone={thinkingDisplayMode === 'show' ? 'accent' : 'neutral'}
+              />
+            </Pressable>
           </View>
         ) : null}
 
@@ -2778,36 +3031,6 @@ export default function ChatModalScreen() {
               />
             </Pressable>
           </View>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="切换思考过程显示或隐藏"
-            onPress={handleToggleThinkingDisplay}
-            style={[
-              styles.metaChip,
-              {
-                backgroundColor:
-                  thinkingDisplayMode === 'hide' ? colors.surfaceSoft : colors.surface,
-                borderColor:
-                  thinkingDisplayMode === 'hide' ? colors.border : colors.borderStrong,
-              },
-            ]}>
-            <SymbolIcon
-              name={thinkingDisplayMode === 'show' ? 'eye' : 'eye.slash'}
-              size={11}
-              color={thinkingDisplayMode === 'show' ? colors.text : colors.textDim}
-            />
-            <Text
-              style={[
-                typography.caption1,
-                {
-                  color: thinkingDisplayMode === 'show' ? colors.text : colors.textDim,
-                  fontWeight: '500',
-                },
-              ]}>
-              {thinkingDisplayMode === 'show' ? '思考条' : '已藏'}
-            </Text>
-          </Pressable>
 
           <Pressable
             accessibilityRole="button"
@@ -3027,6 +3250,7 @@ export default function ChatModalScreen() {
             )}
           </View>
       </View>
+      ) : null}
 
       {/* Attach Photo / File Sheet */}
       <Sheet
@@ -3867,5 +4091,101 @@ const styles = StyleSheet.create({
     height: 30,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  piEmptyWrap: {
+    gap: 14,
+  },
+  piHeroTitle: {
+    fontSize: 26,
+    fontWeight: '800',
+    letterSpacing: -0.4,
+    textAlign: 'center',
+    marginTop: -6,
+  },
+  piModeChipGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    alignSelf: 'center',
+    maxWidth: 214,
+    gap: 8,
+  },
+  piModeChip: {
+    paddingHorizontal: 15,
+    paddingVertical: 7,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  piComposerAnchor: {
+    position: 'relative',
+    marginTop: 18,
+  },
+  piComposerCard: {
+    borderRadius: 22,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  piComposerInput: {
+    minHeight: 72,
+    maxHeight: 140,
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 10,
+    textAlignVertical: 'top',
+  },
+  piComposerTray: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  piTrayGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  piTrayIconBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  piTrayTagBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  piSendCircle: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  piPromptList: {
+    alignItems: 'flex-start',
+    gap: 8,
+    marginTop: 4,
+  },
+  piPromptPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: '100%',
+  },
+  piPinnedFooterWave: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    zIndex: 0,
   },
 });

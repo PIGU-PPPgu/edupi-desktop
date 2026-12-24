@@ -43,13 +43,13 @@ export function TodayProgressRing({
           triggerLightHaptic();
           onPressTasks?.();
         }}
-        style={styles.ringWrap}>
+        style={({ pressed }) => [styles.ringWrap, { opacity: pressed ? 0.78 : 1 }]}>
         <Svg width={size} height={size}>
           <Circle
             cx={size / 2}
             cy={size / 2}
             r={r}
-            stroke={colors.border}
+            stroke={colors.track}
             strokeWidth={strokeWidth}
             fill="none"
           />
@@ -90,7 +90,7 @@ export function TodayProgressRing({
           triggerLightHaptic();
           onPressClasses?.();
         }}
-        style={styles.metaCol}>
+        style={({ pressed }) => [styles.metaCol, { opacity: pressed ? 0.78 : 1 }]}>
         <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
           今日教学进度
         </Text>
@@ -118,7 +118,7 @@ export function TodayProgressRing({
                         ? colors.success
                         : active
                           ? colors.accent
-                          : colors.borderStrong,
+                          : colors.track,
                     },
                   ]}
                 />

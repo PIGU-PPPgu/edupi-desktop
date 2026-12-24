@@ -209,6 +209,33 @@ export function validateSafeExternalHttpsUrl(rawUrl: string, label = "API 地址
 }
 
 /**
+ * Validates a user-supplied external WSS endpoint (Custom Realtime Voice WebSocket URL).
+ * Blocks plaintext ws://, http(s)://, embedded credentials, localhost, Docker/internal hostnames, and private/reserved IPs.
+ */
+export function validateSafeExternalWssUrl(rawUrl: string, label = "实时语音 WebSocket 地址"): string {
+  const trimmed = String(rawUrl || "").trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`${label}格式无效`);
+  }
+  if (parsed.protocol !== "wss:") {
+    throw new Error(`${label}仅支持 WSS 加密地址（wss://...）`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(`${label}不允许包含内嵌认证信息`);
+  }
+  if (isBlockedHostname(parsed.hostname)) {
+    throw new Error(`${label}不允许指向本机、内网或保留地址`);
+  }
+  if (!parsed.search && parsed.pathname.length > 1 && parsed.pathname.endsWith("/")) {
+    parsed.pathname = parsed.pathname.replace(/\/+$/u, "");
+  }
+  return parsed.toString();
+}
+
+/**
  * Resolves A/AAAA DNS records when running in Deno and rejects hosts that resolve to private/reserved IPs.
  */
 export async function assertHostnameResolvesPublic(hostname: string, label = "API 地址"): Promise<void> {

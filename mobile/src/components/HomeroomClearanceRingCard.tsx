@@ -5,6 +5,7 @@ import Svg, { Circle } from 'react-native-svg';
 
 import { useTheme } from '@/theme';
 import { SymbolIcon, triggerLightHaptic } from '@/ui';
+import { PiPlanetMiniEmblem } from '@/components/PiPlanetDecor';
 import type {
   HomeroomClearanceKey,
   HomeroomDailyClearance,
@@ -19,7 +20,7 @@ export function HomeroomClearanceRingCard({
   clearance,
   onPressItem,
 }: HomeroomClearanceRingCardProps) {
-  const { colors, radii, typography } = useTheme();
+  const { colors, isPiPlanet, radii, shadows, typography } = useTheme();
   const size = 46;
   const strokeWidth = 4;
   const r = (size - strokeWidth) / 2;
@@ -30,6 +31,7 @@ export function HomeroomClearanceRingCard({
     <View
       style={[
         styles.card,
+        shadows.sm,
         {
           backgroundColor: colors.surface,
           borderColor: clearance.allClear ? colors.success : colors.border,
@@ -43,7 +45,7 @@ export function HomeroomClearanceRingCard({
               cx={size / 2}
               cy={size / 2}
               r={r}
-              stroke={colors.surfaceSoft}
+              stroke={colors.track}
               strokeWidth={strokeWidth}
               fill="none"
             />
@@ -86,6 +88,9 @@ export function HomeroomClearanceRingCard({
               : '轻点下方未完成胶囊，直达对应处理界面'}
           </Text>
         </View>
+        {isPiPlanet && clearance.allClear ? (
+          <PiPlanetMiniEmblem variant="badge" size={34} />
+        ) : null}
       </View>
 
       <View style={styles.grid}>
@@ -108,6 +113,7 @@ export function HomeroomClearanceRingCard({
                     : colors.canvas,
                 borderColor: item.done ? colors.separator : colors.accentBorder,
                 borderRadius: radii.md,
+                transform: [{ scale: pressed ? 0.97 : 1 }],
               },
             ]}>
             <SymbolIcon

@@ -593,11 +593,16 @@ export default function ScheduleScreen() {
           </View>
 
           {activeTempOverrides.length > 0 ? (
-            <Card variant="soft" padding="sm">
-              <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
-                本周有 {activeTempOverrides.length} 项临时调课生效（下周一 {tempOverridesQuery.data?.next_reset_date ?? ''} 自动复原）
-              </Text>
-              <Text style={[typography.caption2, { color: colors.textMuted, marginTop: 2 }]} numberOfLines={2}>
+            <Card variant="tinted" padding="sm">
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700', flex: 1 }]}>
+                  本周生效 {activeTempOverrides.length} 项临时调课
+                </Text>
+                {tempOverridesQuery.data?.next_reset_date ? (
+                  <Pill label={`${tempOverridesQuery.data.next_reset_date} 复原`} tone="accent" />
+                ) : null}
+              </View>
+              <Text style={[typography.caption2, { color: colors.textMuted, marginTop: 4 }]} numberOfLines={2}>
                 {activeTempOverrides.map((ov) => ov.description || `周${ov.day_of_week}第${ov.period}节`).join('；')}
               </Text>
             </Card>

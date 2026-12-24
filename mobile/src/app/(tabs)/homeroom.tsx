@@ -50,6 +50,7 @@ import { useWorkspaceUiConfig } from '@/state/workspaceUiConfig';
 import { useWslhSession } from '@/state/wslhSession';
 import type { HomeroomQuickTileId } from '@/api/workspaceUiConfig';
 import { useTheme } from '@/theme';
+import { PiPlanetEmblemPerch } from '@/components/PiPlanetDecor';
 import { setTabBadgeCount } from '@/utils/tabScrollToTop';
 import { computeHomeroomDailyClearance } from '@/utils/homeroomCloseoutMetrics';
 import { patchEduPiWidgetSnapshot } from '@/utils/queryCachePersist';
@@ -61,7 +62,6 @@ import {
   GroupedList,
   IconButton,
   Pill,
-  RollingNumber,
   Row,
   Screen,
   SectionHeader,
@@ -75,7 +75,7 @@ import { subscribeAppControlEvents } from '@/state/appControl';
 import { getTodayIso } from '@/utils/date';
 
 export default function HomeroomScreen() {
-  const { colors, radii, spacing, typography } = useTheme();
+  const { colors, isPiPlanet, radii, spacing, typography } = useTheme();
   const reducedMotion = useReducedMotion();
   const { showToast } = useToast();
   const router = useRouter();
@@ -118,6 +118,7 @@ export default function HomeroomScreen() {
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [weeklyDigestOpen, setWeeklyDigestOpen] = useState(false);
   const [showExtraHomeroomTools, setShowExtraHomeroomTools] = useState(false);
+  const [quickCloseExpanded, setQuickCloseExpanded] = useState(false);
   const [submittingNativeAtt, setSubmittingNativeAtt] = useState(false);
   const [syncingWslhBridge, setSyncingWslhBridge] = useState(false);
 
@@ -496,7 +497,11 @@ export default function HomeroomScreen() {
               ) : null}
 
               {/* #1 Clear Homeroom Focal Hero Card */}
-              <Card variant="elevated" padding="md">
+              <View style={{ position: 'relative', paddingTop: isPiPlanet ? 28 : 0 }}>
+                {isPiPlanet ? (
+                  <PiPlanetEmblemPerch variant="badge" size={46} right={14} topOffset={0} />
+                ) : null}
+                <Card variant="elevated" padding="md" radius="xl">
                 <View style={{ gap: 10 }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                     <Pill label={homeroomFocal.badge} tone="accent" />
@@ -520,9 +525,10 @@ export default function HomeroomScreen() {
                     }}
                   />
                 </View>
-              </Card>
+                </Card>
+              </View>
 
-              {/* M116: Daily 4-Item Clearance Ring Card */}
+              {/* M116: Daily 4-Item Clearance Ring Card (Single KPI & Clearance Hub — removes duplicate status strip) */}
               <HomeroomClearanceRingCard
                 clearance={dailyClearance}
                 onPressItem={(id) => {
@@ -545,96 +551,72 @@ export default function HomeroomScreen() {
                 }}
               />
 
+              {/* Progressive Disclosure for Quick-Close Workbench so Top Tiles surface above the fold */}
               {proactivePrefs.showQuickCloseCard !== false ? (
-                <HomeroomQuickCloseCard
-                  roleConfig={classRole.config}
-                  capabilities={classRole.capabilities}
-                  onOpenRolePicker={() => setRoleSheetOpen(true)}
-                  onOpenAttendance={() => setAttendanceOpen(true)}
-                  onOpenHomework={() => setHomeworkOpen(true)}
-                  onOpenDuty={() =>
-                    router.push({
-                      pathname: '/classroom-studio',
-                      params: {
-                        tab: 'duty',
-                        ...(wslh.activeClassName ? { className: wslh.activeClassName } : {}),
+                <View style={{ gap: spacing.xs }}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={quickCloseExpanded ? '收起一键闭环工作条' : '展开一键闭环工作条'}
+                    onPress={() => {
+                      triggerLightHaptic();
+                      configureSpringLayout(reducedMotion, 220);
+                      setQuickCloseExpanded((prev) => !prev);
+                    }}
+                    style={({ pressed }) => [
+                      styles.quickCloseToggle,
+                      {
+                        backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                        borderColor: quickCloseExpanded ? colors.accentBorder : colors.border,
+                        borderRadius: radii.md,
                       },
-                    } as unknown as Href)
-                  }
-                  onOpenBehavior={() => setBehaviorOpen(true)}
-                  onOpenQuickNote={() => setQuickNoteOpen(true)}
-                  onOpenTeachingNotes={() => setTeachingNotesOpen(true)}
-                  onOpenWorkspaceHomeroom={() => setCareRadarOpen(true)}
-                  onOpenAiPrompt={(prompt) =>
-                    router.push({ pathname: '/chat', params: { prompt } } as unknown as Href)
-                  }
-                />
-              ) : null}
+                    ]}>
+                    <SymbolIcon
+                      name="bolt.circle.fill"
+                      size={15}
+                      color={quickCloseExpanded ? colors.accent : colors.textMuted}
+                    />
+                    <Text
+                      numberOfLines={1}
+                      style={[typography.caption1, { color: colors.text, fontWeight: '600', flex: 1 }]}>
+                      {canManageHomeroom ? '晨间 / 放学一键闭环台' : '课堂 3 步快捷检查'}
+                    </Text>
+                    <Text style={[typography.caption2, { color: colors.textMuted }]}>
+                      {quickCloseExpanded ? '收起' : '展开快捷动作'}
+                    </Text>
+                    <SymbolIcon
+                      name={quickCloseExpanded ? 'chevron.up' : 'chevron.down'}
+                      size={11}
+                      color={colors.textDim}
+                    />
+                  </Pressable>
 
-              {/* Compact Live Status Strip */}
-              <View
-                style={[
-                  styles.metricRow,
-                  { backgroundColor: colors.surfaceSoft, borderRadius: radii.md },
-                ]}>
-                {canManageHomeroom ? (
-                  <>
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => setAttendanceOpen(true)}
-                      style={styles.metricCell}>
-                      <RollingNumber
-                        value={dashQuery.data?.absentToday ?? 0}
-                        lineHeight={24}
-                        style={{
-                          ...typography.title2,
-                          color: (dashQuery.data?.absentToday ?? 0) > 0 ? colors.accent : colors.text,
-                          fontWeight: '700',
-                        }}
-                      />
-                      <Text style={[typography.caption1, { color: colors.textMuted }]}>今日缺勤</Text>
-                    </Pressable>
-                    <View style={[styles.divider, { backgroundColor: colors.separator }]} />
-                  </>
-                ) : null}
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    triggerLightHaptic();
-                    setCareRadarOpen(true);
-                  }}
-                  style={styles.metricCell}>
-                  <RollingNumber
-                    value={(dashQuery.data?.openFollowups ?? 0) + activeRisksCount}
-                    lineHeight={24}
-                    style={{
-                      ...typography.title2,
-                      color: activeRisksCount > 0 ? colors.accent : colors.text,
-                      fontWeight: '700',
-                    }}
-                  />
-                  <Text style={[typography.caption1, { color: colors.textMuted }]}>风险与跟进</Text>
-                </Pressable>
-                <View style={[styles.divider, { backgroundColor: colors.separator }]} />
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    setShopInitialTab('orders');
-                    setShopOpen(true);
-                  }}
-                  style={styles.metricCell}>
-                  <RollingNumber
-                    value={shopQuery.data?.pendingOrders ?? 0}
-                    lineHeight={24}
-                    style={{
-                      ...typography.title2,
-                      color: (shopQuery.data?.pendingOrders ?? 0) > 0 ? colors.accent : colors.text,
-                      fontWeight: '700',
-                    }}
-                  />
-                  <Text style={[typography.caption1, { color: colors.textMuted }]}>待核销奖品</Text>
-                </Pressable>
-              </View>
+                  {quickCloseExpanded ? (
+                    <HomeroomQuickCloseCard
+                      roleConfig={classRole.config}
+                      capabilities={classRole.capabilities}
+                      onOpenRolePicker={() => setRoleSheetOpen(true)}
+                      onOpenAttendance={() => setAttendanceOpen(true)}
+                      onOpenHomework={() => setHomeworkOpen(true)}
+                      onOpenDuty={() =>
+                        router.push({
+                          pathname: '/classroom-studio',
+                          params: {
+                            tab: 'duty',
+                            ...(wslh.activeClassName ? { className: wslh.activeClassName } : {}),
+                          },
+                        } as unknown as Href)
+                      }
+                      onOpenBehavior={() => setBehaviorOpen(true)}
+                      onOpenQuickNote={() => setQuickNoteOpen(true)}
+                      onOpenTeachingNotes={() => setTeachingNotesOpen(true)}
+                      onOpenWorkspaceHomeroom={() => setCareRadarOpen(true)}
+                      onOpenAiPrompt={(prompt) =>
+                        router.push({ pathname: '/chat', params: { prompt } } as unknown as Href)
+                      }
+                    />
+                  ) : null}
+                </View>
+              ) : null}
             </View>
 
             {/* Group 1: Customizable Quick Tile Grid (per-workspace sandbox config) */}
@@ -1167,7 +1149,7 @@ export default function HomeroomScreen() {
                 <Pill label="EduPi 原生班务" tone="accent" size="sm" />
               </View>
 
-              <Card variant="elevated" padding="lg">
+              <Card variant="elevated" padding="lg" radius="xl">
                 <View style={{ gap: spacing.md }}>
                   <View style={styles.focalHeaderRow}>
                     <Pill
@@ -1552,5 +1534,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
+  },
+  quickCloseToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: StyleSheet.hairlineWidth,
   },
 });

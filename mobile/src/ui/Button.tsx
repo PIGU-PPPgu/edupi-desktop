@@ -44,10 +44,10 @@ export function Button({
   style,
   accessibilityLabel,
 }: ButtonProps) {
-  const { colors, radii, typography } = useTheme();
+  const { colors, motion, radii, shadows, typography } = useTheme();
   const isDisabled = disabled || loading;
   const { animatedStyle, pressHandlers } = usePressFeedback({
-    scale: 0.97,
+    scale: motion.pressScale,
     disabled: isDisabled,
   });
 
@@ -80,8 +80,11 @@ export function Button({
   }[variant];
 
   const minHeight = size === 'sm' ? 36 : size === 'lg' ? 48 : 44;
+  const hitSlop = size === 'sm' ? 4 : undefined;
   const paddingHorizontal = variant === 'plain' ? 8 : size === 'sm' ? 12 : 16;
   const textStyle = size === 'sm' ? typography.footnote : typography.headline;
+  const elevatedShadow =
+    variant === 'primary' || variant === 'accent' ? shadows.sm : undefined;
 
   return (
     <RNAnimated.View
@@ -96,6 +99,7 @@ export function Button({
         accessibilityRole="button"
         accessibilityLabel={accessibilityLabel || title}
         accessibilityState={{ disabled: isDisabled, busy: loading }}
+        hitSlop={hitSlop}
         disabled={isDisabled}
         onPress={() => {
           triggerLightHaptic();
@@ -114,6 +118,7 @@ export function Button({
             borderWidth: styleMap.border === 'transparent' ? 0 : StyleSheet.hairlineWidth,
             opacity: isDisabled ? 0.42 : 1,
           },
+          elevatedShadow,
         ]}>
         {loading ? (
           <ActivityIndicator size="small" color={styleMap.fg} />

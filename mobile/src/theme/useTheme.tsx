@@ -3,16 +3,21 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { Appearance, useColorScheme } from 'react-native';
 
 import {
+  darkChartPalette,
   darkPalette,
   type EduPiAccentPreset,
   type EduPiAppearancePreference,
+  type EduPiChartPalette,
   type EduPiPalette,
+  type EduPiShadows,
   fontFamilies,
   isValidAccentPreset,
+  lightChartPalette,
   lightPalette,
   motion,
   radii,
   resolvePaletteWithAccent,
+  resolveShadows,
   spacing,
   typography,
 } from './tokens';
@@ -25,6 +30,7 @@ import {
 const APPEARANCE_STORE_KEY = 'edupi_appearance_pref_v1';
 const ACCENT_STORE_KEY = 'edupi_accent_preset_v1';
 const FONT_SCALE_STORE_KEY = 'edupi_font_scale_preset_v1';
+const PI_PLANET_DEFAULT_MIGRATED_KEY = 'edupi_pi_planet_default_migrated_v1';
 
 // Module-level reactive bridge so AppControl (voice/text agent) can read & mutate theme instantly
 interface ThemePrefsState {
@@ -35,7 +41,7 @@ interface ThemePrefsState {
 
 let cachedThemePrefs: ThemePrefsState = {
   appearancePreference: 'system',
-  accentPreset: 'default',
+  accentPreset: 'pi_planet',
   fontScalePreset: 'standard',
 };
 let themeHydrated = false;
@@ -61,16 +67,26 @@ export async function hydrateThemePrefs(): Promise<ThemePrefsState> {
     SecureStore.getItemAsync(APPEARANCE_STORE_KEY).catch(() => null),
     SecureStore.getItemAsync(ACCENT_STORE_KEY).catch(() => null),
     SecureStore.getItemAsync(FONT_SCALE_STORE_KEY).catch(() => null),
+    SecureStore.getItemAsync(PI_PLANET_DEFAULT_MIGRATED_KEY).catch(() => null),
   ])
-    .then(([storedApp, storedAccent, storedFontScale]) => {
+    .then(([storedApp, storedAccent, storedFontScale, migratedPiPlanet]) => {
       if (themeMutationEpoch === startEpoch) {
         const nextApp: EduPiAppearancePreference =
           storedApp === 'light' || storedApp === 'dark' || storedApp === 'system'
             ? storedApp
             : cachedThemePrefs.appearancePreference;
-        const nextAccent: EduPiAccentPreset = isValidAccentPreset(storedAccent)
+        let nextAccent: EduPiAccentPreset = isValidAccentPreset(storedAccent)
           ? storedAccent
           : cachedThemePrefs.accentPreset;
+        // One-time upgrade for existing installs whose legacy default was stored as 'default'.
+        // Users can still switch back to 'default' (暖纸经典) afterward and it will be remembered.
+        if (!migratedPiPlanet) {
+          void SecureStore.setItemAsync(PI_PLANET_DEFAULT_MIGRATED_KEY, '1').catch(() => {});
+          if (!storedAccent || storedAccent === 'default') {
+            nextAccent = 'pi_planet';
+            void SecureStore.setItemAsync(ACCENT_STORE_KEY, 'pi_planet').catch(() => {});
+          }
+        }
         const nextFontScale: EduPiFontScalePreset = isValidFontScalePreset(storedFontScale)
           ? storedFontScale
           : cachedThemePrefs.fontScalePreset;
@@ -117,6 +133,7 @@ export function setAccentPresetGlobal(next: EduPiAccentPreset): void {
   themeHydrated = true;
   cachedThemePrefs = { ...cachedThemePrefs, accentPreset: next };
   emitThemePrefs();
+  void SecureStore.setItemAsync(PI_PLANET_DEFAULT_MIGRATED_KEY, '1').catch(() => {});
   void SecureStore.setItemAsync(ACCENT_STORE_KEY, next).catch(() => {});
 }
 
@@ -131,7 +148,11 @@ export function setFontScalePresetGlobal(next: EduPiFontScalePreset): void {
 
 export interface EduPiTheme {
   colors: EduPiPalette;
+  chartPalette: EduPiChartPalette;
+  shadows: EduPiShadows;
   isDark: boolean;
+  /** True when the playful Scheme C "π 星球" doodle skin is active */
+  isPiPlanet: boolean;
   appearancePreference: EduPiAppearancePreference;
   setAppearancePreference: (next: EduPiAppearancePreference) => void;
   accentPreset: EduPiAccentPreset;
@@ -157,7 +178,7 @@ interface AppearanceContextValue {
 const AppearanceContext = createContext<AppearanceContextValue>({
   appearancePreference: 'system',
   setAppearancePreference: () => {},
-  accentPreset: 'default',
+  accentPreset: 'pi_planet',
   setAccentPreset: () => {},
   fontScalePreset: 'standard',
   setFontScalePreset: () => {},
@@ -250,15 +271,27 @@ export function useTheme(): EduPiTheme {
     [accentPreset, isDark],
   );
 
+  const chartPalette = isDark ? darkChartPalette : lightChartPalette;
+
+  const shadows = useMemo(
+    () => resolveShadows(isDark, colors.shadowColor),
+    [colors.shadowColor, isDark],
+  );
+
   const scaledTypography = useMemo(
     () => resolveScaledTypography(typography, fontScalePreset),
     [fontScalePreset],
   );
 
+  const isPiPlanet = accentPreset === 'pi_planet';
+
   return useMemo(
     () => ({
       colors,
+      chartPalette,
+      shadows,
       isDark,
+      isPiPlanet,
       appearancePreference,
       setAppearancePreference,
       accentPreset,
@@ -274,13 +307,16 @@ export function useTheme(): EduPiTheme {
     [
       accentPreset,
       appearancePreference,
+      chartPalette,
       colors,
       fontScalePreset,
       isDark,
+      isPiPlanet,
       scaledTypography,
       setAccentPreset,
       setAppearancePreference,
       setFontScalePreset,
+      shadows,
     ],
   );
 }

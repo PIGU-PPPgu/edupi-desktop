@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { testAiModelConfig } from '@/api';
+import { VoiceModelConfigSheet } from '@/components/VoiceModelConfigSheet';
+import { useBotPrefs } from '@/state/botPrefs';
 import { useAiModelConfigQuery, useSaveAiModelConfigMutation } from '@/state/queries';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
@@ -11,16 +13,19 @@ import {
   Pill,
   Sheet,
   SkeletonCard,
+  SymbolIcon,
   triggerErrorHaptic,
   triggerSelectionHaptic,
   triggerSuccessHaptic,
   useToast,
 } from '@/ui';
+import { formatRealtimeProviderBadge } from '@/utils/botCallState';
 
 interface AiModelConfigSheetProps {
   visible: boolean;
   onClose: () => void;
   onSaved?: () => void;
+  onOpenVoiceConfig?: () => void;
 }
 
 const PRESETS = [
@@ -68,12 +73,20 @@ const PRESETS = [
   },
 ] as const;
 
-export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigSheetProps) {
+export function AiModelConfigSheet({
+  visible,
+  onClose,
+  onSaved,
+  onOpenVoiceConfig,
+}: AiModelConfigSheetProps) {
   const { colors, radii, spacing, typography } = useTheme();
   const { workspaceId } = useSession();
   const { showToast } = useToast();
+  const botPrefs = useBotPrefs();
   const configQuery = useAiModelConfigQuery(visible);
   const saveMutation = useSaveAiModelConfigMutation();
+
+  const [voiceSheetOpen, setVoiceSheetOpen] = useState(false);
 
   const [draftProvider, setDraftProvider] = useState<string | null>(null);
   const [draftBaseUrl, setDraftBaseUrl] = useState<string | null>(null);
@@ -102,6 +115,14 @@ export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigS
   const modelId =
     draftModelId ?? savedForSelected?.model_id ?? (cfg?.provider === provider ? cfg?.model_id : undefined) ?? 'deepseek-flash';
   const extraPrompt = draftExtraPrompt ?? cfg?.system_prompt_extra ?? '';
+  const voiceRt = cfg?.voice_realtime;
+  const voiceJumpBadge = formatRealtimeProviderBadge(
+    voiceRt?.active_provider ?? botPrefs.provider,
+    {
+      label: voiceRt?.custom?.label ?? botPrefs.customLabel,
+      modelId: voiceRt?.custom?.model_id ?? botPrefs.customModelId,
+    },
+  );
 
   const handleClose = () => {
     setDraftProvider(null);
@@ -186,6 +207,7 @@ export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigS
   };
 
   return (
+    <>
     <Sheet
       visible={visible}
       title="云端 AI 模型配置"
@@ -358,9 +380,47 @@ export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigS
               />
             </View>
 
-            <View style={{ gap: 6 }}>
+            <View style={{ gap: 8 }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="配置实时语音双工模型"
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  if (onOpenVoiceConfig) {
+                    onOpenVoiceConfig();
+                  } else {
+                    setVoiceSheetOpen(true);
+                  }
+                }}
+                style={[
+                  styles.voiceJumpCard,
+                  {
+                    backgroundColor: colors.accentSoft,
+                    borderColor: colors.accent,
+                    borderRadius: radii.md,
+                  },
+                ]}>
+                <View style={[styles.voiceJumpIcon, { backgroundColor: colors.surface }]}>
+                  <SymbolIcon name="waveform" size={16} color={colors.accent} />
+                </View>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <View style={styles.statusHeader}>
+                    <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+                      实时语音双工模型
+                    </Text>
+                    <Pill label={voiceJumpBadge} tone="accent" />
+                  </View>
+                  <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                    切换内置引擎或自定义 WSS 双工模型、音色与一键测速
+                  </Text>
+                </View>
+                <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
+                  去配置 →
+                </Text>
+              </Pressable>
+
               <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '600' }]}>
-                实时语音与生图自带 Key（可选 · 填入后不限次使用）
+                内置语音与生图自带 Key（可选 · 填入后不限次使用）
               </Text>
               <TextInput
                 value={voiceQwenKey}
@@ -466,6 +526,10 @@ export function AiModelConfigSheet({ visible, onClose, onSaved }: AiModelConfigS
         </View>
       )}
     </Sheet>
+    {!onOpenVoiceConfig ? (
+      <VoiceModelConfigSheet visible={voiceSheetOpen} onClose={() => setVoiceSheetOpen(false)} />
+    ) : null}
+    </>
   );
 }
 
@@ -505,5 +569,20 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderWidth: StyleSheet.hairlineWidth,
+  },
+  voiceJumpCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  voiceJumpIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

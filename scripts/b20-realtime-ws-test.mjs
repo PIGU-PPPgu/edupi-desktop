@@ -41,14 +41,16 @@ async function asyncTest(name, fn) {
 
 console.log('=== 1. Build 20 Multi-Provider & Streaming Audio Unit Checks ===');
 
-test('botCallState exports 3 realtime providers (openai-mini, openai-pro, qwen) and per-provider voices', () => {
-  assert.equal(botCallMod.REALTIME_PROVIDERS_ZH.length, 3);
+test('botCallState exports 4 realtime providers (openai-mini, openai-pro, qwen, custom) and per-provider voices', () => {
+  assert.equal(botCallMod.REALTIME_PROVIDERS_ZH.length, 4);
   const ids = botCallMod.REALTIME_PROVIDERS_ZH.map((p) => p.id);
-  assert.deepEqual(ids, ['openai-mini', 'openai-pro', 'qwen']);
+  assert.deepEqual(ids, ['openai-mini', 'openai-pro', 'qwen', 'custom']);
   assert.equal(botCallMod.resolveVoiceForProvider('openai-mini', 'coral'), 'coral');
   assert.equal(botCallMod.resolveVoiceForProvider('openai-mini', 'longanqian'), 'coral');
   assert.equal(botCallMod.resolveVoiceForProvider('qwen', 'longanlingxi'), 'longanlingxi');
   assert.equal(botCallMod.resolveVoiceForProvider('qwen', 'coral'), 'longanqian');
+  assert.equal(botCallMod.resolveVoiceForProvider('custom', 'Cherry'), 'Cherry');
+  assert.equal(botCallMod.resolveVoiceForProvider('custom', 'MyCustomVoice'), 'MyCustomVoice');
   assert.equal(
     botCallMod.buildVoiceRelayWsUrl('https://edupi.intelliclass.online'),
     'wss://edupi.intelliclass.online/voice-realtime',

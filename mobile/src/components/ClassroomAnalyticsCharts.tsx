@@ -18,7 +18,7 @@ import Svg, { Circle, Line, Polygon, Polyline, Rect, Text as SvgText } from 'rea
 
 import type { ClassroomTeachingAnalysis } from '@/api';
 import { useTheme } from '@/theme';
-import { Card, Pill, SectionHeader, SymbolIcon, triggerLightHaptic } from '@/ui';
+import { Card, Pill, SectionHeader, SymbolIcon, triggerLightHaptic, triggerSelectionHaptic } from '@/ui';
 
 interface ClassroomAnalyticsChartsProps {
   analysis: ClassroomTeachingAnalysis | null | undefined;
@@ -41,6 +41,37 @@ function fmtMinSec(sec: number): string {
   if (m === 0) return `${r}秒`;
   return r > 0 ? `${m}分${r}秒` : `${m}分钟`;
 }
+
+function fmtTimestampFromMin(minFloat: number): string {
+  const totalSec = Math.max(0, Math.round(num(minFloat, 0) * 60));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+const RT_CH_QUADRANT_INFO = {
+  dialogue: {
+    label: '对话型',
+    rule: '0.3 < Rt < 0.7 且 Ch ≥ 0.4',
+    desc: '师生高频交替对话，互动转换节奏紧凑，利于思维碰撞。',
+  },
+  mixed: {
+    label: '混合型',
+    rule: '0.3 < Rt < 0.7 且 Ch < 0.4',
+    desc: '教师讲授与学生活动块状交替，兼顾知识传递与巩固。',
+  },
+  practice: {
+    label: '练习型',
+    rule: 'Rt ≤ 0.3',
+    desc: '以学生自主探究、演算或小组活动为主，教师侧重巡视引导。',
+  },
+  lecture: {
+    label: '讲授型',
+    rule: 'Rt ≥ 0.7',
+    desc: '以教师系统讲授为主导，适合概念导入或知识框架串讲。',
+  },
+} as const;
+type RtChQuadrantKey = keyof typeof RT_CH_QUADRANT_INFO;
 
 /** EduPi Editorial Proportional Stacked Segment Bar (replaces repetitive donuts) */
 function StackedSegmentTelemetry({
@@ -117,8 +148,12 @@ export function ClassroomAnalyticsCharts({
   isRescoring = false,
   activeStandardsCount = 0,
 }: ClassroomAnalyticsChartsProps) {
-  const { colors, isDark, radii, spacing, typography } = useTheme();
+  const { chartPalette, colors, isDark, isPiPlanet, radii, spacing, typography } = useTheme();
   const [expandedDims, setExpandedDims] = useState<Record<string, boolean>>({});
+  const [selectedPulseIdx, setSelectedPulseIdx] = useState<number | null>(null);
+  const [radarFocus, setRadarFocus] = useState<'both' | 'actual' | 'norm'>('both');
+  const [selectedAxisCode, setSelectedAxisCode] = useState<string | null>(null);
+  const [selectedQuadrant, setSelectedQuadrant] = useState<RtChQuadrantKey | null>(null);
 
   if (!analysis || (!analysis.time_distribution && !analysis.speech_metrics && !analysis.question_analysis)) {
     return (
@@ -168,16 +203,16 @@ export function ClassroomAnalyticsCharts({
   const stdEvals = analysis.standard_evaluations ?? [];
   const suggestions = analysis.interaction_suggestions ?? [];
 
-  // EduPi Original Warm-Paper Editorial Palette
-  const trackBg = isDark ? '#272A32' : '#EAE4D8';
-  const gridStroke = isDark ? '#3B3F4A' : '#D4CBB9';
-  const terracotta = isDark ? '#E07A5B' : '#C45A3B';
-  const pine = isDark ? '#4EA68E' : '#2E6F5E';
-  const slate = isDark ? '#6E90B8' : '#3D5A80';
-  const ochre = isDark ? '#DFAD55' : '#C68B2C';
-  const plum = isDark ? '#9B85BA' : '#6E5A8A';
-  const teal = isDark ? '#5FA3B3' : '#3A7D8C';
-  const warmGray = isDark ? '#8C887F' : '#6B655B';
+  // Unified theme chart palette (Pigou-aligned semantic series tokens)
+  const trackBg = chartPalette.track;
+  const gridStroke = chartPalette.grid;
+  const terracotta = chartPalette.terracotta;
+  const pine = chartPalette.pine;
+  const slate = chartPalette.slate;
+  const ochre = chartPalette.ochre;
+  const plum = chartPalette.plum;
+  const teal = chartPalette.teal;
+  const warmGray = chartPalette.warmGray;
 
   const maxSegEndMin = Math.max(
     0,
@@ -1161,49 +1196,164 @@ export function ClassroomAnalyticsCharts({
               </Text>
             ) : null}
 
-            {/* Editorial Stem-Dot Lollipop Timeline */}
-            {(qa.scatter_points?.length ?? 0) > 0 ? (
-              <View style={{ gap: 4 }}>
-                <Text style={[typography.caption1, { color: colors.text, fontWeight: '700' }]}>
-                  提问质量时间脉冲（0 ~ {totalMinLabel} 分钟）
-                </Text>
-                <Svg width="100%" height={134} viewBox="0 0 310 134">
-                  {[100, 75, 50, 25].map((scoreTick) => {
-                    const y = 14 + ((100 - scoreTick) / 100) * 94;
-                    return (
-                      <React.Fragment key={scoreTick}>
-                        <Line x1={30} y1={y} x2={298} y2={y} stroke={gridStroke} strokeDasharray="2 3" strokeWidth={0.9} />
-                        <SvgText x={24} y={y + 3} textAnchor="end" fontSize={9} fill={colors.textDim}>
-                          {scoreTick}
-                        </SvgText>
-                      </React.Fragment>
-                    );
-                  })}
-                  <Line x1={30} y1={108} x2={298} y2={108} stroke={gridStroke} strokeWidth={1.2} />
-                  {(qa.scatter_points ?? []).map((pt, idx) => {
-                    const ptMin = Math.min(totalMin, Math.max(0, num(pt.minute, 0)));
-                    const ptScore = Math.min(100, Math.max(0, num(pt.score, 0)));
-                    const cx = 34 + (ptMin / totalMin) * 260;
-                    const cy = 14 + ((100 - ptScore) / 100) * 94;
-                    const col = ptScore >= 80 ? pine : ptScore >= 65 ? slate : terracotta;
-                    return (
-                      <React.Fragment key={idx}>
-                        <Line x1={cx} y1={108} x2={cx} y2={cy} stroke={col} strokeWidth={1.6} opacity={0.45} />
-                        <Circle cx={cx} cy={cy} r={4.5} fill={col} />
-                        <Circle cx={cx} cy={cy} r={1.8} fill="#FFFFFF" />
-                      </React.Fragment>
-                    );
-                  })}
-                  <SvgText x={32} y={124} fontSize={9} fill={colors.textDim}>0分</SvgText>
-                  <SvgText x={164} y={124} textAnchor="middle" fontSize={9} fill={colors.textDim}>
-                    {Math.round(totalMinLabel / 2)}分
-                  </SvgText>
-                  <SvgText x={296} y={124} textAnchor="end" fontSize={9} fill={colors.textDim}>
-                    {totalMinLabel}分
-                  </SvgText>
-                </Svg>
-              </View>
-            ) : null}
+            {/* Interactive Editorial Stem-Dot Lollipop Timeline */}
+            {(qa.scatter_points?.length ?? 0) > 0 ? (() => {
+              const pts = qa.scatter_points ?? [];
+              const safePulseIdx =
+                selectedPulseIdx !== null && selectedPulseIdx >= 0 && selectedPulseIdx < pts.length
+                  ? selectedPulseIdx
+                  : null;
+              const selectedPt = safePulseIdx !== null ? pts[safePulseIdx] : null;
+              const selectedTimeLabel = selectedPt ? fmtTimestampFromMin(selectedPt.minute) : null;
+              return (
+                <View style={{ gap: 6 }}>
+                  <View style={styles.rowBetween}>
+                    <Text style={[typography.caption1, { color: colors.text, fontWeight: '700' }]}>
+                      提问质量时间脉冲（0 ~ {totalMinLabel} 分钟）
+                    </Text>
+                    <Text style={[typography.caption2, { color: colors.textDim }]}>
+                      {safePulseIdx !== null ? '再点节点复原' : '点节点看分值'}
+                    </Text>
+                  </View>
+                  <View style={styles.svgInteractiveHost}>
+                    <Svg width="100%" height={134} viewBox="0 0 310 134">
+                      {[100, 75, 50, 25].map((scoreTick) => {
+                        const y = 14 + ((100 - scoreTick) / 100) * 94;
+                        return (
+                          <React.Fragment key={scoreTick}>
+                            <Line x1={30} y1={y} x2={298} y2={y} stroke={gridStroke} strokeDasharray="2 3" strokeWidth={0.9} />
+                            <SvgText x={24} y={y + 3} textAnchor="end" fontSize={9} fill={colors.textDim}>
+                              {scoreTick}
+                            </SvgText>
+                          </React.Fragment>
+                        );
+                      })}
+                      <Line x1={30} y1={108} x2={298} y2={108} stroke={gridStroke} strokeWidth={1.2} />
+                      {pts.map((pt, idx) => {
+                        const ptMin = Math.min(totalMin, Math.max(0, num(pt.minute, 0)));
+                        const ptScore = Math.min(100, Math.max(0, num(pt.score, 0)));
+                        const cx = 34 + (ptMin / totalMin) * 260;
+                        const cy = 14 + ((100 - ptScore) / 100) * 94;
+                        const piPopPalette = isDark
+                          ? ['#A78BFA', '#2DD4BF', '#FACC15', '#FF6B9D', '#60A5FA']
+                          : ['#7A3BFF', '#2EC4B6', '#F5B700', '#FF5C8A', '#4B6BFF'];
+                        const col =
+                          isPiPlanet
+                            ? piPopPalette[idx % piPopPalette.length]
+                            : ptScore >= 80
+                              ? pine
+                              : ptScore >= 65
+                                ? slate
+                                : terracotta;
+                        const isSelected = safePulseIdx === idx;
+                        const dimmed = safePulseIdx !== null && !isSelected;
+                        return (
+                          <React.Fragment key={idx}>
+                            <Line
+                              x1={cx}
+                              y1={108}
+                              x2={cx}
+                              y2={cy}
+                              stroke={col}
+                              strokeWidth={isSelected ? 2.4 : 1.6}
+                              opacity={dimmed ? 0.2 : isSelected ? 0.85 : 0.48}
+                            />
+                            {isSelected ? (
+                              <Circle cx={cx} cy={cy} r={8.5} fill={col} opacity={0.22} />
+                            ) : null}
+                            <Circle
+                              cx={cx}
+                              cy={cy}
+                              r={isSelected ? 5.2 : 4.3}
+                              fill={col}
+                              opacity={dimmed ? 0.35 : 1}
+                            />
+                            <Circle
+                              cx={cx}
+                              cy={cy}
+                              r={isSelected ? 2.1 : 1.7}
+                              fill="#FFFFFF"
+                              opacity={dimmed ? 0.4 : 1}
+                            />
+                          </React.Fragment>
+                        );
+                      })}
+                      <SvgText x={32} y={124} fontSize={9} fill={colors.textDim}>0分</SvgText>
+                      <SvgText x={164} y={124} textAnchor="middle" fontSize={9} fill={colors.textDim}>
+                        {Math.round(totalMinLabel / 2)}分
+                      </SvgText>
+                      <SvgText x={296} y={124} textAnchor="end" fontSize={9} fill={colors.textDim}>
+                        {totalMinLabel}分
+                      </SvgText>
+                    </Svg>
+
+                    {/* Aligned touch targets for every question lollipop */}
+                    <View style={styles.pulseHitLayer} pointerEvents="box-none">
+                      {pts.map((pt, idx) => {
+                        const ptMin = Math.min(totalMin, Math.max(0, num(pt.minute, 0)));
+                        const leftPct = ((34 + (ptMin / totalMin) * 260) / 310) * 100;
+                        return (
+                          <Pressable
+                            key={`pulse-hit-${idx}`}
+                            accessibilityRole="button"
+                            accessibilityLabel={`查看第 ${idx + 1} 个提问，有效性 ${Math.round(num(pt.score, 0))} 分`}
+                            onPress={() => {
+                              triggerSelectionHaptic();
+                              setSelectedPulseIdx((prev) => (prev === idx ? null : idx));
+                            }}
+                            style={[styles.pulseHitCol, { left: `${Math.max(4, Math.min(92, leftPct - 4))}%` }]}
+                          />
+                        );
+                      })}
+                    </View>
+                  </View>
+
+                  {selectedPt && selectedTimeLabel ? (
+                    <View
+                      style={[
+                        styles.chartReadoutBar,
+                        {
+                          backgroundColor: colors.surfaceSoft,
+                          borderColor: colors.separator,
+                          borderRadius: radii.sm,
+                        },
+                      ]}>
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          typography.caption2,
+                          { color: colors.text, fontWeight: '600', flex: 1, fontVariant: ['tabular-nums'] },
+                        ]}>
+                        第 {(safePulseIdx ?? 0) + 1} 问 · {selectedTimeLabel} · 有效性{' '}
+                        {Math.round(num(selectedPt.score, 0))} 分
+                        {num(selectedPt.score, 0) >= 80
+                          ? '（高质量启发）'
+                          : num(selectedPt.score, 0) >= 65
+                            ? '（常规有效）'
+                            : '（建议追问深化）'}
+                      </Text>
+                      {onJumpToTimeLabel ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            triggerLightHaptic();
+                            onJumpToTimeLabel(selectedTimeLabel);
+                          }}
+                          style={[
+                            styles.timeChip,
+                            { backgroundColor: colors.accentSoft, borderRadius: radii.pill },
+                          ]}>
+                          <SymbolIcon name="play.fill" size={8} color={colors.accent} />
+                          <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
+                            跳播
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+              );
+            })() : null}
 
             {/* Bloom 6-Tier Editorial Micro-Grid + Low/High Meter */}
             {bloomTotal > 0 ? (
@@ -1304,28 +1454,57 @@ export function ClassroomAnalyticsCharts({
         </Card>
       ) : null}
 
-      {/* 7. Flanders 5-Dimension Benchmark Bars + Compact Editorial Polar Compass */}
-      {fl && flandersAxes.length === 5 ? (
+      {/* 7. Flanders 5-Dimension Benchmark Bars + Interactive Pigou Comparison-Radar Polar Compass */}
+      {fl && flandersAxes.length === 5 ? (() => {
+        const aboveCount = flandersAxes.filter((ax) => ax.val - ax.norm >= -0.05).length;
+        const weakestAxis = [...flandersAxes].sort(
+          (a, b) => (a.val - a.norm) / a.max - (b.val - b.norm) / b.max,
+        )[0];
+        const activeAxis = flandersAxes.find((ax) => ax.code === selectedAxisCode) ?? null;
+        return (
         <Card variant="surface" padding="md">
           <View style={{ gap: 12 }}>
             <View style={styles.rowBetween}>
               <Text style={[typography.headline, { color: colors.text }]}>弗兰德斯互动常模对比</Text>
-              <Pill label="5 维实测 vs 常模" tone="neutral" size="sm" />
+              <Pill
+                label={`达标 ${aboveCount}/5 维`}
+                tone={aboveCount >= 4 ? 'success' : 'neutral'}
+                size="sm"
+              />
             </View>
 
-            {/* Norm-Benchmark Comparison Rows */}
-            <View style={{ gap: 9 }}>
+            {/* Norm-Benchmark Comparison Rows (tap any row to highlight axis vertex on radar) */}
+            <View style={{ gap: 7 }}>
               {flandersAxes.map((ax) => {
                 const valPct = Math.max(4, Math.min(100, (ax.val / ax.max) * 100));
                 const normPct = Math.max(4, Math.min(98, (ax.norm / ax.max) * 100));
                 const delta = ax.val - ax.norm;
                 const aboveNorm = delta >= -0.05;
                 const barCol = aboveNorm ? pine : terracotta;
+                const isFocused = selectedAxisCode === ax.code;
                 return (
-                  <View key={ax.code} style={{ gap: 4 }}>
+                  <Pressable
+                    key={ax.code}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: isFocused }}
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      setSelectedAxisCode((prev) => (prev === ax.code ? null : ax.code));
+                    }}
+                    style={[
+                      styles.flandersAxisRow,
+                      isFocused && {
+                        backgroundColor: colors.surfaceSoft,
+                        borderColor: colors.accentBorder,
+                        borderRadius: radii.sm,
+                      },
+                    ]}>
                     <View style={styles.rowBetween}>
                       <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                        {ax.label} <Text style={{ color: colors.textDim }}>({ax.code})</Text>
+                        {ax.label}{' '}
+                        <Text style={{ color: isFocused ? colors.accent : colors.textDim }}>
+                          ({ax.code})
+                        </Text>
                       </Text>
                       <Text style={{ fontSize: 11.5, color: barCol, fontWeight: '700', fontVariant: ['tabular-nums'] }}>
                         {ax.fmt}{' '}
@@ -1351,12 +1530,12 @@ export function ClassroomAnalyticsCharts({
                         ]}
                       />
                     </View>
-                  </View>
+                  </Pressable>
                 );
               })}
             </View>
 
-            {/* Compact Editorial Polar Contour + Legend */}
+            {/* Interactive Polar Contour + Series Focus Toggles */}
             <View style={[styles.compassStrip, { backgroundColor: colors.surfaceSoft, borderRadius: radii.md }]}>
               <Svg width={164} height={140} viewBox="0 0 164 140">
                 {[0.5, 1.0].map((lvl) => (
@@ -1380,9 +1559,11 @@ export function ClassroomAnalyticsCharts({
                       return `${p.x.toFixed(1)},${p.y.toFixed(1)}`;
                     })
                     .join(' ')}
-                  fill="none"
+                  fill={radarFocus === 'norm' ? ochre : 'none'}
+                  fillOpacity={radarFocus === 'norm' ? 0.14 : 0}
                   stroke={ochre}
-                  strokeWidth={1.3}
+                  strokeWidth={radarFocus === 'norm' ? 2 : 1.3}
+                  strokeOpacity={radarFocus === 'actual' ? 0.28 : 1}
                   strokeDasharray="3 2.5"
                 />
                 <Polygon
@@ -1393,40 +1574,101 @@ export function ClassroomAnalyticsCharts({
                     })
                     .join(' ')}
                   fill={terracotta}
-                  fillOpacity={0.2}
+                  fillOpacity={radarFocus === 'norm' ? 0.06 : radarFocus === 'actual' ? 0.28 : 0.2}
                   stroke={terracotta}
-                  strokeWidth={1.8}
+                  strokeWidth={radarFocus === 'actual' ? 2.2 : 1.8}
+                  strokeOpacity={radarFocus === 'norm' ? 0.3 : 1}
                 />
                 {flandersAxes.map((ax, i) => {
+                  const pt = compassPt(i, ax.val / ax.max);
                   const lpPt = compassPt(i, 1.28, false);
+                  const isFocused = selectedAxisCode === ax.code;
                   return (
-                    <SvgText
-                      key={ax.code}
-                      x={lpPt.x}
-                      y={lpPt.y + 3}
-                      textAnchor="middle"
-                      fontSize={8.5}
-                      fontWeight="700"
-                      fill={colors.textMuted}>
-                      {ax.code}
-                    </SvgText>
+                    <React.Fragment key={ax.code}>
+                      {radarFocus !== 'norm' ? (
+                        <>
+                          {isFocused ? (
+                            <Circle cx={pt.x} cy={pt.y} r={6.5} fill={terracotta} opacity={0.24} />
+                          ) : null}
+                          <Circle
+                            cx={pt.x}
+                            cy={pt.y}
+                            r={isFocused ? 3.8 : 2.3}
+                            fill={terracotta}
+                            stroke="#FFFFFF"
+                            strokeWidth={1}
+                          />
+                        </>
+                      ) : null}
+                      <SvgText
+                        x={lpPt.x}
+                        y={lpPt.y + 3}
+                        textAnchor="middle"
+                        fontSize={8.5}
+                        fontWeight="700"
+                        fill={isFocused ? colors.accent : colors.textMuted}>
+                        {ax.code}
+                      </SvgText>
+                    </React.Fragment>
                   );
                 })}
               </Svg>
 
               <View style={{ flex: 1, gap: 6 }}>
-                <View style={styles.legendLeft}>
-                  <View style={[styles.legendSwatch, { backgroundColor: pine }]} />
-                  <Text style={[typography.caption2, { color: colors.textMuted }]}>实测达标/高于常模</Text>
-                </View>
-                <View style={styles.legendLeft}>
-                  <View style={[styles.legendSwatch, { backgroundColor: terracotta }]} />
-                  <Text style={[typography.caption2, { color: colors.textMuted }]}>低于常模待提升</Text>
-                </View>
-                <View style={styles.legendLeft}>
-                  <View style={[styles.legendSwatch, { backgroundColor: ochre }]} />
-                  <Text style={[typography.caption2, { color: colors.textMuted }]}>竖线/虚线为常模标尺</Text>
-                </View>
+                <Text style={[typography.caption2, { color: colors.textDim, fontWeight: '600' }]}>
+                  轻点图例聚焦图层
+                </Text>
+                {(
+                  [
+                    { key: 'actual', label: '实测轮廓', swatch: terracotta },
+                    { key: 'norm', label: '常模标尺', swatch: ochre },
+                    { key: 'both', label: '双层叠加', swatch: pine },
+                  ] as const
+                ).map((item) => {
+                  const active = radarFocus === item.key;
+                  return (
+                    <Pressable
+                      key={item.key}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      onPress={() => {
+                        triggerSelectionHaptic();
+                        setRadarFocus(item.key);
+                      }}
+                      style={[
+                        styles.radarTogglePill,
+                        {
+                          backgroundColor: active ? colors.canvasPlain : 'transparent',
+                          borderColor: active ? colors.accentBorder : 'transparent',
+                          borderRadius: radii.sm,
+                        },
+                      ]}>
+                      <View style={[styles.legendSwatch, { backgroundColor: item.swatch }]} />
+                      <Text
+                        style={[
+                          typography.caption2,
+                          {
+                            color: active ? colors.text : colors.textMuted,
+                            fontWeight: active ? '700' : '500',
+                          },
+                        ]}>
+                        {item.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+                <Text
+                  numberOfLines={2}
+                  style={[
+                    typography.caption2,
+                    { color: colors.textMuted, lineHeight: 15, fontVariant: ['tabular-nums'] },
+                  ]}>
+                  {activeAxis
+                    ? `${activeAxis.label}：${activeAxis.fmt}（${activeAxis.val >= activeAxis.norm ? '+' : ''}${(activeAxis.val - activeAxis.norm).toFixed(2)}）`
+                    : weakestAxis
+                      ? `最需提升：${weakestAxis.label}（${weakestAxis.fmt}）`
+                      : ''}
+                </Text>
               </View>
             </View>
 
@@ -1437,19 +1679,36 @@ export function ClassroomAnalyticsCharts({
             ) : null}
           </View>
         </Card>
-      ) : null}
+        );
+      })() : null}
 
-      {/* 8. S-T Interaction Curve & Rt-Ch Teaching Mode Quadrant */}
+      {/* 8. S-T Interaction Curve & Interactive Rt-Ch Teaching Mode Quadrant */}
       {st ? (() => {
         const safeRt = Math.max(0, Math.min(1, num(st.rt, 0.5)));
         const chCap = Math.min(1, 2 * safeRt, 2 * (1 - safeRt));
         const safeCh = Math.max(0, Math.min(chCap, num(st.ch, 0.3)));
+        const detectedMode: RtChQuadrantKey =
+          safeRt >= 0.7
+            ? 'lecture'
+            : safeRt <= 0.3
+              ? 'practice'
+              : safeCh >= 0.4
+                ? 'dialogue'
+                : 'mixed';
+        const activeQuadrant: RtChQuadrantKey = selectedQuadrant ?? detectedMode;
+        const activeQuadInfo = RT_CH_QUADRANT_INFO[activeQuadrant];
+        const quadPolygons: Record<RtChQuadrantKey, string> = {
+          dialogue: '48,63.2 68,14 88,63.2',
+          mixed: '48,96 48,63.2 88,63.2 88,96',
+          practice: '18,96 48,46.8 48,96',
+          lecture: '88,96 88,46.8 118,96',
+        };
         return (
         <Card variant="surface" padding="md">
           <View style={{ gap: 10 }}>
             <View style={styles.rowBetween}>
               <Text style={[typography.headline, { color: colors.text }]}>S-T 轨迹与 Rt-Ch 模式</Text>
-              <Pill label={st.mode_label || '混合型'} tone="accent" size="sm" />
+              <Pill label={st.mode_label || RT_CH_QUADRANT_INFO[detectedMode].label} tone="accent" size="sm" />
             </View>
 
             <View style={styles.stGrid}>
@@ -1477,27 +1736,83 @@ export function ClassroomAnalyticsCharts({
                 </Svg>
               </View>
 
-              {/* Right: Rt-Ch Triangle Quadrant */}
+              {/* Right: Rt-Ch Triangle Quadrant with highlighted active zone */}
               <View style={[styles.stBox, { backgroundColor: colors.surfaceSoft, borderRadius: radii.md }]}>
                 <Text style={[typography.caption2, { color: colors.textMuted, fontWeight: '600' }]}>
                   Rt-Ch 教学模式象限
                 </Text>
                 <Svg width={132} height={116} viewBox="0 0 132 116">
-                  <Polygon points="18,96 68,14 118,96" fill={slate} fillOpacity={0.09} stroke={gridStroke} strokeWidth={1.2} />
+                  <Polygon points="18,96 68,14 118,96" fill={slate} fillOpacity={0.07} stroke={gridStroke} strokeWidth={1.2} />
+                  <Polygon points={quadPolygons[activeQuadrant]} fill={terracotta} fillOpacity={0.14} />
                   <Line x1={48} y1={96} x2={48} y2={46.8} stroke={gridStroke} strokeDasharray="2 2" strokeWidth={1} />
                   <Line x1={88} y1={96} x2={88} y2={46.8} stroke={gridStroke} strokeDasharray="2 2" strokeWidth={1} />
                   <Line x1={48} y1={63.2} x2={88} y2={63.2} stroke={gridStroke} strokeDasharray="2 2" strokeWidth={1} />
-                  <SvgText x={68} y={40} textAnchor="middle" fontSize={8.5} fill={colors.textDim}>对话</SvgText>
-                  <SvgText x={68} y={84} textAnchor="middle" fontSize={8.5} fill={colors.textDim}>混合</SvgText>
-                  <SvgText x={31} y={91} textAnchor="middle" fontSize={8} fill={colors.textDim}>练习</SvgText>
-                  <SvgText x={105} y={91} textAnchor="middle" fontSize={8} fill={colors.textDim}>讲授</SvgText>
-                  <Circle cx={18 + safeRt * 100} cy={96 - safeCh * 82} r={8} fill={terracotta} opacity={0.2} />
-                  <Circle cx={18 + safeRt * 100} cy={96 - safeCh * 82} r={4.5} fill={terracotta} />
+                  <SvgText x={68} y={40} textAnchor="middle" fontSize={8.5} fontWeight={activeQuadrant === 'dialogue' ? '700' : '400'} fill={activeQuadrant === 'dialogue' ? terracotta : colors.textDim}>对话</SvgText>
+                  <SvgText x={68} y={84} textAnchor="middle" fontSize={8.5} fontWeight={activeQuadrant === 'mixed' ? '700' : '400'} fill={activeQuadrant === 'mixed' ? terracotta : colors.textDim}>混合</SvgText>
+                  <SvgText x={31} y={91} textAnchor="middle" fontSize={8} fontWeight={activeQuadrant === 'practice' ? '700' : '400'} fill={activeQuadrant === 'practice' ? terracotta : colors.textDim}>练习</SvgText>
+                  <SvgText x={105} y={91} textAnchor="middle" fontSize={8} fontWeight={activeQuadrant === 'lecture' ? '700' : '400'} fill={activeQuadrant === 'lecture' ? terracotta : colors.textDim}>讲授</SvgText>
+                  <Circle cx={18 + safeRt * 100} cy={96 - safeCh * 82} r={8} fill={terracotta} opacity={0.22} />
+                  <Circle cx={18 + safeRt * 100} cy={96 - safeCh * 82} r={4.5} fill={terracotta} stroke="#FFFFFF" strokeWidth={1.2} />
                   <SvgText x={68} y={110} textAnchor="middle" fontSize={9} fill={colors.textMuted}>
                     Rt={safeRt.toFixed(2)} · Ch={safeCh.toFixed(2)}
                   </SvgText>
                 </Svg>
               </View>
+            </View>
+
+            {/* Interactive 4-Quadrant Inspector Chips */}
+            <View style={styles.quadChipRow}>
+              {(['dialogue', 'mixed', 'practice', 'lecture'] as const).map((qKey) => {
+                const isSelected = activeQuadrant === qKey;
+                const isDetected = detectedMode === qKey;
+                return (
+                  <Pressable
+                    key={qKey}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: isSelected }}
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      setSelectedQuadrant((prev) => (prev === qKey ? null : qKey));
+                    }}
+                    style={[
+                      styles.quadChip,
+                      {
+                        backgroundColor: isSelected ? colors.accentSoft : colors.surfaceSoft,
+                        borderColor: isSelected ? colors.accentBorder : colors.separator,
+                        borderRadius: radii.pill,
+                      },
+                    ]}>
+                    <Text
+                      style={[
+                        typography.caption2,
+                        {
+                          color: isSelected ? colors.accent : colors.textMuted,
+                          fontWeight: isSelected ? '700' : '500',
+                        },
+                      ]}>
+                      {RT_CH_QUADRANT_INFO[qKey].label}
+                      {isDetected ? '·本课' : ''}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <View
+              style={[
+                styles.chartReadoutBar,
+                {
+                  backgroundColor: colors.surfaceSoft,
+                  borderColor: colors.separator,
+                  borderRadius: radii.sm,
+                },
+              ]}>
+              <Text style={[typography.caption2, { color: colors.textMuted, lineHeight: 17, flex: 1 }]}>
+                <Text style={{ color: colors.text, fontWeight: '700' }}>
+                  {activeQuadInfo.label}（{activeQuadInfo.rule}）：
+                </Text>
+                {activeQuadInfo.desc}
+              </Text>
             </View>
 
             {st.comment ? (
@@ -1566,7 +1881,7 @@ export function ClassroomAnalyticsCharts({
                     style={[
                       styles.suggestionBox,
                       {
-                        backgroundColor: isDark ? '#172823' : '#EEF6F2',
+                        backgroundColor: colors.successSoft,
                         borderRadius: radii.sm,
                       },
                     ]}>
@@ -1808,8 +2123,58 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingVertical: 6,
     gap: 8,
+  },
+  flandersAxisRow: {
+    gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'transparent',
+  },
+  radarTogglePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  svgInteractiveHost: {
+    position: 'relative',
+    width: '100%',
+  },
+  pulseHitLayer: {
+    position: 'absolute',
+    top: 8,
+    left: 0,
+    right: 0,
+    bottom: 18,
+  },
+  pulseHitCol: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    width: '8%',
+  },
+  chartReadoutBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+  },
+  quadChipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  quadChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   reconBox: {
     gap: 8,

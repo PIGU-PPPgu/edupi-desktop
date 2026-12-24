@@ -70,7 +70,7 @@ function TabBarItem({
   badgeCount?: number;
   onPress: () => void;
 }) {
-  const { colors } = useTheme();
+  const { colors, isPiPlanet } = useTheme();
   const reduced = useReducedMotion();
   const [iconScale] = useState(() => new RNAnimated.Value(1));
   const wasFocusedRef = useRef(isFocused);
@@ -78,14 +78,15 @@ function TabBarItem({
   useEffect(() => {
     const prev = wasFocusedRef.current;
     wasFocusedRef.current = isFocused;
-    if (!prev && isFocused && !reduced) {
-      iconScale.setValue(0.92);
+    if (reduced) {
+      iconScale.setValue(1);
+      return;
+    }
+    if (!prev && isFocused) {
+      iconScale.setValue(0.93);
       RNAnimated.spring(iconScale, {
         toValue: 1,
-        stiffness: 420,
-        damping: 20,
-        mass: 0.72,
-        useNativeDriver: true,
+        ...SPRING_CONFIGS.pressOut,
       }).start();
     }
   }, [iconScale, isFocused, reduced]);
@@ -137,7 +138,7 @@ function TabBarItem({
         style={[
           styles.tabLabel,
           {
-            color: isFocused ? colors.text : colors.textDim,
+            color: isFocused ? (isPiPlanet ? colors.accent : colors.text) : colors.textDim,
             fontWeight: isFocused ? '700' : '500',
           },
         ]}>
@@ -148,7 +149,7 @@ function TabBarItem({
 }
 
 function NotionTabBar({ state, emitter, navigateToTab }: ExpoTabBarProps) {
-  const { colors, isDark } = useTheme();
+  const { colors, isDark, shadows } = useTheme();
   const insets = useSafeAreaInsets();
   const reduced = useReducedMotion();
   const [barWidth, setBarWidth] = useState(0);
@@ -219,6 +220,7 @@ function NotionTabBar({ state, emitter, navigateToTab }: ExpoTabBarProps) {
           <View
             style={[
               styles.indicatorPillow,
+              !isDark && shadows.sm,
               {
                 backgroundColor: colors.accentSoft,
                 borderColor: colors.accentBorder,

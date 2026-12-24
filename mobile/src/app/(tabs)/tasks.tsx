@@ -45,11 +45,13 @@ import { subscribeAppControlEvents } from '@/state/appControl';
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
+import { PiPlanetEmblemPerch } from '@/components/PiPlanetDecor';
 import { setTabBadgeCount } from '@/utils/tabScrollToTop';
 import {
   Button,
   Card,
   EmptyState,
+  FilterSummaryBar,
   GroupedList,
   IconButton,
   ListFoldFooter,
@@ -129,7 +131,7 @@ function artifactBody(item: ArtifactRecord): string {
 }
 
 export default function WorkspaceBoardScreen() {
-  const { colors, radii, spacing, typography } = useTheme();
+  const { colors, isPiPlanet, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const { workspaceId, phase } = useSession();
   const { tab: routeTab } = useLocalSearchParams<{ tab?: string }>();
@@ -175,6 +177,7 @@ export default function WorkspaceBoardScreen() {
   const [filter, setFilter] = useState<FilterStage>('all');
   const [taskSearch, setTaskSearch] = useState('');
   const [timeFocus, setTimeFocus] = useState<TaskTimeFocus>('all');
+  const [timeFilterExpanded, setTimeFilterExpanded] = useState(false);
   const [batchMode, setBatchMode] = useState(false);
   const [batchSelectedIds, setBatchSelectedIds] = useState<string[]>([]);
   const [batchSubmitting, setBatchSubmitting] = useState(false);
@@ -530,10 +533,14 @@ export default function WorkspaceBoardScreen() {
       />
 
       {activeSection === 'tasks' ? (
-        <View style={{ gap: spacing.lg }}>
-          {/* #1 Focal Priority Task Card */}
-          {topPriorityTask ? (
-            <Card variant="elevated" padding="md">
+        <View style={{ gap: spacing.md }}>
+          {/* #1 Focal Priority Task Card (Hidden during search/filter so results sit at top) */}
+          {topPriorityTask && !taskSearch.trim() && filter === 'all' && timeFocus === 'all' ? (
+            <View style={{ position: 'relative', paddingTop: isPiPlanet ? 26 : 0 }}>
+              {isPiPlanet ? (
+                <PiPlanetEmblemPerch variant="ribbon" size={44} right={14} topOffset={0} />
+              ) : null}
+              <Card variant="elevated" padding="md" radius="xl">
               <View style={{ gap: 10 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <Pill
@@ -567,7 +574,8 @@ export default function WorkspaceBoardScreen() {
                   }}
                 />
               </View>
-            </Card>
+              </Card>
+            </View>
           ) : null}
 
           {/* Wslh Homework Registry Section (only when linked) */}
@@ -640,19 +648,84 @@ export default function WorkspaceBoardScreen() {
               />
             ) : null}
 
-            {/* M110: Task Search + Time-Focus Pills + Batch Organize Toggle */}
+            {/* Pigou motion-tabs scrollable stage bar + FilterSummaryBar for time focus & batch mode */}
+            <SegmentedControl<FilterStage>
+              scrollable
+              value={filter}
+              onChange={setFilter}
+              options={STAGE_TABS.map((t) => ({
+                value: t.key,
+                label: t.label,
+                badge: stageCounts[t.key] > 0 ? stageCounts[t.key] : undefined,
+              }))}
+            />
+
             <SearchField
               value={taskSearch}
               onChangeText={setTaskSearch}
               placeholder="搜索任务标题或备注…"
             />
 
-            <View style={styles.timeFocusRow}>
+            <FilterSummaryBar
+              summary={
+                timeFocus === 'today'
+                  ? `今日到期 (${timeBuckets.today})`
+                  : timeFocus === 'week'
+                    ? `本周到期 (${timeBuckets.week})`
+                    : timeFocus === 'overdue'
+                      ? `已逾期 (${timeBuckets.overdue})`
+                      : timeBuckets.overdue > 0
+                        ? `全部时间 · 含 ${timeBuckets.overdue} 项已逾期`
+                        : '全部时间'
+              }
+              activeCount={timeFocus !== 'all' ? 1 : 0}
+              expanded={timeFilterExpanded}
+              onToggleExpand={() => setTimeFilterExpanded((v) => !v)}
+              collapsedLabel="时段"
+              toggleLabel="收起"
+              onReset={() => setTimeFocus('all')}
+              trailing={
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={batchMode ? '退出批量整理' : '批量整理任务'}
+                  hitSlop={6}
+                  onPress={() => {
+                    triggerLightHaptic();
+                    setBatchMode((prev) => {
+                      if (prev) setBatchSelectedIds([]);
+                      return !prev;
+                    });
+                  }}
+                  style={[
+                    styles.batchToggleBtn,
+                    {
+                      borderRadius: radii.pill,
+                      backgroundColor: batchMode ? colors.text : colors.surface,
+                      borderColor: batchMode ? colors.text : colors.border,
+                    },
+                  ]}>
+                  <SymbolIcon
+                    name={batchMode ? 'xmark' : 'checklist'}
+                    size={10}
+                    color={batchMode ? colors.canvas : colors.textMuted}
+                    weight="semibold"
+                  />
+                  <Text
+                    style={[
+                      typography.caption2,
+                      {
+                        color: batchMode ? colors.canvas : colors.text,
+                        fontWeight: '600',
+                      },
+                    ]}>
+                    {batchMode ? '退出' : '批量'}
+                  </Text>
+                </Pressable>
+              }>
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.filterRow}
-                style={{ flex: 1 }}>
+                contentContainerStyle={styles.filterRow}>
                 {(
                   [
                     { key: 'all', label: '全部时间' },
@@ -718,43 +791,7 @@ export default function WorkspaceBoardScreen() {
                   );
                 })}
               </ScrollView>
-
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={batchMode ? '退出批量整理' : '批量整理任务'}
-                onPress={() => {
-                  triggerLightHaptic();
-                  setBatchMode((prev) => {
-                    if (prev) setBatchSelectedIds([]);
-                    return !prev;
-                  });
-                }}
-                style={[
-                  styles.batchToggleBtn,
-                  {
-                    borderRadius: radii.pill,
-                    backgroundColor: batchMode ? colors.text : colors.surface,
-                    borderColor: batchMode ? colors.text : colors.border,
-                  },
-                ]}>
-                <SymbolIcon
-                  name={batchMode ? 'xmark' : 'checklist'}
-                  size={11}
-                  color={batchMode ? colors.canvas : colors.textMuted}
-                  weight="semibold"
-                />
-                <Text
-                  style={[
-                    typography.caption2,
-                    {
-                      color: batchMode ? colors.canvas : colors.text,
-                      fontWeight: '600',
-                    },
-                  ]}>
-                  {batchMode ? '退出' : '批量整理'}
-                </Text>
-              </Pressable>
-            </View>
+            </FilterSummaryBar>
 
             {batchMode ? (
               <View
@@ -796,58 +833,6 @@ export default function WorkspaceBoardScreen() {
                 />
               </View>
             ) : null}
-
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.filterRow}>
-              {STAGE_TABS.map((tab) => {
-                const active = filter === tab.key;
-                const count = stageCounts[tab.key];
-                return (
-                  <Pressable
-                    key={tab.key}
-                    accessibilityRole="tab"
-                    accessibilityState={{ selected: active }}
-                    onPress={() => {
-                      triggerSelectionHaptic();
-                      setFilter(tab.key);
-                    }}
-                    style={[
-                      styles.filterTab,
-                      {
-                        borderRadius: radii.sm,
-                        backgroundColor: active ? colors.text : 'transparent',
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 5,
-                      },
-                    ]}>
-                    {tab.key === 'review' && count > 0 && !active ? (
-                      <View
-                        style={{
-                          width: 6,
-                          height: 6,
-                          borderRadius: 3,
-                          backgroundColor: colors.accent,
-                        }}
-                      />
-                    ) : null}
-                    <Text
-                      style={[
-                        typography.footnote,
-                        {
-                          color: active ? colors.canvas : colors.textMuted,
-                          fontWeight: active ? '600' : '400',
-                        },
-                      ]}>
-                      {tab.label}
-                      {count > 0 ? ` ${count}` : ''}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
 
             {query.isLoading ? (
               <View style={{ gap: spacing.sm }}>

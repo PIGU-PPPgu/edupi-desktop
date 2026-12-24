@@ -45,6 +45,8 @@ import {
   SearchField,
   SectionHeader,
   Sheet,
+  StatCard,
+  StatStrip,
   SymbolIcon,
   triggerErrorHaptic,
   triggerLightHaptic,
@@ -818,113 +820,60 @@ export default function CloudSpaceScreen() {
         />
       }>
       <View style={{ gap: spacing.md }}>
-        {/* Quota & health card */}
+        {/* Quota & health card (Pigou StatCard + StatStrip) */}
         {space ? (
-          <Card variant="surface" padding="md">
-            <View style={{ gap: spacing.sm }}>
-              <View style={styles.quotaTopRow}>
-                <Text
-                  style={[
-                    typography.subheadline,
-                    { color: colors.text, fontWeight: '600', fontVariant: ['tabular-nums'] },
-                  ]}>
-                  {`已用 ${formatStorageBytes(space.used_bytes)} / ${formatQuotaGb(space.quota_bytes)}`}
-                </Text>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="调整空间配额"
-                  onPress={() => {
-                    triggerLightHaptic();
-                    setQuotaSheetOpen(true);
-                  }}
-                  style={({ pressed }) => [
-                    styles.quotaPill,
-                    {
-                      backgroundColor: pressed ? colors.surfaceSoft : colors.canvas,
-                      borderColor: colors.border,
-                      borderRadius: radii.pill,
-                    },
-                  ]}>
-                  <Text
-                    style={[
-                      typography.caption1,
-                      { color: colors.textMuted, fontWeight: '500', fontVariant: ['tabular-nums'] },
-                    ]}>
-                    {`${formatQuotaGb(space.quota_bytes)} · 调整`}
-                  </Text>
-                </Pressable>
+          <StatCard
+            label="云空间存储占用"
+            value={formatStorageBytes(space.used_bytes)}
+            suffix={`/ ${formatQuotaGb(space.quota_bytes)}`}
+            change={usagePercentLabel}
+            trend={usageRatio >= 0.9 ? 'down' : 'flat'}
+            description="点击调整空间配额上限"
+            icon="icloud"
+            tone={usageRatio >= 0.9 ? 'warning' : 'default'}
+            progress={usageRatio}
+            progressColor={
+              usageRatio >= 0.9
+                ? colors.danger
+                : usageRatio >= 0.75
+                  ? colors.warning
+                  : colors.actionBg
+            }
+            onPress={() => setQuotaSheetOpen(true)}
+            footer={
+              <View style={{ gap: 8 }}>
+                <StatStrip
+                  items={[
+                    { key: 'active', label: '有效文件', value: space.active_file_count },
+                    { key: 'dedupe', label: '去重节省', value: formatStorageBytes(space.dedupe_saved_bytes) },
+                    { key: 'trash', label: '回收站', value: space.trashed_file_count },
+                  ]}
+                />
+                {space.last_backup_at ? (
+                  <View style={styles.backupRowFlat}>
+                    <SymbolIcon
+                      name="checkmark.shield"
+                      size={12}
+                      color={colors.textDim}
+                      weight="medium"
+                    />
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        typography.caption2,
+                        { color: colors.textDim, fontVariant: ['tabular-nums'], flex: 1 },
+                      ]}>
+                      {`最近数据库备份 ${formatDateTime(space.last_backup_at)}${
+                        space.last_backup_bytes
+                          ? ` · ${formatStorageBytes(space.last_backup_bytes)}`
+                          : ''
+                      }`}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
-
-              <View style={styles.progressRow}>
-                <View
-                  style={[
-                    styles.progressTrack,
-                    { backgroundColor: colors.surfaceSoft, borderRadius: radii.pill },
-                  ]}>
-                  <View
-                    style={[
-                      styles.progressFill,
-                      {
-                        width: `${Math.max(usageRatio > 0 ? 2 : 0, Math.round(usageRatio * 100))}%`,
-                        borderRadius: radii.pill,
-                        backgroundColor:
-                          usageRatio >= 0.9
-                            ? colors.danger
-                            : usageRatio >= 0.75
-                              ? colors.warning
-                              : colors.actionBg,
-                      },
-                    ]}
-                  />
-                </View>
-                <Text
-                  style={[
-                    typography.caption2,
-                    { color: colors.textDim, fontVariant: ['tabular-nums'], minWidth: 38, textAlign: 'right' },
-                  ]}>
-                  {usagePercentLabel}
-                </Text>
-              </View>
-
-              <Text
-                style={[
-                  typography.caption1,
-                  { color: colors.textMuted, fontVariant: ['tabular-nums'] },
-                ]}>
-                {[
-                  `有效文件 ${space.active_file_count}`,
-                  `去重节省 ${formatStorageBytes(space.dedupe_saved_bytes)}`,
-                  `回收站 ${space.trashed_file_count}`,
-                  space.duplicate_file_count > 0 ? `重复 ${space.duplicate_file_count}` : '',
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </Text>
-
-              {space.last_backup_at ? (
-                <View style={[styles.backupRow, { borderTopColor: colors.separator }]}>
-                  <SymbolIcon
-                    name="checkmark.shield"
-                    size={12}
-                    color={colors.textDim}
-                    weight="medium"
-                  />
-                  <Text
-                    numberOfLines={1}
-                    style={[
-                      typography.caption1,
-                      { color: colors.textDim, fontVariant: ['tabular-nums'], flex: 1 },
-                    ]}>
-                    {`最近数据库备份 ${formatDateTime(space.last_backup_at)}${
-                      space.last_backup_bytes
-                        ? ` · ${formatStorageBytes(space.last_backup_bytes)}`
-                        : ''
-                    }`}
-                  </Text>
-                </View>
-              ) : null}
-            </View>
-          </Card>
+            }
+          />
         ) : null}
 
         {/* Full-text & formula search bar */}
@@ -1511,6 +1460,11 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingTop: 8,
     borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  backupRowFlat: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   folderChip: {
     paddingHorizontal: 11,

@@ -69,7 +69,7 @@ export function FloatingAiBot({
   bottomOffset = 104,
   topOffset = 110,
 }: FloatingAiBotProps) {
-  const { colors, isDark } = useTheme();
+  const { colors, isDark, shadows } = useTheme();
   const reduced = useReducedMotion();
   const [appActive, setAppActive] = useState(AppState.currentState === 'active');
   const [smiling, setSmiling] = useState(false);
@@ -117,10 +117,15 @@ export function FloatingAiBot({
     return () => clearLongPressTimer();
   }, []);
 
-  // Calm resting anchor in idle (zero perpetual bobbing); animate pulse only when needed
+  // Calm resting anchor in idle (zero perpetual bobbing or pulse); animate pulse only when active
   useEffect(() => {
     breathY.setValue(0);
-    if (reduced || !appActive || (avatarSlot && effectiveMode !== 'working')) {
+    if (
+      reduced ||
+      !appActive ||
+      effectiveMode === 'idle' ||
+      (avatarSlot && effectiveMode !== 'working')
+    ) {
       pulseOpacity.setValue(0.95);
       return;
     }
@@ -308,20 +313,24 @@ export function FloatingAiBot({
           lastX: pageX,
           lastY: pageY,
         };
-        RNAnimated.spring(pressScale, {
-          toValue: 0.93,
-          ...SPRING_CONFIGS.pressIn,
-        }).start();
+        if (!reduced) {
+          RNAnimated.spring(pressScale, {
+            toValue: 0.93,
+            ...SPRING_CONFIGS.pressIn,
+          }).start();
+        }
 
         if (onLongPressStart) {
           longPressTimerRef.current = setTimeout(() => {
             if (!isDragging.current) {
               isLongPressing.current = true;
               triggerMediumHaptic();
-              RNAnimated.spring(pressScale, {
-                toValue: 1.12,
-                ...SPRING_CONFIGS.snappy,
-              }).start();
+              if (!reduced) {
+                RNAnimated.spring(pressScale, {
+                  toValue: 1.12,
+                  ...SPRING_CONFIGS.snappy,
+                }).start();
+              }
               onLongPressStart();
             }
           }, LONG_PRESS_MS);
@@ -345,10 +354,12 @@ export function FloatingAiBot({
         if (!isDragging.current && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
           clearLongPressTimer();
           isDragging.current = true;
-          RNAnimated.spring(pressScale, {
-            toValue: 1.05,
-            ...SPRING_CONFIGS.snappy,
-          }).start();
+          if (!reduced) {
+            RNAnimated.spring(pressScale, {
+              toValue: 1.05,
+              ...SPRING_CONFIGS.snappy,
+            }).start();
+          }
         }
         if (isDragging.current) {
           const nextX = Math.max(minX - 6, Math.min(maxX + 6, dragOrigin.current.x + dx));
@@ -362,12 +373,18 @@ export function FloatingAiBot({
       }}
       onResponderRelease={() => {
         clearLongPressTimer();
-        RNAnimated.spring(pressScale, {
-          toValue: 1,
-          ...SPRING_CONFIGS.pressOut,
-        }).start();
-        RNAnimated.spring(eyeX, { toValue: 0, ...SPRING_CONFIGS.snappy }).start();
-        RNAnimated.spring(eyeY, { toValue: 0, ...SPRING_CONFIGS.snappy }).start();
+        if (reduced) {
+          pressScale.setValue(1);
+          eyeX.setValue(0);
+          eyeY.setValue(0);
+        } else {
+          RNAnimated.spring(pressScale, {
+            toValue: 1,
+            ...SPRING_CONFIGS.pressOut,
+          }).start();
+          RNAnimated.spring(eyeX, { toValue: 0, ...SPRING_CONFIGS.snappy }).start();
+          RNAnimated.spring(eyeY, { toValue: 0, ...SPRING_CONFIGS.snappy }).start();
+        }
 
         if (isLongPressing.current) {
           isLongPressing.current = false;
@@ -389,16 +406,21 @@ export function FloatingAiBot({
         const targetY = Math.max(minY, Math.min(maxY, curPos.current.y));
         curPos.current = { x: targetX, y: targetY };
 
-        RNAnimated.parallel([
-          RNAnimated.spring(posX, {
-            toValue: targetX,
-            ...SPRING_CONFIGS.gentle,
-          }),
-          RNAnimated.spring(posY, {
-            toValue: targetY,
-            ...SPRING_CONFIGS.gentle,
-          }),
-        ]).start();
+        if (reduced) {
+          posX.setValue(targetX);
+          posY.setValue(targetY);
+        } else {
+          RNAnimated.parallel([
+            RNAnimated.spring(posX, {
+              toValue: targetX,
+              ...SPRING_CONFIGS.gentle,
+            }),
+            RNAnimated.spring(posY, {
+              toValue: targetY,
+              ...SPRING_CONFIGS.gentle,
+            }),
+          ]).start();
+        }
         triggerLightHaptic();
       }}
       onResponderTerminate={() => {
@@ -407,18 +429,25 @@ export function FloatingAiBot({
           isLongPressing.current = false;
           onLongPressEnd?.(true);
         }
-        RNAnimated.spring(pressScale, { toValue: 1, useNativeDriver: true }).start();
-        RNAnimated.spring(eyeX, { toValue: 0, useNativeDriver: true }).start();
-        RNAnimated.spring(eyeY, { toValue: 0, useNativeDriver: true }).start();
+        if (reduced) {
+          pressScale.setValue(1);
+          eyeX.setValue(0);
+          eyeY.setValue(0);
+        } else {
+          RNAnimated.spring(pressScale, { toValue: 1, ...SPRING_CONFIGS.pressOut }).start();
+          RNAnimated.spring(eyeX, { toValue: 0, ...SPRING_CONFIGS.snappy }).start();
+          RNAnimated.spring(eyeY, { toValue: 0, ...SPRING_CONFIGS.snappy }).start();
+        }
       }}
       accessible
       accessibilityRole="button"
       accessibilityLabel="轻点打开小派对话，长按开启课间语音对讲机"
       style={[
         styles.host,
+        shadows.lg,
         {
-          shadowColor: effectiveMode === 'idle' ? colors.shadowColor : haloColor,
-          shadowOpacity: effectiveMode === 'idle' ? 0.22 : 0.42,
+          shadowColor: effectiveMode === 'idle' ? shadows.lg.shadowColor : haloColor,
+          shadowOpacity: effectiveMode === 'idle' ? shadows.lg.shadowOpacity : 0.36,
           transform: [
             { translateX: posX },
             { translateY: RNAnimated.add(posY, breathY) },

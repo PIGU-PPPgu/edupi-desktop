@@ -18,6 +18,11 @@ import type {
 } from '@/api';
 import { summarizeDeliverablePolicy } from '@/components/ProactiveDeliveryPolicySheet';
 import {
+  PI_PLANET_DECK_LAYERS,
+  PI_PLANET_DECK_LAYERS_DARK,
+  PiPlanetPillBadge,
+} from '@/components/PiPlanetDecor';
+import {
   type ProactiveAutonomyPrefs,
   type ProactiveDomain,
   type ProactivePulseItem,
@@ -26,18 +31,22 @@ import { useTheme } from '@/theme';
 import type { NotificationDiagnostics } from '@/utils/notifications';
 import type { NotificationSoundMode } from '@/utils/notificationScheduler';
 import {
+  ASTRYX_EASING,
   Button,
   Card,
+  configureSpringLayout,
   GroupedList,
   Pill,
   Row,
   SectionHeader,
   SegmentedControl,
   Sheet,
+  SPRING_CONFIGS,
   SymbolIcon,
   triggerLightHaptic,
   triggerSelectionHaptic,
   useAstryxEntry,
+  useReducedMotion,
 } from '@/ui';
 
 const SOURCE_LABEL: Record<ProactivePulseItem['source'], string> = {
@@ -131,10 +140,11 @@ function PulseCardSurface({
   onSnooze?: (item: ProactivePulseItem) => void;
   onDismiss: (item: ProactivePulseItem) => void;
 }) {
-  const { colors, isDark, radii, typography } = useTheme();
+  const { colors, isDark, isPiPlanet, radii, shadows, typography } = useTheme();
   const isHighlight = item.urgency === 'high' || Boolean(item.l4DraftReady);
   const isCloudL4 = item.source === 'edupi_l4_cloud' && Boolean(item.workCaseId);
   const showDeckCounter = typeof stackIndex === 'number' && typeof totalCount === 'number' && totalCount > 1;
+  const piStyle = isPiPlanet;
 
   const content = (
     <View style={styles.pulseInner}>
@@ -269,6 +279,111 @@ function PulseCardSurface({
     </View>
   );
 
+  // Scheme C (π Planet): Crisp airy white rounded card, centered π insight badge, electric cobalt full-width CTA
+  if (piStyle) {
+    return (
+      <View
+        style={[
+          styles.plainDeckCard,
+          shadows.md,
+          {
+            backgroundColor: colors.surface,
+            borderColor: colors.border,
+            borderRadius: 22,
+          },
+        ]}>
+        <View style={[styles.pulseInner, { gap: 12, paddingHorizontal: 18, paddingVertical: 18 }]}>
+          <PiPlanetPillBadge
+            label={
+              item.l4DraftReady
+                ? showDeckCounter
+                  ? `π 星球草稿 · ${stackIndex + 1}/${totalCount}`
+                  : 'π 星球已备草稿'
+                : showDeckCounter
+                  ? `π 星球洞察 · ${stackIndex + 1}/${totalCount}`
+                  : `π 星球洞察 · ${SOURCE_LABEL[item.source]}`
+            }
+          />
+          <View style={{ gap: 6, alignItems: 'center' }}>
+            <Text
+              numberOfLines={2}
+              style={[
+                typography.headline,
+                { color: colors.text, textAlign: 'center', fontWeight: '800', fontSize: 17 },
+              ]}>
+              {item.title}
+            </Text>
+            <Text
+              numberOfLines={3}
+              style={[
+                typography.footnote,
+                { color: colors.textMuted, textAlign: 'center', lineHeight: 19 },
+              ]}>
+              {item.detail}
+            </Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              onAction(item);
+            }}
+            style={({ pressed }) => [
+              styles.piPrimaryCta,
+              {
+                backgroundColor: colors.accent,
+                borderRadius: radii.pill,
+                opacity: pressed ? 0.86 : 1,
+                transform: [{ scale: pressed ? 0.975 : 1 }],
+              },
+            ]}>
+            <Text style={[typography.subheadline, { color: colors.accentContrast, fontWeight: '700' }]}>
+              {item.actionLabel}
+            </Text>
+          </Pressable>
+          <View style={styles.piFooterMetaRow}>
+            {isCloudL4 && onSnooze ? (
+              <Pressable
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={() => {
+                  triggerLightHaptic();
+                  onSnooze(item);
+                }}>
+                <Text style={[typography.caption2, { color: colors.textMuted, fontWeight: '600' }]}>
+                  延后 3h
+                </Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="忽略此建议"
+              hitSlop={8}
+              onPress={() => {
+                triggerLightHaptic();
+                onDismiss(item);
+              }}>
+              <Text style={[typography.caption2, { color: colors.textDim }]}>忽略</Text>
+            </Pressable>
+            {showDeckCounter && onCycleNext ? (
+              <Pressable
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  onCycleNext();
+                }}>
+                <Text style={[typography.caption2, { color: colors.accent, fontWeight: '600' }]}>
+                  下一条 →
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      </View>
+    );
+  }
+
   // Scheme A (M39): Editorial Apple Notes / Linear inset left accent rail + soft elevation + breathing dot
   // (replaces distracting rotating BorderBeam SVG lines and eliminates 30fps JS re-renders!)
   if (isHighlight) {
@@ -276,12 +391,11 @@ function PulseCardSurface({
       <View
         style={[
           styles.editorialHighlightCard,
+          shadows.md,
           {
             backgroundColor: isDark ? colors.surfaceElevated : colors.surface,
             borderColor: colors.accentBorder,
             borderRadius: 16,
-            shadowColor: colors.shadowColor,
-            shadowOpacity: isDark ? 0.26 : 0.08,
           },
         ]}>
         <View
@@ -297,6 +411,7 @@ function PulseCardSurface({
     <View
       style={[
         styles.plainDeckCard,
+        shadows.sm,
         {
           backgroundColor: isDark ? colors.surfaceElevated : colors.surface,
           borderColor: colors.border,
@@ -323,7 +438,10 @@ function ProactivePulseDeck({
   onSnooze?: (item: ProactivePulseItem) => void;
   onDismiss: (item: ProactivePulseItem) => void;
 }) {
-  const { colors, isDark } = useTheme();
+  const { colors, isDark, isPiPlanet } = useTheme();
+  const reduced = useReducedMotion();
+  const piStyle = isPiPlanet;
+  const deckLayers = isDark ? PI_PLANET_DECK_LAYERS_DARK : PI_PLANET_DECK_LAYERS;
   const [cursor, setCursor] = useState(0);
   const [dragX] = useState(() => new RNAnimated.Value(0));
   const [deckAnim] = useState(() => new RNAnimated.Value(1));
@@ -333,23 +451,28 @@ function ProactivePulseDeck({
   const cycleToNext = useCallback(
     (direction: -1 | 1 = -1) => {
       if (itemCount <= 1) return;
+      if (reduced) {
+        dragX.setValue(0);
+        deckAnim.setValue(1);
+        setCursor((prev) => (prev + 1) % Math.max(1, itemCount));
+        return;
+      }
       RNAnimated.timing(dragX, {
         toValue: direction * 260,
-        duration: 165,
+        duration: 150,
+        easing: ASTRYX_EASING.standard,
         useNativeDriver: true,
       }).start(() => {
         setCursor((prev) => (prev + 1) % Math.max(1, itemCount));
         dragX.setValue(0);
-        deckAnim.setValue(0.95);
+        deckAnim.setValue(0.96);
         RNAnimated.spring(deckAnim, {
           toValue: 1,
-          useNativeDriver: true,
-          tension: 210,
-          friction: 22,
+          ...SPRING_CONFIGS.gentle,
         }).start();
       });
     },
-    [deckAnim, dragX, itemCount],
+    [deckAnim, dragX, itemCount, reduced],
   );
 
   const panResponder = useMemo(
@@ -358,38 +481,45 @@ function ProactivePulseDeck({
         onMoveShouldSetPanResponder: (_evt, gs) =>
           itemCount > 1 && Math.abs(gs.dx) > 10 && Math.abs(gs.dx) > Math.abs(gs.dy) * 1.25,
         onPanResponderMove: (_evt, gs) => {
-          // LeiBox card-swap rubber-band curve: 160 * tanh(delta / 160)
+          // Pigou card-deck rubber-band curve: 160 * tanh(delta / 160)
           const damped = 160 * Math.tanh(gs.dx / 160);
           dragX.setValue(damped);
         },
         onPanResponderRelease: (_evt, gs) => {
-          if (itemCount > 1 && (Math.abs(gs.dx) > 58 || Math.abs(gs.vx) > 0.48)) {
+          if (itemCount > 1 && (Math.abs(gs.dx) > 55 || Math.abs(gs.vx) > 0.42)) {
             triggerSelectionHaptic();
             cycleToNext(gs.dx >= 0 ? 1 : -1);
+          } else if (reduced) {
+            dragX.setValue(0);
           } else {
             RNAnimated.spring(dragX, {
               toValue: 0,
-              useNativeDriver: true,
-              tension: 220,
-              friction: 22,
+              ...SPRING_CONFIGS.gentle,
             }).start();
           }
         },
         onPanResponderTerminate: () => {
-          RNAnimated.spring(dragX, {
-            toValue: 0,
-            useNativeDriver: true,
-            tension: 220,
-            friction: 22,
-          }).start();
+          if (reduced) {
+            dragX.setValue(0);
+          } else {
+            RNAnimated.spring(dragX, {
+              toValue: 0,
+              ...SPRING_CONFIGS.gentle,
+            }).start();
+          }
         },
       }),
-    [cycleToNext, dragX, itemCount],
+    [cycleToNext, dragX, itemCount, reduced],
   );
 
   const rotate = dragX.interpolate({
     inputRange: [-180, 0, 180],
     outputRange: ['-4.5deg', '0deg', '4.5deg'],
+    extrapolate: 'clamp',
+  });
+  const frontOpacity = dragX.interpolate({
+    inputRange: [-260, -140, 0, 140, 260],
+    outputRange: [0.16, 0.92, 1, 0.92, 0.16],
     extrapolate: 'clamp',
   });
   const back1Scale = dragX.interpolate({
@@ -414,59 +544,110 @@ function ProactivePulseDeck({
   if (!frontItem) return null;
 
   return (
-    <View style={{ paddingBottom: backCount * 8 }}>
-      {/* Layered depth cards smoothly lifting as top card drags */}
-      {backCount >= 2 ? (
-        <RNAnimated.View
-          pointerEvents="none"
-          style={[
-            styles.stackLayer,
-            {
-              bottom: 0,
-              left: 16,
-              right: 16,
-              backgroundColor: isDark ? colors.surface : colors.surfaceSoft,
-              borderColor: colors.separator,
-              opacity: 0.45,
-              transform: [{ scale: back2Scale }],
-            },
-          ]}
-        />
-      ) : null}
-      {backCount >= 1 ? (
-        <RNAnimated.View
-          pointerEvents="none"
-          style={[
-            styles.stackLayer,
-            {
-              bottom: backCount === 2 ? 8 : 0,
-              left: 8,
-              right: 8,
-              backgroundColor: isDark ? colors.surface : colors.surfaceSoft,
-              borderColor: colors.border,
-              opacity: 0.78,
-              transform: [{ scale: back1Scale }, { translateY: back1TranslateY }],
-            },
-          ]}
-        />
-      ) : null}
+    <View style={{ gap: piStyle ? 10 : 0 }}>
+      <View
+        style={
+          piStyle
+            ? { paddingTop: backCount * 9 }
+            : { paddingBottom: backCount * 8 }
+        }>
+        {/* Layered depth cards smoothly lifting as top card drags */}
+        {backCount >= 2 ? (
+          <RNAnimated.View
+            pointerEvents="none"
+            style={[
+              styles.stackLayer,
+              piStyle
+                ? {
+                    top: 0,
+                    bottom: undefined,
+                    height: 36,
+                    left: 22,
+                    right: 22,
+                    borderRadius: 18,
+                    backgroundColor: deckLayers.back2Bg,
+                    borderColor: deckLayers.back2Border,
+                    opacity: 0.92,
+                    transform: [{ scale: back2Scale }],
+                  }
+                : {
+                    bottom: 0,
+                    left: 16,
+                    right: 16,
+                    backgroundColor: isDark ? colors.surface : colors.surfaceSoft,
+                    borderColor: colors.separator,
+                    opacity: 0.45,
+                    transform: [{ scale: back2Scale }],
+                  },
+            ]}
+          />
+        ) : null}
+        {backCount >= 1 ? (
+          <RNAnimated.View
+            pointerEvents="none"
+            style={[
+              styles.stackLayer,
+              piStyle
+                ? {
+                    top: backCount === 2 ? 9 : 0,
+                    bottom: undefined,
+                    height: 36,
+                    left: 11,
+                    right: 11,
+                    borderRadius: 20,
+                    backgroundColor: deckLayers.back1Bg,
+                    borderColor: deckLayers.back1Border,
+                    opacity: 0.96,
+                    transform: [{ scale: back1Scale }],
+                  }
+                : {
+                    bottom: backCount === 2 ? 8 : 0,
+                    left: 8,
+                    right: 8,
+                    backgroundColor: isDark ? colors.surface : colors.surfaceSoft,
+                    borderColor: colors.border,
+                    opacity: 0.78,
+                    transform: [{ scale: back1Scale }, { translateY: back1TranslateY }],
+                  },
+            ]}
+          />
+        ) : null}
 
-      {/* Front Interactive Swipable Card */}
-      <RNAnimated.View
-        {...panResponder.panHandlers}
-        style={{
-          transform: [{ translateX: dragX }, { rotate }, { scale: deckAnim }],
-        }}>
-        <PulseCardSurface
-          item={frontItem}
-          stackIndex={safeIndex}
-          totalCount={items.length}
-          onCycleNext={() => cycleToNext(-1)}
-          onAction={onAction}
-          onSnooze={onSnooze}
-          onDismiss={onDismiss}
-        />
-      </RNAnimated.View>
+        {/* Front Interactive Swipable Card */}
+        <RNAnimated.View
+          {...panResponder.panHandlers}
+          style={{
+            opacity: frontOpacity,
+            transform: [{ translateX: dragX }, { rotate }, { scale: deckAnim }],
+          }}>
+          <PulseCardSurface
+            item={frontItem}
+            stackIndex={safeIndex}
+            totalCount={items.length}
+            onCycleNext={() => cycleToNext(-1)}
+            onAction={onAction}
+            onSnooze={onSnooze}
+            onDismiss={onDismiss}
+          />
+        </RNAnimated.View>
+      </View>
+
+      {piStyle && items.length > 1 ? (
+        <View style={styles.piDotsRow}>
+          {items.slice(0, 6).map((it, i) => (
+            <View
+              key={it.id}
+              style={[
+                styles.piDot,
+                {
+                  width: i === safeIndex ? 14 : 6,
+                  backgroundColor: i === safeIndex ? colors.accent : colors.borderStrong,
+                },
+              ]}
+            />
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -524,6 +705,7 @@ export function ProactivePulseSection({
   onInsightFeedback?: (memoryId: string, feedback: 'accept' | 'dismiss') => void;
 }) {
   const { colors, radii, spacing, typography } = useTheme();
+  const reduced = useReducedMotion();
   const [expandedAll, setExpandedAll] = useState(false);
   const insights = surfacedInsights ?? [];
 
@@ -548,6 +730,7 @@ export function ProactivePulseSection({
                 hitSlop={8}
                 onPress={() => {
                   triggerSelectionHaptic();
+                  configureSpringLayout(reduced);
                   setExpandedAll((prev) => !prev);
                 }}>
                 <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '500' }]}>
@@ -1319,5 +1502,28 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+  },
+  piPrimaryCta: {
+    width: '100%',
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  piFooterMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 18,
+    paddingTop: 2,
+  },
+  piDotsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  piDot: {
+    height: 6,
+    borderRadius: 3,
   },
 });

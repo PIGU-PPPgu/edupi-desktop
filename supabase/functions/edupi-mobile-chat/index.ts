@@ -218,9 +218,12 @@ import {
   listBetaWorkspacesForOwner,
   maskPlainSecret,
   migratePlaintextWorkspaceKeys,
+  parseVoiceRealtimeConfigFromSavedProfiles,
   redeemBetaInviteCode,
   resolveWorkspaceQuotaPolicy,
+  sanitizeVoiceRealtimeConfigForClient,
   toggleBetaInviteCodeForOwner,
+  VOICE_REALTIME_PROFILE_KEY,
 } from "./crypto-quota.ts";
 import {
   DELIVERABLE_CATALOG,
@@ -540,7 +543,7 @@ function parseSavedProfiles(raw: unknown): Record<string, SavedProviderProfileRa
   const out: Record<string, SavedProviderProfileRaw> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     const key = k.trim();
-    if (!key || !v || typeof v !== "object" || Array.isArray(v)) continue;
+    if (!key || key === VOICE_REALTIME_PROFILE_KEY || key.startsWith("__") || !v || typeof v !== "object" || Array.isArray(v)) continue;
     const obj = v as Record<string, unknown>;
     out[key] = {
       base_url: typeof obj.base_url === "string" && obj.base_url.trim() ? normalizeBaseUrl(obj.base_url) : undefined,
@@ -3626,12 +3629,14 @@ async function handleGet(request: Request): Promise<Response> {
       (data?.api_key && String(data.api_key).trim()) ||
       profiles[activeProvider]?.api_key ||
       null;
-    const [plainActiveKey, plainVoiceOpenAi, plainVoiceQwen, plainImageKey, sanitizedProfiles] = await Promise.all([
+    const storedVoiceRealtime = parseVoiceRealtimeConfigFromSavedProfiles(data?.saved_profiles);
+    const [plainActiveKey, plainVoiceOpenAi, plainVoiceQwen, plainImageKey, sanitizedProfiles, sanitizedVoiceRealtime] = await Promise.all([
       decryptSecret(rawActiveKey),
       decryptSecret(data?.voice_openai_api_key),
       decryptSecret(data?.voice_qwen_api_key),
       decryptSecret(data?.image_api_key),
       sanitizeSavedProfilesForClient(profiles),
+      sanitizeVoiceRealtimeConfigForClient(storedVoiceRealtime),
     ]);
     const encryptedAtRest =
       (!data?.api_key || isEncryptedSecret(String(data.api_key))) &&
@@ -3655,6 +3660,7 @@ async function handleGet(request: Request): Promise<Response> {
         voice_openai_key_masked: maskPlainSecret(plainVoiceOpenAi),
         has_voice_qwen_key: Boolean(plainVoiceQwen),
         voice_qwen_key_masked: maskPlainSecret(plainVoiceQwen),
+        voice_realtime: sanitizedVoiceRealtime,
         has_image_key: Boolean(plainImageKey),
         image_key_masked: maskPlainSecret(plainImageKey),
         encrypted_at_rest: encryptedAtRest,
@@ -3669,6 +3675,39 @@ async function handleGet(request: Request): Promise<Response> {
         active_source: active?.source || null,
         quota,
       },
+      external_send: false,
+    });
+  }
+
+  if (mode === "voice_config") {
+    const [{ data }, quota] = await Promise.all([
+      context.adminDb
+        .from("workspace_ai_settings")
+        .select("saved_profiles,voice_openai_api_key,voice_qwen_api_key,updated_at")
+        .eq("workspace_id", context.workspaceId)
+        .maybeSingle(),
+      resolveWorkspaceQuotaPolicy(context.adminDb, context.workspaceId, context.user.email),
+    ]);
+    const storedVoice = parseVoiceRealtimeConfigFromSavedProfiles(data?.saved_profiles);
+    const [voiceRealtime, plainVO, plainVQ] = await Promise.all([
+      sanitizeVoiceRealtimeConfigForClient(storedVoice),
+      decryptSecret(data?.voice_openai_api_key),
+      decryptSecret(data?.voice_qwen_api_key),
+    ]);
+    const encryptedAtRest =
+      (!data?.voice_openai_api_key || isEncryptedSecret(String(data.voice_openai_api_key))) &&
+      (!data?.voice_qwen_api_key || isEncryptedSecret(String(data.voice_qwen_api_key))) &&
+      (!storedVoice?.custom?.api_key || isEncryptedSecret(String(storedVoice.custom.api_key)));
+    return json({
+      ok: true,
+      voice_realtime: voiceRealtime,
+      has_voice_openai_key: Boolean(plainVO),
+      voice_openai_key_masked: maskPlainSecret(plainVO),
+      has_voice_qwen_key: Boolean(plainVQ),
+      voice_qwen_key_masked: maskPlainSecret(plainVQ),
+      encrypted_at_rest: encryptedAtRest,
+      encryption_cipher: "AES-256-GCM",
+      quota,
       external_send: false,
     });
   }
@@ -5879,6 +5918,18 @@ async function handlePost(request: Request): Promise<Response> {
       updated_at: nowIso,
     };
 
+    const savedProfilesToPersist: Record<string, unknown> = { ...profiles };
+    if (
+      existing?.saved_profiles &&
+      typeof existing.saved_profiles === "object" &&
+      !Array.isArray(existing.saved_profiles) &&
+      (existing.saved_profiles as Record<string, unknown>)[VOICE_REALTIME_PROFILE_KEY]
+    ) {
+      savedProfilesToPersist[VOICE_REALTIME_PROFILE_KEY] = (
+        existing.saved_profiles as Record<string, unknown>
+      )[VOICE_REALTIME_PROFILE_KEY];
+    }
+
     const { error } = await context.adminDb
       .from("workspace_ai_settings")
       .upsert(
@@ -5888,7 +5939,7 @@ async function handlePost(request: Request): Promise<Response> {
           base_url: baseUrl,
           model_id: modelId,
           api_key: finalEncryptedKey,
-          saved_profiles: profiles,
+          saved_profiles: savedProfilesToPersist,
           voice_openai_api_key: finalVoiceOpenAi,
           voice_qwen_api_key: finalVoiceQwen,
           image_api_key: finalImageKey,

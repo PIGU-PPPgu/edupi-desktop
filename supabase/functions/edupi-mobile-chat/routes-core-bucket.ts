@@ -48,9 +48,21 @@ import {
   authorizeAndConsumeVoiceCall,
   createBetaAccountForOwner,
   createBetaInviteCodeForOwner,
+  decryptSecret,
+  encryptSecret,
+  isEncryptedSecret,
   isOwnerIdentity,
+  maskPlainSecret,
   migratePlaintextWorkspaceKeys,
+  normalizeVoiceRealtimeProtocol,
+  normalizeVoiceRealtimeProvider,
+  parseVoiceRealtimeConfigFromSavedProfiles,
+  resolveWorkspaceQuotaPolicy,
+  sanitizeVoiceRealtimeConfigForClient,
   toggleBetaInviteCodeForOwner,
+  VOICE_REALTIME_PROFILE_KEY,
+  type VoiceRealtimeConfigStored,
+  type VoiceRealtimeCustomStored,
 } from "./crypto-quota.ts";
 import { callDocStudioStream } from "./harness.ts";
 import type { CloudLlmConfigLike } from "./l4-engine.ts";
@@ -66,8 +78,10 @@ import {
   type ZhixueSnapshotInput,
 } from "./l4-homework-chain.ts";
 import {
+  assertHostnameResolvesPublic,
   constantTimeEqual,
   createWorkspaceScopedSignedUrl,
+  validateSafeExternalWssUrl,
 } from "./security-guards.ts";
 
 type WorkspaceContext = Awaited<ReturnType<typeof requireWorkspaceAdmin>>;
@@ -535,6 +549,214 @@ export async function handleCoreBucketPost(
       ...authz,
       // NEVER expose decrypted custom_api_key to non-internal callers!
       custom_api_key: isTrustedInternal ? authz.custom_api_key : null,
+      custom_realtime: authz.custom_realtime ?? null,
+      external_send: false,
+    });
+  }
+
+  if (action === "get_voice_config") {
+    const [{ data }, quota] = await Promise.all([
+      context.adminDb
+        .from("workspace_ai_settings")
+        .select("saved_profiles,voice_openai_api_key,voice_qwen_api_key,updated_at")
+        .eq("workspace_id", context.workspaceId)
+        .maybeSingle(),
+      resolveWorkspaceQuotaPolicy(context.adminDb, context.workspaceId, context.user.email),
+    ]);
+    const storedVoice = parseVoiceRealtimeConfigFromSavedProfiles(data?.saved_profiles);
+    const [voiceRealtime, plainVO, plainVQ] = await Promise.all([
+      sanitizeVoiceRealtimeConfigForClient(storedVoice),
+      decryptSecret(data?.voice_openai_api_key),
+      decryptSecret(data?.voice_qwen_api_key),
+    ]);
+    const encryptedAtRest =
+      (!data?.voice_openai_api_key || isEncryptedSecret(String(data.voice_openai_api_key))) &&
+      (!data?.voice_qwen_api_key || isEncryptedSecret(String(data.voice_qwen_api_key))) &&
+      (!storedVoice?.custom?.api_key || isEncryptedSecret(String(storedVoice.custom.api_key)));
+    return json({
+      ok: true,
+      voice_realtime: voiceRealtime,
+      has_voice_openai_key: Boolean(plainVO),
+      voice_openai_key_masked: maskPlainSecret(plainVO),
+      has_voice_qwen_key: Boolean(plainVQ),
+      voice_qwen_key_masked: maskPlainSecret(plainVQ),
+      encrypted_at_rest: encryptedAtRest,
+      encryption_cipher: "AES-256-GCM",
+      quota,
+      external_send: false,
+    });
+  }
+
+  if (action === "save_voice_config") {
+    const activeProvider = normalizeVoiceRealtimeProvider(body.active_provider ?? body.provider);
+    const activeVoice = text(body.active_voice ?? body.voice, 80);
+    const clearCustom = body.clear_custom === true;
+    const rawCustom =
+      body.custom && typeof body.custom === "object" && !Array.isArray(body.custom)
+        ? (body.custom as Record<string, unknown>)
+        : null;
+    const newVoiceOpenAiKey =
+      typeof body.voice_openai_api_key === "string" && body.voice_openai_api_key.trim()
+        ? body.voice_openai_api_key.trim()
+        : null;
+    const newVoiceQwenKey =
+      typeof body.voice_qwen_api_key === "string" && body.voice_qwen_api_key.trim()
+        ? body.voice_qwen_api_key.trim()
+        : null;
+    const clearVoiceOpenAi = body.clear_voice_openai_key === true;
+    const clearVoiceQwen = body.clear_voice_qwen_key === true;
+
+    const { data: existing } = await context.adminDb
+      .from("workspace_ai_settings")
+      .select("provider,base_url,model_id,api_key,saved_profiles,voice_openai_api_key,voice_qwen_api_key,image_api_key,system_prompt_extra,tool_preset,thinking_level,execution_target,updated_at")
+      .eq("workspace_id", context.workspaceId)
+      .maybeSingle();
+
+    const nowIso = new Date().toISOString();
+    const existingRawProfiles =
+      existing?.saved_profiles && typeof existing.saved_profiles === "object" && !Array.isArray(existing.saved_profiles)
+        ? ({ ...(existing.saved_profiles as Record<string, unknown>) })
+        : {};
+    const existingVoice = parseVoiceRealtimeConfigFromSavedProfiles(existingRawProfiles);
+    const prevCustom = existingVoice?.custom ?? null;
+
+    let nextCustom: VoiceRealtimeCustomStored | null = clearCustom ? null : prevCustom;
+    if (!clearCustom && rawCustom) {
+      const wsUrlRaw = text(rawCustom.ws_url, 400) || "";
+      const modelId = text(rawCustom.model_id, 140) || "";
+      const label = text(rawCustom.label, 60);
+      const voice = text(rawCustom.voice, 80) || "";
+      const protocol = normalizeVoiceRealtimeProtocol(rawCustom.protocol);
+      const useBetaHeader = rawCustom.use_beta_header === true;
+      const clearCustomKey = rawCustom.clear_api_key === true;
+      const newCustomKey =
+        typeof rawCustom.api_key === "string" && rawCustom.api_key.trim()
+          ? rawCustom.api_key.trim()
+          : null;
+
+      if (wsUrlRaw || modelId || activeProvider === "custom") {
+        if (!wsUrlRaw) {
+          throw new ApiError(400, "invalid_request", "请填写自定义实时语音 WebSocket 地址（wss://...）");
+        }
+        if (!modelId) {
+          throw new ApiError(400, "invalid_request", "请填写自定义实时语音模型 ID");
+        }
+        let validatedWsUrl: string;
+        try {
+          validatedWsUrl = validateSafeExternalWssUrl(wsUrlRaw, "自定义实时语音 WebSocket 地址");
+          await assertHostnameResolvesPublic(new URL(validatedWsUrl).hostname, "自定义实时语音 WebSocket 地址");
+        } catch (urlErr) {
+          throw new ApiError(
+            400,
+            "invalid_request",
+            urlErr instanceof Error ? urlErr.message : "自定义实时语音 WebSocket 地址格式或地址不安全",
+          );
+        }
+
+        // Prevent accidental or malicious exfiltration of a saved API key to a changed origin
+        if (prevCustom?.api_key && !newCustomKey && !clearCustomKey && prevCustom.ws_url) {
+          try {
+            const prevOrigin = new URL(prevCustom.ws_url).origin;
+            const nextOrigin = new URL(validatedWsUrl).origin;
+            if (prevOrigin !== nextOrigin) {
+              throw new ApiError(
+                400,
+                "reenter_api_key_required",
+                "更换语音服务域名时请重新输入对应的 API Key",
+              );
+            }
+          } catch (originErr) {
+            if (originErr instanceof ApiError) throw originErr;
+          }
+        }
+
+        const encryptedCustomKey = clearCustomKey
+          ? null
+          : newCustomKey
+            ? await encryptSecret(newCustomKey)
+            : prevCustom?.api_key
+              ? await encryptSecret(prevCustom.api_key)
+              : null;
+
+        nextCustom = {
+          label: label || null,
+          protocol,
+          ws_url: validatedWsUrl,
+          model_id: modelId,
+          voice,
+          api_key: encryptedCustomKey,
+          use_beta_header: useBetaHeader,
+          updated_at: nowIso,
+        };
+      }
+    }
+
+    if (activeProvider === "custom" && (!nextCustom || !nextCustom.ws_url || !nextCustom.model_id)) {
+      throw new ApiError(400, "invalid_request", "切换到自定义双工模型前，请先填写完整的 WSS 地址与模型 ID");
+    }
+
+    const finalVoiceOpenAi = clearVoiceOpenAi
+      ? null
+      : newVoiceOpenAiKey
+        ? await encryptSecret(newVoiceOpenAiKey)
+        : existing?.voice_openai_api_key
+          ? await encryptSecret(String(existing.voice_openai_api_key))
+          : null;
+    const finalVoiceQwen = clearVoiceQwen
+      ? null
+      : newVoiceQwenKey
+        ? await encryptSecret(newVoiceQwenKey)
+        : existing?.voice_qwen_api_key
+          ? await encryptSecret(String(existing.voice_qwen_api_key))
+          : null;
+
+    const nextVoiceStored: VoiceRealtimeConfigStored = {
+      active_provider: activeProvider,
+      active_voice: activeVoice || existingVoice?.active_voice || null,
+      custom: nextCustom,
+      updated_at: nowIso,
+    };
+    existingRawProfiles[VOICE_REALTIME_PROFILE_KEY] = nextVoiceStored;
+
+    const { error } = await context.adminDb
+      .from("workspace_ai_settings")
+      .upsert(
+        {
+          workspace_id: context.workspaceId,
+          provider: existing?.provider || "deepseek",
+          base_url: existing?.base_url || "https://api.deepseek.com",
+          model_id: existing?.model_id || "deepseek-flash",
+          api_key: existing?.api_key ?? null,
+          saved_profiles: existingRawProfiles,
+          voice_openai_api_key: finalVoiceOpenAi,
+          voice_qwen_api_key: finalVoiceQwen,
+          image_api_key: existing?.image_api_key ?? null,
+          encryption_version: 2,
+          system_prompt_extra: existing?.system_prompt_extra ?? null,
+          tool_preset: existing?.tool_preset || "full",
+          thinking_level: existing?.thinking_level || "medium",
+          execution_target: existing?.execution_target || "auto",
+          updated_by: context.user.id,
+          updated_at: nowIso,
+        },
+        { onConflict: "workspace_id" },
+      );
+    if (error) throw new ApiError(503, "voice_config_unavailable", "实时语音配置保存失败");
+
+    const [sanitizedVoice, plainVO, plainVQ] = await Promise.all([
+      sanitizeVoiceRealtimeConfigForClient(nextVoiceStored),
+      decryptSecret(finalVoiceOpenAi),
+      decryptSecret(finalVoiceQwen),
+    ]);
+    return json({
+      ok: true,
+      voice_realtime: sanitizedVoice,
+      has_voice_openai_key: Boolean(plainVO),
+      voice_openai_key_masked: maskPlainSecret(plainVO),
+      has_voice_qwen_key: Boolean(plainVQ),
+      voice_qwen_key_masked: maskPlainSecret(plainVQ),
+      encrypted_at_rest: true,
+      encryption_cipher: "AES-256-GCM",
       external_send: false,
     });
   }

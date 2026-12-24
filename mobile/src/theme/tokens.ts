@@ -4,6 +4,7 @@ export type EduPiAppearancePreference = 'system' | 'light' | 'dark';
 
 export type EduPiAccentPreset =
   | 'default'
+  | 'pi_planet'
   | 'terracotta'
   | 'ocean'
   | 'forest'
@@ -34,8 +35,28 @@ export interface EduPiAccentOption {
 
 export const ACCENT_PRESET_OPTIONS: readonly EduPiAccentOption[] = [
   {
+    id: 'pi_planet',
+    label: 'π 星球',
+    swatchLight: '#7A3BFF',
+    swatchDark: '#8B5CF6',
+    light: {
+      accent: '#7A3BFF',
+      accentHover: '#6628E8',
+      accentContrast: '#FFFFFF',
+      accentSoft: '#F3EEFF',
+      accentBorder: '#D5C2FF',
+    },
+    dark: {
+      accent: '#8B5CF6',
+      accentHover: '#A178FF',
+      accentContrast: '#FFFFFF',
+      accentSoft: 'rgba(139, 92, 246, 0.22)',
+      accentBorder: 'rgba(167, 139, 250, 0.45)',
+    },
+  },
+  {
     id: 'default',
-    label: '默认',
+    label: '暖纸经典',
     swatchLight: '#D9541E',
     swatchDark: '#2F6BFF',
     light: {
@@ -191,9 +212,57 @@ export function resolvePaletteWithAccent(
   const opt = ACCENT_PRESET_OPTIONS.find((item) => item.id === accentPreset);
   if (!opt) return base;
   const tint = isDark ? opt.dark : opt.light;
+  if (accentPreset === 'pi_planet') {
+    if (isDark) {
+      return {
+        ...base,
+        ...tint,
+        canvas: '#121420',
+        canvasPlain: '#161928',
+        surface: '#1A1E30',
+        surfaceSoft: '#222740',
+        surfaceElevated: '#1F2438',
+        border: '#2D3452',
+        borderStrong: '#3C456B',
+        separator: '#252B44',
+        actionBg: tint.accent,
+        actionContrast: '#FFFFFF',
+        brand: tint.accent,
+        brandContrast: '#FFFFFF',
+        track: '#282F4D',
+        focusRing: tint.accentBorder,
+      };
+    }
+    // Scheme C: Airy snow-white canvas + soft electric-lavender trays + electric-purple CTA
+    return {
+      ...base,
+      ...tint,
+      canvas: '#FAF9FE',
+      canvasPlain: '#FFFFFF',
+      surface: '#FFFFFF',
+      surfaceSoft: '#F3EEFF',
+      surfaceElevated: '#FFFFFF',
+      text: '#161326',
+      textMuted: '#615B7A',
+      textDim: '#918AA8',
+      textMeta: '#918AA8',
+      separator: '#EFEAFA',
+      border: '#E9E2FA',
+      borderStrong: '#D3C4F8',
+      actionBg: '#7A3BFF',
+      actionContrast: '#FFFFFF',
+      brand: '#7A3BFF',
+      brandContrast: '#FFFFFF',
+      glassTint: 'rgba(255, 255, 255, 0.92)',
+      shadowColor: '#3B1E8A',
+      track: '#ECE6FA',
+      focusRing: 'rgba(122, 59, 255, 0.30)',
+    };
+  }
   return {
     ...base,
     ...tint,
+    focusRing: tint.accentBorder,
   };
 }
 
@@ -235,6 +304,39 @@ export interface EduPiPalette {
   purpleSoft: string;
   glassTint: string;
   shadowColor: string;
+  /** Semantic track color aligned with Pigou UI `--pg-track` */
+  track: string;
+  /** Semantic focus ring color aligned with Pigou UI `--pg-ring` */
+  focusRing: string;
+}
+
+export interface EduPiChartPalette {
+  terracotta: string;
+  pine: string;
+  slate: string;
+  ochre: string;
+  plum: string;
+  teal: string;
+  warmGray: string;
+  track: string;
+  grid: string;
+  /** 5-level heatmap scale (0 = empty, 1..4 = rising intensity, 5 = peak accent) */
+  heatmapScale: readonly [string, string, string, string, string, string];
+}
+
+export interface EduPiShadowStyle {
+  shadowColor: string;
+  shadowOffset: { width: number; height: number };
+  shadowOpacity: number;
+  shadowRadius: number;
+  elevation: number;
+}
+
+export interface EduPiShadows {
+  none: EduPiShadowStyle;
+  sm: EduPiShadowStyle;
+  md: EduPiShadowStyle;
+  lg: EduPiShadowStyle;
 }
 
 /**
@@ -275,6 +377,8 @@ export const lightPalette: EduPiPalette = {
   purpleSoft: '#EAE3D5',
   glassTint: 'rgba(243, 238, 227, 0.80)',
   shadowColor: '#111111',
+  track: '#E6DFD1',
+  focusRing: 'rgba(217, 84, 30, 0.36)',
 };
 
 /**
@@ -314,7 +418,72 @@ export const darkPalette: EduPiPalette = {
   purpleSoft: '#252522',
   glassTint: 'rgba(20, 20, 19, 0.80)',
   shadowColor: '#000000',
+  track: '#2B2B28',
+  focusRing: 'rgba(47, 107, 255, 0.42)',
 };
+
+export const lightChartPalette: EduPiChartPalette = {
+  terracotta: '#C45A3B',
+  pine: '#2E6F5E',
+  slate: '#3D5A80',
+  ochre: '#C68B2C',
+  plum: '#6E5A8A',
+  teal: '#3A7D8C',
+  warmGray: '#6B655B',
+  track: '#EAE4D8',
+  grid: '#D4CBB9',
+  heatmapScale: ['#EAE3D5', '#E7D5C4', '#E4B799', '#DE9468', '#D96D3B', '#B42318'],
+};
+
+export const darkChartPalette: EduPiChartPalette = {
+  terracotta: '#E07A5B',
+  pine: '#4EA68E',
+  slate: '#6E90B8',
+  ochre: '#DFAD55',
+  plum: '#9B85BA',
+  teal: '#5FA3B3',
+  warmGray: '#8C887F',
+  track: '#272A32',
+  grid: '#3B3F4A',
+  heatmapScale: ['#252522', '#2E2B29', '#4A362B', '#73452E', '#A85734', '#F0756E'],
+};
+
+/**
+ * Three-step elevation shadows translated natively from Pigou UI `--pg-shadow-1/2/3`
+ * for iOS/Android while keeping dark-mode contrast calm and crisp.
+ */
+export function resolveShadows(isDark: boolean, shadowColor: string): EduPiShadows {
+  return {
+    none: {
+      shadowColor: 'transparent',
+      shadowOffset: { width: 0, height: 0 },
+      shadowOpacity: 0,
+      shadowRadius: 0,
+      elevation: 0,
+    },
+    sm: {
+      shadowColor,
+      shadowOffset: { width: 0, height: 1 },
+      shadowOpacity: isDark ? 0.2 : 0.045,
+      shadowRadius: isDark ? 4 : 3,
+      elevation: isDark ? 2 : 1,
+    },
+    md: {
+      shadowColor,
+      shadowOffset: { width: 0, height: 3 },
+      shadowOpacity: isDark ? 0.28 : 0.07,
+      shadowRadius: 10,
+      elevation: isDark ? 4 : 3,
+    },
+    lg: {
+      shadowColor,
+      shadowOffset: { width: 0, height: 6 },
+      shadowOpacity: isDark ? 0.36 : 0.11,
+      shadowRadius: 18,
+      elevation: isDark ? 8 : 6,
+    },
+  };
+}
 
 // Strict 4px radius scale matching nested radius math (outer = inner + padding)
 export const radii = {
@@ -413,39 +582,42 @@ export const typography = {
 export const SPRING_CONFIGS = {
   // Critically damped press-in: taut, zero wobble
   pressIn: { stiffness: 500, damping: 38, mass: 0.7, useNativeDriver: true },
-  // Crisp Apple rebound on press-out
-  pressOut: { stiffness: 380, damping: 26, mass: 0.8, useNativeDriver: true },
+  // Crisp Apple / Pigou press-feedback rebound on press-out
+  pressOut: { stiffness: 420, damping: 26, mass: 0.78, useNativeDriver: true },
   // SegmentedControl thumb, Tab indicator, Toast, Capsule entrance
-  snappy: { stiffness: 360, damping: 26, mass: 0.85, useNativeDriver: true },
-  // Launch wordmark, Login π handoff, FloatingAiBot edge snap, RollingNumber
-  gentle: { stiffness: 250, damping: 26, mass: 0.95, useNativeDriver: true },
+  snappy: { stiffness: 380, damping: 26, mass: 0.82, useNativeDriver: true },
+  // CardDeck swipe-to-cycle, Launch wordmark, FloatingAiBot edge snap, RollingNumber
+  gentle: { stiffness: 260, damping: 26, mass: 0.92, useNativeDriver: true },
 } as const;
 
 export const motion = {
-  pressScale: 0.975,
+  pressScale: 0.968,
   rowPressScale: 0.988,
-  durationFastMin: 130,
-  durationFast: 175,
-  durationFastMax: 230,
-  durationMediumMin: 280,
-  durationMedium: 360,
-  durationMediumMax: 480,
-  durationSlowMin: 680,
-  durationSlow: 920,
-  durationSlowMax: 1200,
-  durationExit: 170,
-  reduceMotionCap: 180,
+  /** Pigou UI aligned three-band durations (140ms / 260ms / 560ms) */
+  durationFastMin: 110,
+  durationFast: 140,
+  durationFastMax: 200,
+  durationMediumMin: 220,
+  durationMedium: 260,
+  durationMediumMax: 380,
+  durationSlowMin: 480,
+  durationSlow: 560,
+  durationSlowMax: 840,
+  durationExit: 150,
+  reduceMotionCap: 140,
   springSnappy: {
     damping: 26,
-    stiffness: 360,
-    mass: 0.85,
+    stiffness: 380,
+    mass: 0.82,
   },
   springGentle: {
     damping: 26,
-    stiffness: 250,
-    mass: 0.95,
+    stiffness: 260,
+    mass: 0.92,
   },
-  fast: 175,
+  fast: 140,
+  normal: 260,
+  slow: 560,
   surface: 220,
 } as const;
 

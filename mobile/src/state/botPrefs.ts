@@ -16,6 +16,7 @@ import {
   type BotAvatarShading,
   type BotAvatarShapeId,
   type RealtimeProviderId,
+  type VoiceRealtimeProtocol,
 } from '@/utils/botCallState';
 
 export const BOT_PREF_KEY = 'edupi_bot_avatar_pref_v2';
@@ -24,6 +25,10 @@ export interface BotVoicePreferences extends BotAvatarAppearance {
   provider: RealtimeProviderId;
   voice: string;
   autoGreeting: boolean;
+  /** Non-secret cached metadata for displaying active custom realtime model instantaneously. */
+  customLabel?: string | null;
+  customModelId?: string | null;
+  customProtocol?: VoiceRealtimeProtocol | null;
 }
 
 export const DEFAULT_BOT_VOICE_PREFS: BotVoicePreferences = {
@@ -82,12 +87,16 @@ export async function hydrateBotPrefs(): Promise<BotVoicePreferences> {
           voice?: string;
           autoGreeting?: boolean;
           chimeDefaultV2?: boolean;
+          customLabel?: string | null;
+          customModelId?: string | null;
+          customProtocol?: VoiceRealtimeProtocol | null;
         }
       >;
       const provider: RealtimeProviderId =
         parsed.provider === 'openai-mini' ||
         parsed.provider === 'openai-pro' ||
-        parsed.provider === 'qwen'
+        parsed.provider === 'qwen' ||
+        parsed.provider === 'custom'
           ? parsed.provider
           : 'qwen';
       const voice = resolveVoiceForProvider(provider, parsed.voice);
@@ -95,6 +104,13 @@ export async function hydrateBotPrefs(): Promise<BotVoicePreferences> {
         parsed.chimeDefaultV2 && typeof parsed.autoGreeting === 'boolean'
           ? parsed.autoGreeting
           : false;
+      const customProtocol: VoiceRealtimeProtocol | null =
+        parsed.customProtocol === 'openai-ga' ||
+        parsed.customProtocol === 'openai-beta' ||
+        parsed.customProtocol === 'qwen-omni-native' ||
+        parsed.customProtocol === 'qwen-text-tts'
+          ? parsed.customProtocol
+          : null;
       cachedBotPrefs = {
         shape:
           typeof parsed.shape === 'string' && VALID_SHAPES.has(parsed.shape)
@@ -121,6 +137,9 @@ export async function hydrateBotPrefs(): Promise<BotVoicePreferences> {
         provider,
         voice,
         autoGreeting,
+        customLabel: typeof parsed.customLabel === 'string' ? parsed.customLabel : null,
+        customModelId: typeof parsed.customModelId === 'string' ? parsed.customModelId : null,
+        customProtocol,
       };
       hydrated = true;
       emitBotPrefs();
@@ -146,7 +165,8 @@ export async function updateBotPrefsGlobal(
   const nextProvider: RealtimeProviderId =
     patch.provider === 'openai-mini' ||
     patch.provider === 'openai-pro' ||
-    patch.provider === 'qwen'
+    patch.provider === 'qwen' ||
+    patch.provider === 'custom'
       ? patch.provider
       : base.provider;
   const nextVoice =
@@ -177,6 +197,11 @@ export async function updateBotPrefsGlobal(
     voice: nextVoice,
     autoGreeting:
       typeof patch.autoGreeting === 'boolean' ? patch.autoGreeting : base.autoGreeting,
+    customLabel: patch.customLabel !== undefined ? patch.customLabel : base.customLabel ?? null,
+    customModelId:
+      patch.customModelId !== undefined ? patch.customModelId : base.customModelId ?? null,
+    customProtocol:
+      patch.customProtocol !== undefined ? patch.customProtocol : base.customProtocol ?? null,
   };
   cachedBotPrefs = next;
   hydrated = true;

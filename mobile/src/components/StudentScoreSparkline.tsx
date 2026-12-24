@@ -1,18 +1,20 @@
-import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import React, { useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Line, Polyline } from 'react-native-svg';
 
 import { useTheme } from '@/theme';
+import { triggerSelectionHaptic } from '@/ui';
 import type { ScoreSparklinePoint } from '@/utils/studentDossierHelpers';
 
 export function StudentScoreSparkline({ points }: { points: readonly ScoreSparklinePoint[] }) {
-  const { colors, radii, typography } = useTheme();
+  const { chartPalette, colors, radii, typography } = useTheme();
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   if (points.length < 2) return null;
 
   const width = 260;
-  const height = 56;
+  const height = 60;
   const padX = 12;
-  const padY = 10;
+  const padY = 11;
 
   const vals = points.map((p) => p.value);
   const minVal = Math.min(...vals);
@@ -29,11 +31,27 @@ export function StudentScoreSparkline({ points }: { points: readonly ScoreSparkl
   });
 
   const polylineStr = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
-  const latest = points[points.length - 1];
-  const prev = points[points.length - 2];
-  const delta = Math.round((latest.value - prev.value) * 10) / 10;
-  const deltaLabel = delta > 0 ? `+${delta}` : delta < 0 ? `${delta}` : '持平';
-  const deltaColor = delta > 0 ? colors.success : delta < 0 ? colors.danger : colors.textMuted;
+  const latestIdx = points.length - 1;
+  const activeIdx =
+    selectedIndex !== null && selectedIndex >= 0 && selectedIndex < points.length
+      ? selectedIndex
+      : latestIdx;
+  const isInspecting = selectedIndex !== null && selectedIndex !== latestIdx;
+  const activePoint = points[activeIdx];
+  const prevPoint = activeIdx > 0 ? points[activeIdx - 1] : null;
+  const delta = prevPoint ? Math.round((activePoint.value - prevPoint.value) * 10) / 10 : null;
+  const deltaLabel =
+    delta === null ? '首测' : delta > 0 ? `+${delta}` : delta < 0 ? `${delta}` : '持平';
+  const deltaColor =
+    delta === null
+      ? colors.textMuted
+      : delta > 0
+        ? colors.success
+        : delta < 0
+          ? colors.danger
+          : colors.textMuted;
+  const activeCoord = coords[activeIdx];
+  const latest = points[latestIdx];
 
   return (
     <View
@@ -46,8 +64,12 @@ export function StudentScoreSparkline({ points }: { points: readonly ScoreSparkl
         },
       ]}>
       <View style={styles.headRow}>
-        <Text style={[typography.caption1, { color: colors.text, fontWeight: '700' }]}>
-          历次成绩走势（近 {points.length} 次）
+        <Text
+          numberOfLines={1}
+          style={[typography.caption1, { color: colors.text, fontWeight: '700', flex: 1 }]}>
+          {isInspecting
+            ? `${activePoint.label || activePoint.date || `第 ${activeIdx + 1} 次`}`
+            : `历次成绩走势（近 ${points.length} 次）`}
         </Text>
         <View style={styles.metricRight}>
           <Text
@@ -55,7 +77,7 @@ export function StudentScoreSparkline({ points }: { points: readonly ScoreSparkl
               typography.caption1,
               { color: colors.text, fontWeight: '700', fontVariant: ['tabular-nums'] },
             ]}>
-            最新 {latest.value}
+            {isInspecting ? `第${activeIdx + 1}次 ${activePoint.value}` : `最新 ${activePoint.value}`}
           </Text>
           <Text
             style={[
@@ -67,40 +89,85 @@ export function StudentScoreSparkline({ points }: { points: readonly ScoreSparkl
         </View>
       </View>
 
-      <Svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`}>
-        <Line
-          x1={padX}
-          y1={height - padY}
-          x2={width - padX}
-          y2={height - padY}
-          stroke={colors.separator}
-          strokeWidth={1}
-          strokeDasharray="3,3"
-        />
-        <Polyline
-          points={polylineStr}
-          fill="none"
-          stroke={colors.accent}
-          strokeWidth={2.2}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        {coords.map((c, idx) => (
-          <Circle
-            key={`${c.point.date}-${idx}`}
-            cx={c.x}
-            cy={c.y}
-            r={idx === coords.length - 1 ? 4 : 2.8}
-            fill={idx === coords.length - 1 ? colors.accent : colors.canvasPlain}
-            stroke={colors.accent}
-            strokeWidth={1.8}
+      <View style={styles.chartHost}>
+        <Svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`}>
+          <Line
+            x1={padX}
+            y1={height - padY}
+            x2={width - padX}
+            y2={height - padY}
+            stroke={chartPalette.grid}
+            strokeWidth={1}
+            strokeDasharray="3,3"
           />
-        ))}
-      </Svg>
+          {activeCoord ? (
+            <Line
+              x1={activeCoord.x}
+              y1={padY - 2}
+              x2={activeCoord.x}
+              y2={height - padY}
+              stroke={colors.accent}
+              strokeWidth={1}
+              strokeDasharray="2,2"
+              opacity={0.45}
+            />
+          ) : null}
+          <Polyline
+            points={polylineStr}
+            fill="none"
+            stroke={colors.accent}
+            strokeWidth={2.2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          {coords.map((c, idx) => {
+            const isSelected = idx === activeIdx;
+            return (
+              <React.Fragment key={`${c.point.date}-${idx}`}>
+                {isSelected ? (
+                  <Circle cx={c.x} cy={c.y} r={7.5} fill={colors.accent} opacity={0.18} />
+                ) : null}
+                <Circle
+                  cx={c.x}
+                  cy={c.y}
+                  r={isSelected ? 4.3 : 2.8}
+                  fill={isSelected ? colors.accent : colors.canvasPlain}
+                  stroke={colors.accent}
+                  strokeWidth={isSelected ? 2 : 1.7}
+                />
+              </React.Fragment>
+            );
+          })}
+        </Svg>
+
+        {/* Full-height segmented touch targets so mobile taps snap cleanly to each exam point */}
+        <View style={styles.touchLayer}>
+          {points.map((pt, idx) => (
+            <Pressable
+              key={`hit-${pt.date}-${idx}`}
+              accessibilityRole="button"
+              accessibilityLabel={`查看 ${pt.label || pt.date || `第 ${idx + 1} 次`} 成绩 ${pt.value}`}
+              onPress={() => {
+                triggerSelectionHaptic();
+                setSelectedIndex((prev) => (prev === idx ? null : idx));
+              }}
+              style={styles.touchColumn}
+            />
+          ))}
+        </View>
+      </View>
 
       <View style={styles.axisRow}>
         <Text numberOfLines={1} style={[typography.caption2, { color: colors.textDim }]}>
           {points[0].date || points[0].label} ({points[0].value})
+        </Text>
+        <Text
+          numberOfLines={1}
+          style={[
+            typography.caption2,
+            { color: isInspecting ? colors.accent : colors.textDim, fontWeight: isInspecting ? '600' : '400' },
+          ]}>
+          {isInspecting ? `${activePoint.date || activePoint.label} · 再点复原` : '点折点看单次'}
         </Text>
         <Text numberOfLines={1} style={[typography.caption2, { color: colors.textDim }]}>
           {latest.date || latest.label} ({latest.value})
@@ -128,6 +195,22 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
+  },
+  chartHost: {
+    position: 'relative',
+    width: '100%',
+  },
+  touchLayer: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    flexDirection: 'row',
+  },
+  touchColumn: {
+    flex: 1,
+    height: '100%',
   },
   axisRow: {
     flexDirection: 'row',

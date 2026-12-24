@@ -491,51 +491,51 @@ export function QuickSnapSheet({
   return (
     <Sheet visible={visible} title="一键上传 · 拍照与多格式文档" onClose={resetAndClose}>
       <View style={{ gap: spacing.md }}>
-        {/* 5 Scene Selector Grid */}
-        <View style={styles.sceneGrid}>
-          {SNAP_SCENES.map((item, idx) => {
-            const active = scene === item.id;
-            const isFullWidth = SNAP_SCENES.length % 2 === 1 && idx === SNAP_SCENES.length - 1;
-            return (
-              <Pressable
-                key={item.id}
-                accessibilityRole="button"
-                onPress={() => {
-                  triggerLightHaptic();
-                  setSceneOverride(item.id);
-                }}
-                style={[
-                  styles.sceneCard,
-                  isFullWidth && styles.sceneCardWide,
-                  {
-                    backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
-                    borderColor: active ? colors.accent : colors.separator,
-                    borderRadius: radii.md,
-                  },
-                ]}>
-                <View style={styles.sceneHeaderRow}>
+        {/* Compact Horizontal Scene Selector Strip (Pigou Progressive Disclosure — lifts camera actions above the fold) */}
+        <View style={{ gap: 6 }}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 7 }}>
+            {SNAP_SCENES.map((item) => {
+              const active = scene === item.id;
+              return (
+                <Pressable
+                  key={item.id}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => {
+                    triggerLightHaptic();
+                    setSceneOverride(item.id);
+                  }}
+                  style={[
+                    styles.scenePill,
+                    {
+                      backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
+                      borderColor: active ? colors.accent : colors.separator,
+                      borderRadius: radii.pill,
+                    },
+                  ]}>
                   <SymbolIcon
                     name={item.icon}
-                    size={15}
+                    size={13}
                     color={active ? colors.accent : colors.textMuted}
                   />
                   <Text
                     numberOfLines={1}
                     style={[
-                      typography.footnote,
-                      { color: active ? colors.accent : colors.text, fontWeight: '700', flex: 1 },
+                      typography.caption1,
+                      { color: active ? colors.accent : colors.text, fontWeight: active ? '700' : '600' },
                     ]}>
                     {item.title}
                   </Text>
-                </View>
-                <Text
-                  numberOfLines={2}
-                  style={[typography.caption2, { color: colors.textMuted, lineHeight: 15 }]}>
-                  {item.subtitle}
-                </Text>
-              </Pressable>
-            );
-          })}
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+          <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted, paddingHorizontal: 2 }]}>
+            {activeSpec.subtitle}
+          </Text>
         </View>
 
         {/* Camera / Photo / File Preview Zone */}
@@ -947,6 +947,14 @@ export function QuickSnapSheet({
 }
 
 const styles = StyleSheet.create({
+  scenePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   sceneGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
