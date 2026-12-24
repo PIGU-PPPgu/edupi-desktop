@@ -32,3 +32,9 @@
 - `deno check security-guards.ts crypto-quota.ts` + AES-256-GCM / `authorizeAndConsumeVoiceCall` / `validateSafeExternalWssUrl` 运行时测试：通过
 - `mobile`: `npx tsc --noEmit` 与 `npx eslint --max-warnings=0`：零报错零警告通过
 - `python3 -m py_compile scripts/edupi-voice-relay.py`：通过
+
+## 4. WorkClaw 生产部署与 TestFlight 发版回执
+- **WorkClaw `edupi-mobile-chat`（Edge Function）**：部署 4 个文件（零基线漂移），`supabase_edge_runtime_edupi-desktop`（Deno v2.1.4）零报错重启，`GET /functions/v1/edupi-mobile-chat` 正常响应鉴权拦截（`HTTP 401`）。
+- **WorkClaw `edupi-voice-relay.service`**：SHA256 `4f5340e959d81ff2...`，服务状态 `active`，`GET /voice-realtime` 返回 `custom_realtime_duplex`、`test_realtime_probe` 与 `qwen_tts_hot_slots: {"longanqian": 2}`；`POST /voice-realtime/test-realtime` 无凭证请求返回 `HTTP 401`。
+- **iOS TestFlight 发版**：`./scripts/ios-testflight-upload.sh` 成功完成归档、签名校验与上传（`TESTFLIGHT_UPLOAD_SUCCEEDED=1.0.0 (128)`，耗时 6m32s）。
+
