@@ -32,6 +32,7 @@ const {
   formatL5FeishuPerceptionBadge,
   formatL5LearnedPreferenceLabels,
   formatL5MathVerificationBadge,
+  formatL5MinutesSavedLabel,
   formatL5ModelStatusBadge,
   formatL5ObservationBadge,
   formatL5PerceptionBadge,
@@ -51,6 +52,7 @@ const {
   resolveReadyPackDocxAction,
   resolveReadyPackOfficeAction,
   summarizeL5CardExplainability,
+  summarizeL5WeeklyImpact,
 } = await jiti.import("./EduPiL5ReadyInbox.tsx");
 
 function sampleInbox(overrides = {}) {
@@ -2038,4 +2040,84 @@ test("Phase 16: EduPiL5ReadyInbox renders Feishu read-only perception badge, con
     }),
     null
   );
+});
+
+test("Phase 17B: weekly impact helper, toggle button, and Core native Feishu auth_expired dedupe work cleanly", () => {
+  assert.equal(formatL5MinutesSavedLabel(0), "0 分钟");
+  assert.equal(formatL5MinutesSavedLabel(45), "45 分钟");
+  assert.equal(formatL5MinutesSavedLabel(150), "2.5 小时（150 分钟）");
+
+  const obs = {
+    windowDays: 7,
+    targetDecisionDays: 7,
+    targetDecisions: 20,
+    activeDecisionDays: 7,
+    totalDecisions: 22,
+    approveCount: 18,
+    modifyCount: 2,
+    dismissCount: 2,
+    effectiveDeflectionRate: 0.9091,
+    falseAlarmRate: 0.0909,
+    estimatedMinutesSaved: 360,
+    byCategory: [
+      { category: "parent_meeting_pack", total: 6, approveCount: 5, modifyCount: 1, dismissCount: 0, estimatedMinutesSaved: 140 },
+      { category: "exam_prep_review", total: 8, approveCount: 6, modifyCount: 1, dismissCount: 1, estimatedMinutesSaved: 132 },
+      { category: "other", total: 2, approveCount: 1, modifyCount: 0, dismissCount: 1, estimatedMinutesSaved: 10 },
+    ],
+    status: "meets_dogfood_l4_bar",
+    external_send: false,
+    fact_write: false,
+  };
+  const impact = summarizeL5WeeklyImpact(obs);
+  assert.equal(impact?.isL4Met, true);
+  assert.equal(impact?.savedLabel, "6 小时（360 分钟）");
+  assert.equal(impact?.deflectionLabel, "91%");
+  assert.equal(impact?.falseAlarmLabel, "9%");
+  assert.equal(impact?.byCategory[0].label, "家长会包");
+  assert.equal(impact?.byCategory[2].label, "其他事项");
+
+  const html = renderToStaticMarkup(
+    React.createElement(EduPiL5ReadyInbox, {
+      open: true,
+      variant: "dashboard",
+      inbox: sampleInbox({ l4Observation: obs }),
+      onContinueInChat: () => {},
+    })
+  );
+  assert.ok(html.includes("本周省时与抵挡实绩"), "dashboard must render weekly impact toggle button");
+  assert.ok(html.includes("省 6 小时"), "toggle button should surface concise estimated time saved");
+
+  // Core native Feishu auth_expired reminder must not be duplicated by Desktop fallback probe
+  const base = sampleInbox({
+    feishuPerception: {
+      enabled: true,
+      available: true,
+      authenticated: false,
+      botAvailable: false,
+      userAvailable: false,
+      authExpired: true,
+      error: "99991663 tenant_access_token expired",
+      readOnly: true,
+      lastSyncedAt: null,
+    },
+  });
+  base.pendingApprovals[0].suspendPayload.urgentReminders = [
+    {
+      id: "core-feishu-auth-1",
+      kind: "auth_expired",
+      title: "飞书只读感知登录态失效",
+      detail: "飞书认证过期，请重新登录",
+    },
+    {
+      id: "core-zhixue-auth-1",
+      kind: "auth_expired",
+      title: "智学网同步登录态失效",
+      detail: "智学网登录态失效，请重新扫码",
+    },
+  ];
+  const deduped = collectL5UrgentReminders(base);
+  const feishuRows = deduped.filter((r) => r.kind === "auth_expired" && r.title.includes("飞书"));
+  const zhixueRows = deduped.filter((r) => r.kind === "auth_expired" && r.title.includes("智学网"));
+  assert.equal(feishuRows.length, 1, "must deduplicate Core native Feishu auth_expired against Desktop probe fallback");
+  assert.equal(zhixueRows.length, 1, "coexisting Zhixue auth_expired reminder must be preserved");
 });

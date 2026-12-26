@@ -403,6 +403,15 @@ export interface L5TraceSpan {
   error?: unknown;
 }
 
+export interface L5SelfObservationCategoryBreakdown {
+  category: string;
+  total: number;
+  approveCount: number;
+  modifyCount: number;
+  dismissCount: number;
+  estimatedMinutesSaved: number;
+}
+
 export interface L5SelfObservationSummary {
   windowDays: number;
   targetDecisionDays: number;
@@ -414,6 +423,9 @@ export interface L5SelfObservationSummary {
   dismissCount: number;
   effectiveDeflectionRate: number | null;
   falseAlarmRate: number | null;
+  estimatedMinutesSaved?: number;
+  byCategory?: L5SelfObservationCategoryBreakdown[];
+  timeEstimateBasis?: string;
   status: "insufficient_data" | "meets_dogfood_l4_bar" | "below_threshold";
   external_send: false;
   fact_write: false;
