@@ -282,15 +282,29 @@ export function collectL5UrgentReminders(
     if (pending.suspendPayload?.redactedDeletedStudent === true) continue;
     pushList(pending.suspendPayload?.urgentReminders);
   }
-  if (
-    out.length === 0 &&
-    Array.isArray(inbox.recentCompleted) &&
-    inbox.recentCompleted[0]?.output &&
-    (inbox.recentCompleted[0].output as unknown as Record<string, unknown>).redactedDeletedStudent !== true
-  ) {
-    pushList(inbox.recentCompleted[0].output.urgentReminders);
-  }
+  const latestCompleted = Array.isArray(inbox.recentCompleted) ? inbox.recentCompleted[0] : null;
+  const completedUrgentReminders =
+    latestCompleted?.output &&
+    (latestCompleted.output as unknown as Record<string, unknown>).redactedDeletedStudent !== true &&
+    Array.isArray(latestCompleted.output.urgentReminders)
+      ? latestCompleted.output.urgentReminders
+      : undefined;
   const fp = inbox.feishuPerception;
+  if (completedUrgentReminders) {
+    if (out.length === 0) {
+      pushList(completedUrgentReminders);
+    } else if (fp && fp.enabled && fp.authExpired) {
+      pushList(
+        completedUrgentReminders.filter(
+          (item) =>
+            Boolean(item && typeof item === "object") &&
+            item.kind === "auth_expired" &&
+            typeof item.title === "string" &&
+            item.title.includes("飞书")
+        )
+      );
+    }
+  }
   const hasCoreFeishuAuthReminder = out.some(
     (item) => item.kind === "auth_expired" && item.title.includes("飞书")
   );

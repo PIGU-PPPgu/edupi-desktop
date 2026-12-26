@@ -165,6 +165,8 @@
     "dompurify": "3.5.1",
     "domutils": "4.1.2",
     "es-toolkit": "1.54.0",
+    "hast-util-from-html": "2.1.0",
+    "hast-util-raw": "9.2.2",
     "parse5": "8.1.1",
     "undici": "8.12.2",
     "brace-expansion@5.0.9": "5.0.12",

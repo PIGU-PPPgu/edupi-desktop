@@ -2120,4 +2120,54 @@ test("Phase 17B: weekly impact helper, toggle button, and Core native Feishu aut
   const zhixueRows = deduped.filter((r) => r.kind === "auth_expired" && r.title.includes("智学网"));
   assert.equal(feishuRows.length, 1, "must deduplicate Core native Feishu auth_expired against Desktop probe fallback");
   assert.equal(zhixueRows.length, 1, "coexisting Zhixue auth_expired reminder must be preserved");
+
+  // Codex P2 regression: when pending approval already has a non-Feishu urgent reminder and
+  // recentCompleted[0] holds the Core-native Feishu auth_expired reminder, do not duplicate fallback
+  const splitInbox = sampleInbox({
+    feishuPerception: {
+      enabled: true,
+      available: true,
+      authenticated: false,
+      botAvailable: false,
+      userAvailable: false,
+      authExpired: true,
+      error: "99991663 tenant_access_token expired",
+      readOnly: true,
+      lastSyncedAt: null,
+    },
+    recentCompleted: [
+      {
+        runId: "completed-feishu-auth",
+        createdAt: "2026-12-26T08:00:00Z",
+        output: {
+          summary: [],
+          urgentReminders: [
+            {
+              id: "core-feishu-completed-1",
+              kind: "auth_expired",
+              title: "飞书只读感知登录态失效",
+              detail: "飞书认证过期，请重新登录",
+            },
+          ],
+        },
+      },
+    ],
+  });
+  splitInbox.pendingApprovals[0].suspendPayload.urgentReminders = [
+    {
+      id: "core-zhixue-pending-1",
+      kind: "auth_expired",
+      title: "智学网同步登录态失效",
+      detail: "智学网登录态失效，请重新扫码",
+    },
+  ];
+  const splitReminders = collectL5UrgentReminders(splitInbox);
+  assert.equal(
+    splitReminders.some((r) => r.id === "feishu-auth-expired"),
+    false,
+    "must not append Desktop fallback Feishu alert when recentCompleted already carries Core native Feishu auth_expired"
+  );
+  assert.equal(splitReminders.length, 2);
+  assert.equal(splitReminders[0].id, "core-zhixue-pending-1");
+  assert.equal(splitReminders[1].id, "core-feishu-completed-1");
 });
