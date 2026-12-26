@@ -65,6 +65,7 @@ function hashClipNotice(raw: string): string {
 
 function formatSourceKindLabel(kind: L5SourceKind): string {
   if (kind === 'dingtalk') return '钉钉';
+  if (kind === 'feishu') return '飞书';
   if (kind === 'desktop_folder') return '电脑文件';
   if (kind === 'zhixue') return '智学网';
   if (kind === 'timetable') return '课表';
@@ -127,6 +128,7 @@ export function L5MorningDeskSection({
   const { showToast } = useToast();
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [dismissedZhixueWeek, setDismissedZhixueWeek] = useState<string | null>(null);
+  const [dismissedFeishuBanner, setDismissedFeishuBanner] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -146,7 +148,7 @@ export function L5MorningDeskSection({
   const [clipDraft, setClipDraft] = useState('');
   const [pendingSheetOpen, setPendingSheetOpen] = useState(false);
   const [pendingSourceFilter, setPendingSourceFilter] = useState<
-    'all' | 'dingtalk' | 'desktop_folder' | 'zhixue'
+    'all' | 'dingtalk' | 'feishu' | 'desktop_folder' | 'zhixue'
   >('all');
   const [expandedAlertId, setExpandedAlertId] = useState<string | null>(null);
   const [expandedSignalId, setExpandedSignalId] = useState<string | null>(null);
@@ -842,6 +844,46 @@ export function L5MorningDeskSection({
             </View>
           ) : null}
 
+          {/* M142: Desktop Phase 16 Feishu read-only perception auth expiry banner */}
+          {!dismissedFeishuBanner &&
+          sourceHealth?.items.some((item) => item.id === 'feishu' && item.status === 'needs_reauth') ? (
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                paddingHorizontal: 10,
+                paddingVertical: 8,
+                borderRadius: radii.sm,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: colors.warning,
+                backgroundColor: colors.surfaceSoft,
+              }}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text
+                  numberOfLines={1}
+                  style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                  飞书同步授权已过期
+                </Text>
+                <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+                  请在电脑端「感知与连接」重新授权飞书（仅只读同步）
+                </Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="暂不提醒飞书重新授权"
+                hitSlop={6}
+                onPress={() => {
+                  triggerLightHaptic();
+                  setDismissedFeishuBanner(true);
+                }}
+                style={styles.iconAction}>
+                <SymbolIcon name="xmark" size={12} color={colors.textDim} />
+              </Pressable>
+            </View>
+          ) : null}
+
           {/* Ready Real Files Stack — Side-by-Side C-Mode Actions */}
           {deliverables.length > 0 ? (
             <View style={{ gap: spacing.xs }}>
@@ -1174,7 +1216,7 @@ export function L5MorningDeskSection({
         title="添加通知">
         <View style={{ gap: spacing.md }}>
           <Text style={[typography.footnote, { color: colors.textMuted }]}>
-            粘贴钉钉或学校通知，自动识别截止时间。
+            粘贴钉钉、飞书或学校通知，自动识别截止时间。
           </Text>
           <TextInput
             multiline
@@ -1234,6 +1276,7 @@ export function L5MorningDeskSection({
                   [
                     ['all', '全部', visiblePendingSignals.length],
                     ['dingtalk', '钉钉', visiblePendingSignals.filter((s) => s.source_kind === 'dingtalk').length],
+                    ['feishu', '飞书', visiblePendingSignals.filter((s) => s.source_kind === 'feishu').length],
                     ['desktop_folder', '电脑文件', visiblePendingSignals.filter((s) => s.source_kind === 'desktop_folder').length],
                     ['zhixue', '智学网', visiblePendingSignals.filter((s) => s.source_kind === 'zhixue').length],
                   ] as const

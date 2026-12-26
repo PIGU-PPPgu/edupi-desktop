@@ -26,6 +26,8 @@ import {
   type DocumentTemplateSkill,
   type DocumentTemplateSpec,
 } from '@/api';
+import { triggerHeadlessJob, type HeadlessJobKind } from '@/api/headlessJobs';
+import { HeadlessJobsBanner } from '@/components/HeadlessJobsBanner';
 import { WslhNoticeLibrarySheet } from '@/components/WslhRiskAndNoticeSheets';
 import { queryKeys, useDocumentTemplatesQuery, usePullToRefresh } from '@/state/queries';
 import { useSession } from '@/state/session';
@@ -69,6 +71,22 @@ const CATEGORY_LABELS: Record<DocTemplateCategory, string> = {
   research: '校本教研',
   notice: '通知',
 };
+
+const CATEGORY_TOPIC_PRESETS: Record<DocTemplateCategory, readonly string[]> = {
+  study_guide: ['新课导学案', '单元复习学案', '易错专题突破'],
+  homework: ['本节课后分层作业', '周末巩固练习', '错题重练清单'],
+  exam: ['随堂 15 分钟小测', '单元阶段检测卷', '期中模拟卷'],
+  lesson_plan: ['新授课教学设计', '公开课详案', '试卷讲评教案'],
+  research: ['教研主题发言稿', '单元集体备课方案', '教学反思总结'],
+  notice: ['阶段家长通知', '活动安全告知书', '放假安排通知'],
+};
+
+function mapTemplateCategoryToJobKind(cat: DocTemplateCategory): HeadlessJobKind {
+  if (cat === 'exam') return 'compose_paper';
+  if (cat === 'homework') return 'layered_homework';
+  if (cat === 'lesson_plan') return 'lecture_plan';
+  return 'generate_doc';
+}
 
 const MARGIN_PRESETS: readonly { label: string; value: { top: number; bottom: number; left: number; right: number } }[] = [
   { label: '窄边距 1.27cm', value: { top: 1.27, bottom: 1.27, left: 1.27, right: 1.27 } },
@@ -293,6 +311,13 @@ export default function DocumentTemplatesScreen() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const busyRef = useRef<string | null>(null);
   const [noticeLibraryOpen, setNoticeLibraryOpen] = useState(false);
+
+  // M141: In-place Headless Generation Modal state
+  const [directGenTemplate, setDirectGenTemplate] = useState<DocumentTemplateSkill | null>(null);
+  const [directGenTopic, setDirectGenTopic] = useState('');
+  const [directGenClass, setDirectGenClass] = useState('');
+  const [directGenFormat, setDirectGenFormat] = useState<'latex_pdf' | 'word_docx'>('latex_pdf');
+  const [directGenSubmitting, setDirectGenSubmitting] = useState(false);
 
   // Editor / Import Sheet state
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -576,6 +601,62 @@ export default function DocumentTemplatesScreen() {
     router.push({ pathname: '/chat', params: { prompt } } as Href);
   };
 
+  const openDirectGenSheet = (tpl: DocumentTemplateSkill) => {
+    triggerLightHaptic();
+    setDirectGenTemplate(tpl);
+    setDirectGenTopic('');
+    setDirectGenClass(wslh.activeClassName || '');
+    setDirectGenFormat(
+      tpl.template_spec_json?.output_format === 'word_docx' ? 'word_docx' : 'latex_pdf',
+    );
+  };
+
+  const handleSubmitDirectGen = async () => {
+    if (!workspaceId || !directGenTemplate || directGenSubmitting) return;
+    const topic = directGenTopic.trim();
+    if (!topic) {
+      triggerErrorHaptic();
+      showToast('请先填写课题或出稿要求', 'warning');
+      return;
+    }
+    setDirectGenSubmitting(true);
+    triggerLightHaptic();
+    try {
+      const catName = CATEGORY_LABELS[directGenTemplate.template_category] || '文档';
+      const fmtLabel =
+        directGenFormat === 'word_docx' ? '可编辑 Word（公式可双击修改）' : '印刷版 PDF';
+      const classStr = directGenClass.trim();
+      const prompt = `请严格按模板「${directGenTemplate.name}」（template_id=${directGenTemplate.skill_id}，分类：${catName}）生成一份${fmtLabel}。${classStr ? `适用班级：${classStr}。` : ''}要求遵循模板留白与纯空行黑白印刷规范（解答题留空行、不画横线、不加解：）。课题与具体要求：${topic}`;
+      const job = await triggerHeadlessJob({
+        workspaceId,
+        jobKind: mapTemplateCategoryToJobKind(directGenTemplate.template_category),
+        title: `${topic}（${directGenTemplate.name}）`,
+        prompt,
+        className: classStr || undefined,
+        format: directGenFormat,
+        includeExamHeader: directGenTemplate.template_category === 'exam',
+        pageLayout:
+          directGenTemplate.template_spec_json?.page_layout === 'a3_two_col'
+            ? 'a3_two_col'
+            : 'a4_portrait',
+      });
+      triggerSuccessHaptic();
+      setDirectGenTemplate(null);
+      setDirectGenTopic('');
+      showToast(
+        job.offlineQueued
+          ? '当前弱网，已加入离线待发队列，联网后自动生成成稿'
+          : '已启动后台出稿，完成后可直接在顶部横幅预览或转发',
+        job.offlineQueued ? 'info' : 'success',
+      );
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '启动后台出稿失败', 'error');
+    } finally {
+      setDirectGenSubmitting(false);
+    }
+  };
+
   return (
     <Screen
       title="文档模板库"
@@ -604,6 +685,7 @@ export default function DocumentTemplatesScreen() {
           onPress={openImportSheet}
         />
       }>
+      <HeadlessJobsBanner workspaceId={workspaceId} />
       {/* Category filter bar */}
       <ScrollView
         horizontal
@@ -749,7 +831,7 @@ export default function DocumentTemplatesScreen() {
                 <View style={[styles.tplActions, { borderTopColor: colors.separator }]}>
                   <Pressable
                     accessibilityRole="button"
-                    onPress={() => handleUseTemplateInChat(tpl)}
+                    onPress={() => openDirectGenSheet(tpl)}
                     style={[
                       styles.primaryInlineBtn,
                       { backgroundColor: colors.accentSoft, borderRadius: radii.md },
@@ -1272,6 +1354,183 @@ export default function DocumentTemplatesScreen() {
             />
           </View>
         )}
+      </Sheet>
+
+      {/* M141: In-place Headless Document Generation Modal */}
+      <Sheet
+        visible={Boolean(directGenTemplate)}
+        onClose={() => {
+          if (!directGenSubmitting) setDirectGenTemplate(null);
+        }}
+        title="按模板后台直出">
+        {directGenTemplate ? (
+          <View style={{ gap: spacing.md }}>
+            <View
+              style={[
+                styles.metricsBanner,
+                {
+                  backgroundColor: colors.surfaceSoft,
+                  borderColor: colors.border,
+                  borderRadius: radii.md,
+                },
+              ]}>
+              <View style={styles.tplTitleRow}>
+                <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+                  {directGenTemplate.name}
+                </Text>
+                <Pill
+                  label={CATEGORY_LABELS[directGenTemplate.template_category] || '文档'}
+                  tone="accent"
+                />
+              </View>
+              <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                {formatSpecTags(directGenTemplate.template_spec_json).slice(0, 4).join(' · ')}
+              </Text>
+            </View>
+
+            <View style={{ gap: spacing.xs }}>
+              <Text style={[typography.footnote, { color: colors.textMuted, fontWeight: '600' }]}>
+                交付格式
+              </Text>
+              <View style={styles.importBtnRow}>
+                {(
+                  [
+                    { id: 'latex_pdf', label: '印刷版 PDF' },
+                    { id: 'word_docx', label: '可编辑 Word' },
+                  ] as const
+                ).map((fmt) => {
+                  const active = directGenFormat === fmt.id;
+                  return (
+                    <Pressable
+                      key={fmt.id}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        triggerSelectionHaptic();
+                        setDirectGenFormat(fmt.id);
+                      }}
+                      style={[
+                        styles.catChip,
+                        {
+                          flex: 1,
+                          alignItems: 'center',
+                          borderRadius: radii.md,
+                          backgroundColor: active ? colors.accentSoft : colors.surfaceSoft,
+                          borderColor: active ? colors.accent : colors.border,
+                        },
+                      ]}>
+                      <Text
+                        style={[
+                          typography.footnote,
+                          {
+                            color: active ? colors.accent : colors.text,
+                            fontWeight: active ? '700' : '500',
+                          },
+                        ]}>
+                        {fmt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
+            <View style={{ gap: spacing.xs }}>
+              <Text style={[typography.footnote, { color: colors.textMuted, fontWeight: '600' }]}>
+                课题与具体要求
+              </Text>
+              <View style={styles.catGrid}>
+                {(CATEGORY_TOPIC_PRESETS[directGenTemplate.template_category] || []).map(
+                  (preset) => (
+                    <Pressable
+                      key={preset}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        triggerSelectionHaptic();
+                        setDirectGenTopic((prev) =>
+                          prev.trim() ? `${prev.trim()} · ${preset}` : preset,
+                        );
+                      }}
+                      style={[
+                        styles.catChip,
+                        {
+                          borderRadius: radii.pill,
+                          backgroundColor: colors.surfaceSoft,
+                          borderColor: colors.border,
+                        },
+                      ]}>
+                      <Text style={[typography.caption1, { color: colors.textMuted }]}>
+                        + {preset}
+                      </Text>
+                    </Pressable>
+                  ),
+                )}
+              </View>
+              <TextInput
+                value={directGenTopic}
+                onChangeText={setDirectGenTopic}
+                multiline
+                placeholder="例如：一元一次方程应用题（工程与行程），基础 6 题 + 提高 2 题，40 分钟份量"
+                placeholderTextColor={colors.textDim}
+                style={[
+                  styles.multilineInput,
+                  {
+                    color: colors.text,
+                    backgroundColor: colors.surfaceSoft,
+                    borderColor: colors.border,
+                    borderRadius: radii.md,
+                    minHeight: 84,
+                  },
+                ]}
+              />
+            </View>
+
+            <View style={{ gap: spacing.xs }}>
+              <Text style={[typography.footnote, { color: colors.textMuted, fontWeight: '600' }]}>
+                适用班级（可选）
+              </Text>
+              <TextInput
+                value={directGenClass}
+                onChangeText={setDirectGenClass}
+                placeholder="如：七(2)班，留空则通用"
+                placeholderTextColor={colors.textDim}
+                style={[
+                  styles.singleInput,
+                  {
+                    color: colors.text,
+                    backgroundColor: colors.surfaceSoft,
+                    borderColor: colors.border,
+                    borderRadius: radii.md,
+                  },
+                ]}
+              />
+            </View>
+
+            <View style={{ gap: spacing.xs }}>
+              <Button
+                title={directGenSubmitting ? '正在启动后台出稿…' : '后台直出成稿'}
+                icon="sparkles"
+                variant="primary"
+                size="md"
+                fullWidth
+                loading={directGenSubmitting}
+                disabled={directGenSubmitting || !directGenTopic.trim()}
+                onPress={() => void handleSubmitDirectGen()}
+              />
+              <Button
+                title="进对话细聊"
+                variant="secondary"
+                size="sm"
+                fullWidth
+                disabled={directGenSubmitting}
+                onPress={() => {
+                  const target = directGenTemplate;
+                  setDirectGenTemplate(null);
+                  handleUseTemplateInChat(target);
+                }}
+              />
+            </View>
+          </View>
+        ) : null}
       </Sheet>
 
       {wslh.linked ? (

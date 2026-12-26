@@ -79,7 +79,13 @@ async function requestL5<T>(params: {
   return parsed as T;
 }
 
-export type L5SourceKind = 'dingtalk' | 'timetable' | 'zhixue' | 'desktop_folder' | 'manual_clip';
+export type L5SourceKind =
+  | 'dingtalk'
+  | 'feishu'
+  | 'timetable'
+  | 'zhixue'
+  | 'desktop_folder'
+  | 'manual_clip';
 export type L5DeliverableStatus = 'ready' | 'downloaded' | 'tweaking' | 'submitted' | 'skipped';
 
 export interface L5TimelineItem {

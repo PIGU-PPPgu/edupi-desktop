@@ -59,6 +59,10 @@ import {
   exportUtf8BomCsvAndShare,
 } from '@/utils/artifactExport';
 import {
+  buildDutyStudioPrintHtml,
+  buildSeatingStudioPrintHtml,
+} from '@/utils/classroomStudioPrintHtml';
+import {
   enqueueOfflineOutbox,
   isLikelyNetworkErrorMessage,
 } from '@/utils/offlineOutbox';
@@ -994,6 +998,7 @@ export function DutyStudioView({
   const [noteIdx, setNoteIdx] = useState<number | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
   const [busy, setBusy] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const state = record?.state_json;
   const slots = useMemo(() => state?.slots ?? [], [state?.slots]);
@@ -1124,45 +1129,88 @@ export function DutyStudioView({
   const focusSlot = focusIdx >= 0 ? slots[focusIdx] : null;
   const noteSlot = noteIdx !== null ? slots[noteIdx] : null;
 
+  const handleExportDutyPdf = async () => {
+    if (exportingPdf || slots.length === 0) return;
+    triggerLightHaptic();
+    setExportingPdf(true);
+    try {
+      const html = buildDutyStudioPrintHtml({
+        className: record.class_name,
+        state,
+        fairness,
+      });
+      await exportHtmlPdfAndShare({
+        html,
+        dialogTitle: `${record.class_name} 值日轮换表`,
+      });
+      triggerSuccessHaptic();
+      showToast('已生成白底省墨值日表 PDF', 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '生成值日表 PDF 失败', 'error');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   return (
     <View style={{ gap: spacing.sm }}>
       {/* Fairness strip */}
       <View
         style={[
           styles.stripCard,
-          { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radius.md },
+          { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radius.md, flexWrap: 'wrap', gap: 6 },
         ]}>
-        <Text style={[typography.caption1, { color: colors.textMuted, flex: 1 }]}>
+        <Text style={[typography.caption1, { color: colors.textMuted, flex: 1, minWidth: 160 }]}>
           已完成 {doneCount}/{slots.length} · 总次数差 {fairness?.maxSpread ?? 0} · 周五差{' '}
           {fairness?.fridaySpread ?? 0}
         </Text>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => {
-            triggerSelectionHaptic();
-            setSwapMode((v) => !v);
-            setSwapFirstIdx(null);
-          }}
-          style={[
-            styles.inlineBtn,
-            {
-              backgroundColor: swapMode ? colors.accentSoft : colors.surfaceSoft,
-              borderColor: swapMode ? colors.accentBorder : colors.borderStrong,
-            },
-          ]}>
-          <SymbolIcon
-            name="arrow.left.arrow.right"
-            size={12}
-            color={swapMode ? colors.accent : colors.text}
-          />
-          <Text
+        <View style={styles.inlineRow}>
+          <Pressable
+            accessibilityRole="button"
+            disabled={exportingPdf || slots.length === 0}
+            onPress={() => void handleExportDutyPdf()}
             style={[
-              typography.caption1,
-              { color: swapMode ? colors.accent : colors.text, fontWeight: '600' },
+              styles.inlineBtn,
+              {
+                backgroundColor: colors.surfaceSoft,
+                borderColor: colors.borderStrong,
+                opacity: exportingPdf || slots.length === 0 ? 0.55 : 1,
+              },
             ]}>
-            {swapMode ? '退出调班' : '调班互换'}
-          </Text>
-        </Pressable>
+            <SymbolIcon name="printer" size={12} color={colors.text} />
+            <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+              {exportingPdf ? '生成中…' : '打印表'}
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerSelectionHaptic();
+              setSwapMode((v) => !v);
+              setSwapFirstIdx(null);
+            }}
+            style={[
+              styles.inlineBtn,
+              {
+                backgroundColor: swapMode ? colors.accentSoft : colors.surfaceSoft,
+                borderColor: swapMode ? colors.accentBorder : colors.borderStrong,
+              },
+            ]}>
+            <SymbolIcon
+              name="arrow.left.arrow.right"
+              size={12}
+              color={swapMode ? colors.accent : colors.text}
+            />
+            <Text
+              style={[
+                typography.caption1,
+                { color: swapMode ? colors.accent : colors.text, fontWeight: '600' },
+              ]}>
+              {swapMode ? '退出调班' : '调班互换'}
+            </Text>
+          </Pressable>
+        </View>
       </View>
 
       {swapMode ? (
@@ -1417,6 +1465,7 @@ export function SeatingStudioView({
   const [compactFit, setCompactFit] = useState(false);
   const [layoutSheetOpen, setLayoutSheetOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [graphOptPreview, setGraphOptPreview] = useState<OptimizeSeatingGraphResponse | null>(null);
   const [graphOptBusy, setGraphOptBusy] = useState(false);
 
@@ -1773,6 +1822,29 @@ export function SeatingStudioView({
       handleApiError(err);
     } finally {
       setGraphOptBusy(false);
+    }
+  };
+
+  const handleExportSeatingPdf = async () => {
+    if (exportingPdf || groups.length === 0) return;
+    triggerLightHaptic();
+    setExportingPdf(true);
+    try {
+      const html = buildSeatingStudioPrintHtml({
+        className: record.class_name,
+        state,
+      });
+      await exportHtmlPdfAndShare({
+        html,
+        dialogTitle: `${record.class_name} 教室座位表`,
+      });
+      triggerSuccessHaptic();
+      showToast('已生成白底省墨座位表 PDF（已自动隐藏成绩与隐私备注）', 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '生成座位表 PDF 失败', 'error');
+    } finally {
+      setExportingPdf(false);
     }
   };
 
@@ -2320,6 +2392,23 @@ export function SeatingStudioView({
             <SymbolIcon name="arrow.up.arrow.down" size={12} color={colors.text} />
             <Text style={[typography.caption2, { color: colors.text }]}>
               讲台在{podiumPos === 'top' ? '上' : '下'}
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            disabled={exportingPdf || groups.length === 0}
+            onPress={() => void handleExportSeatingPdf()}
+            style={[
+              styles.inlineBtn,
+              {
+                backgroundColor: colors.surfaceSoft,
+                borderColor: colors.border,
+                opacity: exportingPdf || groups.length === 0 ? 0.55 : 1,
+              },
+            ]}>
+            <SymbolIcon name="printer" size={12} color={colors.text} />
+            <Text style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+              {exportingPdf ? '生成中…' : '打印座位表'}
             </Text>
           </Pressable>
         </View>

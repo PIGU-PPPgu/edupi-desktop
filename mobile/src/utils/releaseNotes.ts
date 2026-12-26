@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 124;
+  return 125;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,36 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 125,
+    version: '1.0.0',
+    date: '2026-12-26',
+    title: '高频班务与学情升级 M140–M143：白底省墨打印、模板直出、飞书感知与花名册预警',
+    summary:
+      '围绕日常高频教学与班务场景完成四项深化升级，同时包含千问语音极速流式与故障切换优化：① 座位表、值日轮换表、师徒结对表一键导出白底省墨 A4 打印 PDF（自动隐藏个人成绩与隐私备注）；② 文档模板库支持原地弹窗后台直出 PDF/Word 并展示实时生成进度（弱网自动排队），无需强跳对话；③ 手机端晨桌对齐桌面端飞书只读感知（来源标签、筛选及过期提醒），任务板批量整理新增「顺延明天 / 顺延下周一」一键排期；④ 班级花名册自动融合纵向滑坡与艾宾浩斯遗忘复发预警，直接高亮并纳入「重点关注」筛选。',
+    highlights: [
+      {
+        icon: 'printer',
+        title: '座位 / 值日 / 师徒一键白底省墨 A4 打印',
+        desc: '自动按讲台方向排版并严守隐私边界，不打印成绩、避让关系或敏感备注。',
+      },
+      {
+        icon: 'doc.badge.gearshape',
+        title: '文档模板库原地后台直出成稿',
+        desc: '点「按此模板出稿」直接填课题选 PDF/Word 后台生成，弱网自动入队续传。',
+      },
+      {
+        icon: 'calendar.badge.clock',
+        title: '飞书晨桌对齐 + 待办一键批量顺延',
+        desc: '晨桌待处理提醒支持筛选「飞书」与授权过期提示，任务板一键顺延明天或下周一。',
+      },
+      {
+        icon: 'exclamationmark.triangle',
+        title: '花名册直显滑坡与错题复发高危标签',
+        desc: '无需逐层点进子页面，翻花名册即可直接看到滑坡幅度与复发项并一键筛出。',
+      },
+    ],
+  },
   {
     build_number: 124,
     version: '1.0.0',

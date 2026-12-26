@@ -3020,3 +3020,14 @@
   3. **课前 60 秒登台卡 0ms 轮换与趋势置信度 (`mobile/src/components/PreClassOnStageCard.tsx`)**：在「本节分层互动点名建议」旁新增 0ms「换一组人」轮换按钮（基于 `call_on_pool` 本地去重轮切，无网络等待）；趋势雷达滑坡/进步卡片新增「斜率 / 次」与「置信 %」标签。
   4. **云空间快捷检索与弱网待发状态 (`mobile/src/app/cloud-space.tsx`)**：检索框下新增「含公式文档」一键筛选与高频学科词条（错题巩固 / 教案 / 期中试卷 / 勾股定理 / 方程应用）；「后台成稿」标签同步支持展示 `offlineQueued`「弱网待发」提示。
 - **未验证条件（如实记录）**：真机交互视觉与 TestFlight `1.0.0 (124)` 实测待用户安装验收；Windows 构建继续暂停。
+
+
+### M140–M143（高频日常功能深化升级）：白底省墨打印、模板原地直出、飞书感知对齐与花名册预警融合（EduPi 1.0.0 Build 125，2026-12-26）
+
+- **状态**：**纯移动端功能升级（零数据库迁移、零云端破坏性变更）；合入 `main` 后打包推送 TestFlight `EduPi 1.0.0 (125)` 并登记 WorkClaw `edupi.app_releases`**。
+- **核心改动**：
+  1. **M140 班务三大工作台白底省墨 A4 打印 (`classroomStudioPrintHtml.ts`、`ClassroomStudioViews.tsx`、`MentorPairStudioView.tsx`)**：新增零 RN 依赖纯函数 HTML 构造器与一键「打印座位表 / 打印表 / 打印结对表」按钮，支持讲台上下位置镜像、周五大扫除徽标与 XSS 转义，严守隐私边界绝不输出成绩、避让关系或隐私备注。
+  2. **M141 文档模板库原地后台直出 (`templates.tsx`)**：挂载 `HeadlessJobsBanner` 并将卡片主按钮改为原地弹窗，支持选择「印刷版 PDF / 可编辑 Word」、快捷课题词条与可选班级后调用 `triggerHeadlessJob` 后台出稿（弱网自动进入离线队列），同时保留「进对话细聊」次级入口。
+  3. **M142 飞书感知对齐与任务批量顺延 (`l5Desk.ts`、`L5MorningDeskSection.tsx`、`workspaceTaskHelpers.ts`、`tasks.tsx`)**：`L5SourceKind` 补齐 `'feishu'`，晨桌支持「飞书」来源标签、待处理筛选与只读授权过期提示；任务板批量整理模式新增「顺延明天」与「顺延下周一」一键排期。
+  4. **M143 花名册融合滑坡与错题复发高危 (`rosterRiskSignals.ts`、`classes.tsx`)**：拉取 M135 纵向学情滑坡与订正账本艾宾浩斯遗忘复发数据，纳入「重点关注」筛选并在学生行首直显「滑坡 -X%」「复发 N项」「低保留 X%」紧凑预警标签。
+- **未验证条件（如实记录）**：本轮按纯 TestFlight 归档流程构建推送，真机视觉排版与 PDF 分享面板实测待安装 TestFlight `1.0.0 (125)` 后在 iPhone 验收；Windows 构建继续暂停。
