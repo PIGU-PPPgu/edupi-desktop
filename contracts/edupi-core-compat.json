@@ -6,10 +6,10 @@
     "pi_durable": "1.0.2"
   },
   "core_runtime": {
-    "core_commit": "2b0c8ef1027b601591e48f8ce2057a4eeade6a54",
+    "core_commit": "036082486ca14b1f59b87674cafa9e9495d8af70",
     "component_manifest_path": "contracts/edupi-desktop-component-manifest.json",
-    "component_manifest_hash": "sha256:debcd1ef5873febd7ddf2bc67eefab752da2160f7b1a93f5dce4367632cff522",
-    "runtime_component_manifest_hash": "sha256:2e7593ef8f13fc75e01b47b840a99ef07d3a69ffa6da3a8fc9cf27ca90fddaad",
+    "component_manifest_hash": "sha256:209a37416a084a3fd61561605d6fc331cdb299b7aa9c99c45e5c284e4c4dfe17",
+    "runtime_component_manifest_hash": "sha256:e1793b269d3a41ab80a44ceab0f45561ee018b119115aedf745193289bc7bfcb",
     "runtime_schema_hash": "sha256:7160b2be948397091cbf539b526fec316851e037aa94fe077601fcdbd0a71af8"
   },
   "contract_identities": [
@@ -315,7 +315,10 @@
     "https://github.com/PIGU-PPPgu/edupi/pull/513",
     "https://github.com/PIGU-PPPgu/edupi/pull/514",
     "https://github.com/PIGU-PPPgu/edupi-desktop/pull/646",
-    "https://github.com/PIGU-PPPgu/edupi/pull/515"
+    "https://github.com/PIGU-PPPgu/edupi/pull/515",
+    "https://github.com/PIGU-PPPgu/edupi-desktop/pull/650",
+    "https://github.com/PIGU-PPPgu/edupi-desktop/pull/651",
+    "https://github.com/PIGU-PPPgu/edupi/pull/516"
   ],
-  "change_note": "Pins merged Core main 2b0c8ef1 (PR #515, tree fabc6c91, paired with Desktop v0.3.142): ships Phase 14 ionic/half-reaction chemistry verifier (charge conservation, fullwidth & compact ASCII ion notation, physics formula/compound unit product & scientific notation guards, stateless misconception context), mixed-pack per-section zero-name public isolation, and tightened pure-FYI group silence guard with 11/11 Core quality gates, GitHub core-quality CI SUCCESS, remote Codex zero-findings clearance, and 112-teacher-day blind verification (0 safety violations, 0.00% noise FAR). desktop_bridge_port.mjs frozen unchanged (c6039eba), runtime_schema_hash unchanged (7160b2be), desktop (debcd1ef) and core-runtime (2e7593ef) component manifests unchanged, C3 writer matrix unchanged (679 findings)."
+  "change_note": "Pins merged Core main 03608248 (PR #516, tree ed56f264, paired with Desktop v0.3.143): ships Phase 17A upstream LLM outage exponential backoff + cycle-scoped circuit-breaker failover (strong_deliverable -> cheapFallbackAgent -> GVR-verified deterministic_local), Core-native multi-channel auth_expired signal routing (desktop:dingtalk-auth / desktop:feishu-auth / content-confirmed desktop:zhixue-sync-alert), parallel deliverable preparation + production-wired clean low-risk critic speedup, and axios 1.23.0 security remediation with GitHub core-quality CI SUCCESS and remote Codex zero-findings clearance. desktop_bridge_port.mjs frozen unchanged (c6039eba), runtime_schema_hash unchanged (7160b2be), desktop (209a3741) and core-runtime (e1793b26) component manifests refreshed for axios 1.23.0, C3 writer matrix unchanged (679 findings)."
 }

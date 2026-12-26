@@ -1,8 +1,8 @@
-// Auto-extracted from pinned EduPi Core v2 commit 2b0c8ef1027b601591e48f8ce2057a4eeade6a54
-// (PIGU-PPPgu/edupi main PR #513 + #514: Phase 10 Layer-2 memory/BKT/skill & Layer-3 planning/VoI/chain overhaul, and Phase 11 Layer-4 deliverables, typed GVR/chem-physics gates, strict OOXML & /inbox contract)
+// Auto-extracted from pinned EduPi Core v2 commit 036082486ca14b1f59b87674cafa9e9495d8af70
+// (PIGU-PPPgu/edupi main PR #513 + #514 + #515 + #516: Phase 10-14 L2-L4 full-stack overhaul + Phase 17A upstream outage failover, multi-channel auth expiry & clean critic speedup)
 // Contains all 47 Core teaching skills, 5 official Core capability packages, 1 core extension (8 tools), 6 modular packages, and 5 Core engines.
 
-export const PINNED_CORE_COMMIT = "2b0c8ef1027b601591e48f8ce2057a4eeade6a54";
+export const PINNED_CORE_COMMIT = "036082486ca14b1f59b87674cafa9e9495d8af70";
 export const CORE_RUNTIME_EXTENSIONS_COUNT = 1;
 
 export const CORE_V2_ARCHITECTURE = {

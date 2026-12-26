@@ -8,14 +8,18 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 test('M138-1: edupi-voice-relay.py compiles cleanly and OpenAI quota circuit-breaker auto-routes to Qwen', () => {
+  const relayPath = path.join(ROOT, 'scripts/edupi-voice-relay.py');
   const pyOut = execFileSync(
     'python3',
     [
+      '-B',
       '-c',
       `
-import importlib.util, py_compile, struct, math, json
-py_compile.compile(${JSON.stringify(path.join(ROOT, 'scripts/edupi-voice-relay.py'))}, doraise=True)
-spec = importlib.util.spec_from_file_location('vr', ${JSON.stringify(path.join(ROOT, 'scripts/edupi-voice-relay.py'))})
+import importlib.util, struct, math, json
+relay_path = ${JSON.stringify(relayPath)}
+with open(relay_path, encoding='utf-8') as f:
+    compile(f.read(), relay_path, 'exec')
+spec = importlib.util.spec_from_file_location('vr', relay_path)
 vr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(vr)
 
@@ -47,7 +51,7 @@ assert vr._detect_compressed_ext(wav48, 'wav') is None
 print(json.dumps({'ok': True, 'pcm16_len': len(pcm16)}))
 `,
     ],
-    { encoding: 'utf8' },
+    { encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } },
   );
   const parsed = JSON.parse(pyOut.trim().split('\n').pop());
   assert.equal(parsed.ok, true);

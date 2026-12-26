@@ -282,16 +282,39 @@ export function collectL5UrgentReminders(
     if (pending.suspendPayload?.redactedDeletedStudent === true) continue;
     pushList(pending.suspendPayload?.urgentReminders);
   }
-  if (
-    out.length === 0 &&
-    Array.isArray(inbox.recentCompleted) &&
-    inbox.recentCompleted[0]?.output &&
-    (inbox.recentCompleted[0].output as unknown as Record<string, unknown>).redactedDeletedStudent !== true
-  ) {
-    pushList(inbox.recentCompleted[0].output.urgentReminders);
-  }
+  const latestCompleted = Array.isArray(inbox.recentCompleted) ? inbox.recentCompleted[0] : null;
+  const completedUrgentReminders =
+    latestCompleted?.output &&
+    (latestCompleted.output as unknown as Record<string, unknown>).redactedDeletedStudent !== true &&
+    Array.isArray(latestCompleted.output.urgentReminders)
+      ? latestCompleted.output.urgentReminders
+      : undefined;
   const fp = inbox.feishuPerception;
-  if (fp && fp.enabled && fp.authExpired && !seen.has("feishu-auth-expired")) {
+  if (completedUrgentReminders) {
+    if (out.length === 0) {
+      pushList(completedUrgentReminders);
+    } else if (fp && fp.enabled && fp.authExpired) {
+      pushList(
+        completedUrgentReminders.filter(
+          (item) =>
+            Boolean(item && typeof item === "object") &&
+            item.kind === "auth_expired" &&
+            typeof item.title === "string" &&
+            item.title.includes("飞书")
+        )
+      );
+    }
+  }
+  const hasCoreFeishuAuthReminder = out.some(
+    (item) => item.kind === "auth_expired" && item.title.includes("飞书")
+  );
+  if (
+    fp &&
+    fp.enabled &&
+    fp.authExpired &&
+    !seen.has("feishu-auth-expired") &&
+    !hasCoreFeishuAuthReminder
+  ) {
     seen.add("feishu-auth-expired");
     const errPart = typeof fp.error === "string" && fp.error.trim() ? fp.error.trim() : "令牌已过期";
     out.push({
@@ -630,6 +653,103 @@ export function formatL5ObservationBadge(
     title,
     isWarn: false,
     isReady: false,
+  };
+}
+
+export function formatL5MinutesSavedLabel(minutes: number | null | undefined): string {
+  if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes <= 0) {
+    return "0 分钟";
+  }
+  const rounded = Math.round(minutes);
+  if (rounded < 60) return `${rounded} 分钟`;
+  const hours = (rounded / 60).toFixed(1).replace(/\.0$/, "");
+  return `${hours} 小时（${rounded} 分钟）`;
+}
+
+export function summarizeL5WeeklyImpact(
+  obs: L5SelfObservationSummary | null | undefined
+): {
+  statusLabel: string;
+  isL4Met: boolean;
+  isWarn: boolean;
+  savedMinutes: number;
+  savedLabel: string;
+  deflectionLabel: string;
+  falseAlarmLabel: string;
+  progressLabel: string;
+  approveCount: number;
+  modifyCount: number;
+  dismissCount: number;
+  byCategory: Array<{
+    category: string;
+    label: string;
+    total: number;
+    approveCount: number;
+    modifyCount: number;
+    dismissCount: number;
+    estimatedMinutesSaved: number;
+  }>;
+  timeEstimateBasis: string;
+} | null {
+  if (!obs || typeof obs !== "object") return null;
+  const savedMinutes =
+    typeof obs.estimatedMinutesSaved === "number" &&
+    Number.isFinite(obs.estimatedMinutesSaved) &&
+    obs.estimatedMinutesSaved > 0
+      ? Math.round(obs.estimatedMinutesSaved)
+      : 0;
+  const deflectionLabel =
+    typeof obs.effectiveDeflectionRate === "number" && Number.isFinite(obs.effectiveDeflectionRate)
+      ? `${Math.round(obs.effectiveDeflectionRate * 100)}%`
+      : "—";
+  const falseAlarmLabel =
+    typeof obs.falseAlarmRate === "number" && Number.isFinite(obs.falseAlarmRate)
+      ? `${Math.round(obs.falseAlarmRate * 100)}%`
+      : "—";
+  const isL4Met = obs.status === "meets_dogfood_l4_bar";
+  const isWarn = obs.status === "below_threshold";
+  const statusLabel = isL4Met
+    ? "已达 L4 实机线（抵挡 ≥ 80% · 误打扰 ≤ 10%）"
+    : isWarn
+      ? "待调优（建议微调或静默低价值提醒）"
+      : `样本积累中（需满 ${obs.targetDecisionDays} 天且 ${obs.targetDecisions} 次决策）`;
+  const byCategory = Array.isArray(obs.byCategory)
+    ? obs.byCategory
+        .filter(
+          (row) =>
+            Boolean(row && typeof row === "object" && typeof row.category === "string" && row.total > 0)
+        )
+        .slice(0, 8)
+        .map((row) => ({
+          category: row.category,
+          label:
+            row.category === "other"
+              ? "其他事项"
+              : formatL5DeliverableCategoryLabel(row.category),
+          total: row.total,
+          approveCount: row.approveCount,
+          modifyCount: row.modifyCount,
+          dismissCount: row.dismissCount,
+          estimatedMinutesSaved: row.estimatedMinutesSaved,
+        }))
+    : [];
+  return {
+    statusLabel,
+    isL4Met,
+    isWarn,
+    savedMinutes,
+    savedLabel: formatL5MinutesSavedLabel(savedMinutes),
+    deflectionLabel,
+    falseAlarmLabel,
+    progressLabel: `${obs.activeDecisionDays}/${obs.targetDecisionDays} 天 · ${obs.totalDecisions}/${obs.targetDecisions} 次`,
+    approveCount: obs.approveCount,
+    modifyCount: obs.modifyCount,
+    dismissCount: obs.dismissCount,
+    byCategory,
+    timeEstimateBasis:
+      typeof obs.timeEstimateBasis === "string" && obs.timeEstimateBasis.trim()
+        ? obs.timeEstimateBasis.trim()
+        : "按事务类型保守折算：直接采纳 8–25 分钟/件、微调采纳 4–15 分钟/件、忽略 0 分钟",
   };
 }
 
@@ -1302,6 +1422,7 @@ export function EduPiL5ReadyInbox({
   const [previewCache, setPreviewCache] = useState<Record<string, string>>({});
   const [previewLoading, setPreviewLoading] = useState(false);
   const [prefsOpen, setPrefsOpen] = useState(false);
+  const [impactOpen, setImpactOpen] = useState(false);
   const [autonomyOpen, setAutonomyOpen] = useState(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -1537,6 +1658,7 @@ export function EduPiL5ReadyInbox({
   const structureLabel = formatL5StructureLabel(styleProfile?.structureStyle);
   const modelBadge = formatL5ModelStatusBadge(current.modelInfo);
   const observationBadge = formatL5ObservationBadge(current.l4Observation);
+  const weeklyImpact = summarizeL5WeeklyImpact(current.l4Observation);
   const perceptionBadge = formatL5PerceptionBadge(current.perceptionSummary);
   const feishuPerception = current.feishuPerception ?? null;
   const feishuBadge = formatL5FeishuPerceptionBadge(feishuPerception);
@@ -2174,12 +2296,15 @@ export function EduPiL5ReadyInbox({
             </span>
           ) : null}
           {observationBadge ? (
-            <span
-              className={`edupi-l5-ready__pill${observationBadge.isWarn ? " is-fallback" : observationBadge.isReady ? " is-pending" : ""}`}
-              title={observationBadge.title}
+            <button
+              type="button"
+              className={`edupi-l5-ready__pill is-clickable${observationBadge.isWarn ? " is-fallback" : observationBadge.isReady ? " is-pending" : ""}`}
+              title={`${observationBadge.title}（点击展开本周省时与抵挡实绩）`}
+              aria-expanded={impactOpen}
+              onClick={() => setImpactOpen((prev) => !prev)}
             >
               {observationBadge.label}
-            </span>
+            </button>
           ) : null}
           {attentionBudgetBadge ? (
             <span
@@ -2535,7 +2660,81 @@ export function EduPiL5ReadyInbox({
           {pendingSkillCount > 0 ? `技能沉淀 ${pendingSkillCount}` : "技能沉淀"}{" "}
           <span aria-hidden="true">{skillsOpen ? "▴" : "▾"}</span>
         </button>
+        {weeklyImpact ? (
+          <button
+            type="button"
+            className="edupi-l5-ready__pref-toggle"
+            aria-expanded={impactOpen}
+            onClick={() => setImpactOpen((prev) => !prev)}
+          >
+            {weeklyImpact.savedMinutes > 0
+              ? `本周省时与抵挡实绩 · 省 ${formatL5MinutesSavedLabel(weeklyImpact.savedMinutes).split("（")[0]}`
+              : "本周省时与抵挡实绩"}{" "}
+            <span aria-hidden="true">{impactOpen ? "▴" : "▾"}</span>
+          </button>
+        ) : null}
       </div>
+
+      {impactOpen && weeklyImpact ? (
+        <div className="edupi-l5-ready__pref-drawer edupi-l5-ready__impact-drawer" aria-label="本周省时与抵挡实绩">
+          <div className="edupi-l5-ready__impact-head">
+            <strong>近 {current.l4Observation?.windowDays ?? 7} 天省时与抵挡实绩</strong>
+            <span
+              className={`edupi-l5-ready__pill${weeklyImpact.isWarn ? " is-fallback" : weeklyImpact.isL4Met ? " is-pending" : ""}`}
+            >
+              {weeklyImpact.statusLabel}
+            </span>
+          </div>
+          <div className="edupi-l5-ready__impact-kpis">
+            <div className="edupi-l5-ready__impact-kpi">
+              <small>预计累计省时</small>
+              <strong>{weeklyImpact.savedLabel}</strong>
+            </div>
+            <div className="edupi-l5-ready__impact-kpi">
+              <small>有效抵挡率（目标 ≥ 80%）</small>
+              <strong className={weeklyImpact.isL4Met ? "is-ok" : weeklyImpact.isWarn ? "is-warn" : ""}>
+                {weeklyImpact.deflectionLabel}
+              </strong>
+            </div>
+            <div className="edupi-l5-ready__impact-kpi">
+              <small>误打扰率（目标 ≤ 10%）</small>
+              <strong className={weeklyImpact.isWarn ? "is-warn" : "is-ok"}>
+                {weeklyImpact.falseAlarmLabel}
+              </strong>
+            </div>
+            <div className="edupi-l5-ready__impact-kpi">
+              <small>实机观察进度</small>
+              <strong>{weeklyImpact.progressLabel}</strong>
+            </div>
+          </div>
+          <div className="edupi-l5-ready__meta">
+            <span>直接采纳 {weeklyImpact.approveCount} 次</span>
+            <span>微调后采纳 {weeklyImpact.modifyCount} 次</span>
+            <span>忽略/略过 {weeklyImpact.dismissCount} 次</span>
+            {feishuBadge ? <span>{feishuBadge.label}</span> : null}
+            {perceptionBadge ? <span>{perceptionBadge.label}</span> : null}
+          </div>
+          {weeklyImpact.byCategory.length > 0 ? (
+            <ul className="edupi-l5-ready__mem-list" aria-label="分事务省时明细">
+              {weeklyImpact.byCategory.map((row) => (
+                <li key={`impact-${row.category}`} className="edupi-l5-ready__mem-row">
+                  <span className="edupi-l5-ready__mem-scope">{row.label}</span>
+                  <span className="edupi-l5-ready__mem-text">
+                    采纳 {row.approveCount} · 微调 {row.modifyCount} · 忽略 {row.dismissCount}
+                  </span>
+                  <small className="edupi-l5-ready__impact-cat-saved">
+                    预计省 {formatL5MinutesSavedLabel(row.estimatedMinutesSaved)}
+                  </small>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="edupi-l5-ready__impact-foot">
+            <span>{weeklyImpact.timeEstimateBasis}</span>
+            <span>纯本地 SQLite 聚合 · 零学生隐私 · 绝不自动外发</span>
+          </div>
+        </div>
+      ) : null}
 
       {prefsOpen ? (
         <div className="edupi-l5-ready__pref-drawer" aria-label="偏好与风格记忆管理">
