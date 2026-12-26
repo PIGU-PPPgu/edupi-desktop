@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import { type Href, useRouter } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
 import { type SFSymbol } from 'expo-symbols';
@@ -15,7 +16,11 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import type { MobileStudent } from '@/api';
+import {
+  fetchClassTrendsAndPreClass,
+  fetchCorrectionLedgerAndClusters,
+  type MobileStudent,
+} from '@/api';
 import {
   useWslhBehaviorSummaryQuery,
   useWslhDashboardQuery,
@@ -34,9 +39,14 @@ import { WslhConnectSheet } from '@/components/WslhConnectSheet';
 import { WslhGradeAnalysisSheet } from '@/components/WslhSeatingAndGradesSheets';
 import { WslhStudentManageSheet } from '@/components/WslhStudentManageSheet';
 import { usePullToRefresh } from '@/state/queries';
+import { useSession } from '@/state/session';
 import { useUnifiedStudents } from '@/state/unifiedStudents';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
+import {
+  buildRosterAcademicRiskIndex,
+  lookupStudentAcademicRisk,
+} from '@/utils/rosterRiskSignals';
 import { subscribeTabScrollToTop } from '@/utils/tabScrollToTop';
 import {
   buildRosterQuickBuckets,
@@ -77,6 +87,7 @@ export default function ClassesScreen() {
   const router = useRouter();
   const { scrollY, onScroll } = useLargeTitleScroll();
 
+  const { workspaceId, phase } = useSession();
   const wslh = useWslhSession();
   const {
     rows: unifiedRows,
@@ -96,6 +107,37 @@ export default function ClassesScreen() {
   const [sortMode, setSortMode] = useState<StudentSortMode>('no');
   const [rosterDensity, setRosterDensity] = useState<RosterDensityMode>('comfort');
   const [quickBucket, setQuickBucket] = useState<string>('ALL');
+
+  const queryClassName =
+    selectedClass !== 'ALL' && classes.includes(selectedClass) ? selectedClass : undefined;
+
+  // M143: Fuse EduPi M135 Longitudinal Silent-Slippers + Ebbinghaus Relapse signals into Class Roster
+  const trendsQuery = useQuery({
+    queryKey: ['class-trends-roster', workspaceId, queryClassName ?? 'ALL'],
+    queryFn: () => fetchClassTrendsAndPreClass(workspaceId!, queryClassName),
+    enabled: phase === 'ready' && Boolean(workspaceId),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const correctionLedgerQuery = useQuery({
+    queryKey: ['correction-ledger-roster', workspaceId, queryClassName ?? 'ALL'],
+    queryFn: () => fetchCorrectionLedgerAndClusters(workspaceId!, queryClassName),
+    enabled: phase === 'ready' && Boolean(workspaceId),
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const academicRiskIndex = useMemo(
+    () =>
+      buildRosterAcademicRiskIndex({
+        slippers: trendsQuery.data?.trends?.silent_slippers,
+        ledgerItems: correctionLedgerQuery.data?.ledger?.pending_items,
+      }),
+    [
+      correctionLedgerQuery.data?.ledger?.pending_items,
+      trendsQuery.data?.trends?.silent_slippers,
+    ],
+  );
 
   useEffect(() => {
     let active = true;
@@ -192,7 +234,11 @@ export default function ClassesScreen() {
       if (row.tags.length > 0) taggedCount += 1;
       const wId = row.wslhStudent?._id || row.wslhStudent?.id || '';
       const pts = wId ? (pointsByWslhId.get(wId) ?? 0) : 0;
-      if ((wId && riskStudentIds.has(wId)) || pts < 0) {
+      const academicRisk = lookupStudentAcademicRisk(academicRiskIndex, {
+        studentId: row.edupiStudent?.student_id,
+        name: row.name,
+      });
+      if ((wId && riskStudentIds.has(wId)) || pts < 0 || academicRisk?.isAcademicFocus) {
         focusCount += 1;
       }
     }
@@ -203,7 +249,7 @@ export default function ClassesScreen() {
       taggedCount,
       absentToday: dashQuery.data?.absentToday ?? 0,
     };
-  }, [dashQuery.data?.absentToday, pointsByWslhId, riskStudentIds, unifiedRows]);
+  }, [academicRiskIndex, dashQuery.data?.absentToday, pointsByWslhId, riskStudentIds, unifiedRows]);
 
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -212,7 +258,12 @@ export default function ClassesScreen() {
       if (effectiveSelectedClass !== 'ALL' && cls !== effectiveSelectedClass) return false;
       const wId = row.wslhStudent?._id || row.wslhStudent?.id || '';
       const pts = wId ? (pointsByWslhId.get(wId) ?? 0) : 0;
-      const isFocus = (wId && riskStudentIds.has(wId)) || pts < 0;
+      const academicRisk = lookupStudentAcademicRisk(academicRiskIndex, {
+        studentId: row.edupiStudent?.student_id,
+        name: row.name,
+      });
+      const isFocus =
+        Boolean((wId && riskStudentIds.has(wId)) || pts < 0 || academicRisk?.isAcademicFocus);
 
       if (filterMode === 'focus' && !isFocus) return false;
       if (filterMode === 'unified' && row.source !== 'unified') return false;
@@ -238,6 +289,7 @@ export default function ClassesScreen() {
     }
     return list;
   }, [
+    academicRiskIndex,
     effectiveSelectedClass,
     filterMode,
     pointsByWslhId,
@@ -704,13 +756,13 @@ export default function ClassesScreen() {
   const { refreshing: classesRefreshing, onRefresh: onClassesRefresh } = usePullToRefresh(
     async () => {
       refetch();
-      if (wslh.linked) {
-        await Promise.all([
-          dashQuery.refetch(),
-          risksQuery.refetch(),
-          behaviorSummaryQuery.refetch(),
-        ]);
-      }
+      await Promise.all([
+        trendsQuery.refetch(),
+        correctionLedgerQuery.refetch(),
+        ...(wslh.linked
+          ? [dashQuery.refetch(), risksQuery.refetch(), behaviorSummaryQuery.refetch()]
+          : []),
+      ]);
     },
   );
 
@@ -810,7 +862,12 @@ export default function ClassesScreen() {
               : item.className || '未分班';
           const wId = item.wslhStudent?._id || item.wslhStudent?.id || '';
           const pts = wId ? pointsByWslhId.get(wId) : undefined;
-          const hasRisk = Boolean(wId && riskStudentIds.has(wId));
+          const hasHomeroomRisk = Boolean(wId && riskStudentIds.has(wId));
+          const academicRisk = lookupStudentAcademicRisk(academicRiskIndex, {
+            studentId: item.edupiStudent?.student_id,
+            name: item.name,
+          });
+          const hasRisk = hasHomeroomRisk || Boolean(academicRisk?.isAcademicFocus);
 
           const rowCard = (
             <Pressable
@@ -850,7 +907,19 @@ export default function ClassesScreen() {
                     ]}>
                     {seatOrNo}
                   </Text>
-                  {hasRisk ? <Pill label="关注" tone="accent" size="sm" /> : null}
+                  {academicRisk?.primaryLabel ? (
+                    <Pill
+                      label={academicRisk.primaryLabel}
+                      tone={academicRisk.tone || 'warning'}
+                      size="sm"
+                    />
+                  ) : null}
+                  {academicRisk?.secondaryLabel ? (
+                    <Pill label={academicRisk.secondaryLabel} tone="danger" size="sm" />
+                  ) : null}
+                  {hasHomeroomRisk && !academicRisk?.primaryLabel ? (
+                    <Pill label="关注" tone="accent" size="sm" />
+                  ) : null}
                 </View>
                 {rosterDensity !== 'compact' && (item.snippet || item.tags.length > 0) ? (
                   <Text

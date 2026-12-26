@@ -19,11 +19,16 @@ import {
   Pill,
   SectionHeader,
   SymbolIcon,
+  triggerErrorHaptic,
   triggerLightHaptic,
   triggerSelectionHaptic,
+  triggerSuccessHaptic,
   usePaginatedList,
+  useToast,
 } from '@/ui';
+import { exportHtmlPdfAndShare } from '@/utils/artifactExport';
 import type { MentorPairGroup, MentorPairStudioState } from '@/utils/classroomStudioLogic';
+import { buildMentorPairPrintHtml } from '@/utils/classroomStudioPrintHtml';
 
 interface MentorPairStudioViewProps {
   className: string;
@@ -68,6 +73,7 @@ export function MentorPairStudioView({
   onApplyGraphPairs,
 }: MentorPairStudioViewProps) {
   const { colors, radii, spacing, typography } = useTheme();
+  const { showToast } = useToast();
   const pairs = useMemo(() => (Array.isArray(state?.pairs) ? state!.pairs : []), [state]);
   const logs = useMemo(() => (Array.isArray(state?.logs) ? state!.logs : []), [state]);
 
@@ -83,6 +89,27 @@ export function MentorPairStudioView({
   const [graphProposal, setGraphProposal] = useState<GraphMentorPairProposal | null>(null);
   const [proposalLoading, setProposalLoading] = useState(false);
   const [showAllProposals, setShowAllProposals] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+
+  const handleExportMentorPdf = async () => {
+    if (!state || exportingPdf || pairs.length === 0) return;
+    triggerLightHaptic();
+    setExportingPdf(true);
+    try {
+      const html = buildMentorPairPrintHtml({ className, state });
+      await exportHtmlPdfAndShare({
+        html,
+        dialogTitle: `${className} 师徒结对表`,
+      });
+      triggerSuccessHaptic();
+      showToast('已生成白底省墨师徒结对表 PDF', 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '生成师徒结对表 PDF 失败', 'error');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
 
   const handlePreviewGraphPairs = async () => {
     if (!onPreviewGraphPairs || proposalLoading) return;
@@ -372,6 +399,23 @@ export function MentorPairStudioView({
               ]}>
               <SymbolIcon name="arrow.clockwise" size={12} color={colors.textMuted} />
               <Text style={[typography.caption1, { color: colors.text }]}>同步小组</Text>
+            </Pressable>
+            <Pressable
+              disabled={busy || exportingPdf || pairs.length === 0}
+              onPress={() => void handleExportMentorPdf()}
+              style={[
+                styles.smallBtn,
+                {
+                  borderRadius: radii.pill,
+                  borderColor: colors.border,
+                  backgroundColor: colors.surfaceSoft,
+                  opacity: busy || exportingPdf || pairs.length === 0 ? 0.5 : 1,
+                },
+              ]}>
+              <SymbolIcon name="printer" size={12} color={colors.text} />
+              <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                {exportingPdf ? '生成中…' : '打印结对表'}
+              </Text>
             </Pressable>
             <Pressable
               disabled={busy || logs.length === 0}

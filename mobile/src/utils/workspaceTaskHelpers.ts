@@ -23,6 +23,28 @@ function addDaysIso(todayIso: string, deltaDays: number): string {
   return `${y}-${m}-${d}`;
 }
 
+/**
+ * M142: Compute batch-deferred due date for workspace tasks.
+ * - 'tomorrow': pushes overdue/today/undated tasks to today + 1 day; future tasks shift +1 day.
+ * - 'next_monday': schedules onto the upcoming Monday strictly after todayIso.
+ */
+export function computeDeferredDueDate(
+  dueDate: string | null | undefined,
+  todayIso: string,
+  mode: 'tomorrow' | 'next_monday',
+): string {
+  if (mode === 'next_monday') {
+    const base = new Date(`${todayIso}T12:00:00+08:00`);
+    if (Number.isNaN(base.getTime())) return todayIso;
+    const dow = base.getDay(); // 0=Sun, 1=Mon, ..., 6=Sat
+    const daysUntilNextMonday = dow === 0 ? 1 : 8 - dow;
+    return addDaysIso(todayIso, daysUntilNextMonday);
+  }
+  const cleanDue = (dueDate || '').trim();
+  const base = ISO_DATE_RE.test(cleanDue) && cleanDue > todayIso ? cleanDue : todayIso;
+  return addDaysIso(base, 1);
+}
+
 export function countTaskTimeBuckets(
   tasks: readonly WorkspaceTaskLike[],
   todayIso: string,

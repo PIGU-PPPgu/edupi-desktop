@@ -79,6 +79,7 @@ import {
   sortDatedItemsByProximity,
 } from '@/utils/date';
 import {
+  computeDeferredDueDate,
   countTaskTimeBuckets,
   filterWorkspaceTasks,
   type TaskTimeFocus,
@@ -343,6 +344,51 @@ export default function WorkspaceBoardScreen() {
           : err instanceof Error
             ? err.message
             : '批量完结失败',
+        'error',
+      );
+    } finally {
+      setBatchSubmitting(false);
+    }
+  };
+
+  const handleBatchDefer = async (mode: 'tomorrow' | 'next_monday') => {
+    if (batchSubmitting || batchSelectedIds.length === 0) return;
+    const targets = tasks.filter(
+      (t) => batchSelectedIds.includes(t.task_id) && t.stage !== 'done',
+    );
+    if (targets.length === 0) {
+      setBatchMode(false);
+      setBatchSelectedIds([]);
+      return;
+    }
+    setBatchSubmitting(true);
+    let movedCount = 0;
+    try {
+      for (const task of targets) {
+        const nextDue = computeDeferredDueDate(task.due_date, todayIso, mode);
+        await updateTaskMutation.mutateAsync({
+          taskId: task.task_id,
+          expectedRevision: task.revision,
+          dueDate: nextDue,
+        });
+        movedCount += 1;
+      }
+      triggerSuccessHaptic();
+      const targetLabel =
+        mode === 'tomorrow'
+          ? '明天'
+          : `下周一（${formatShortDate(computeDeferredDueDate(null, todayIso, 'next_monday'))}）`;
+      showToast(`已将 ${movedCount} 项任务顺延至${targetLabel}`, 'success');
+      setBatchSelectedIds([]);
+      setBatchMode(false);
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(
+        movedCount > 0
+          ? `已顺延 ${movedCount}/${targets.length} 项，其余失败`
+          : err instanceof Error
+            ? err.message
+            : '批量顺延失败',
         'error',
       );
     } finally {
@@ -764,36 +810,65 @@ export default function WorkspaceBoardScreen() {
                     backgroundColor: colors.surface,
                     borderColor: colors.border,
                     borderRadius: radii.md,
+                    flexDirection: 'column',
+                    alignItems: 'stretch',
+                    gap: 8,
                   },
                 ]}>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    triggerSelectionHaptic();
-                    const allIds = openVisibleTasks.map((t) => t.task_id);
-                    setBatchSelectedIds((prev) =>
-                      prev.length === allIds.length && allIds.length > 0 ? [] : allIds,
-                    );
-                  }}
-                  style={{ flex: 1 }}>
-                  <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                    {batchSelectedIds.length > 0
-                      ? `已选 ${batchSelectedIds.length} 项（点此全选/清空）`
-                      : `点选下方未完成任务（共 ${openVisibleTasks.length} 项可全选）`}
-                  </Text>
-                </Pressable>
-                <Button
-                  title={
-                    batchSubmitting
-                      ? '完结中…'
-                      : `批量完结${batchSelectedIds.length > 0 ? ` (${batchSelectedIds.length})` : ''}`
-                  }
-                  size="sm"
-                  variant="primary"
-                  loading={batchSubmitting}
-                  disabled={batchSelectedIds.length === 0 || batchSubmitting}
-                  onPress={() => void handleBatchComplete()}
-                />
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      const allIds = openVisibleTasks.map((t) => t.task_id);
+                      setBatchSelectedIds((prev) =>
+                        prev.length === allIds.length && allIds.length > 0 ? [] : allIds,
+                      );
+                    }}
+                    style={{ flex: 1 }}>
+                    <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                      {batchSelectedIds.length > 0
+                        ? `已选 ${batchSelectedIds.length} 项（点此全选/清空）`
+                        : `点选下方未完成任务（共 ${openVisibleTasks.length} 项可全选）`}
+                    </Text>
+                  </Pressable>
+                  <Button
+                    title={
+                      batchSubmitting
+                        ? '处理中…'
+                        : `批量完结${batchSelectedIds.length > 0 ? ` (${batchSelectedIds.length})` : ''}`
+                    }
+                    size="sm"
+                    variant="primary"
+                    loading={batchSubmitting}
+                    disabled={batchSelectedIds.length === 0 || batchSubmitting}
+                    onPress={() => void handleBatchComplete()}
+                  />
+                </View>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <View style={{ flex: 1 }}>
+                    <Button
+                      title="顺延明天"
+                      icon="calendar.badge.clock"
+                      size="sm"
+                      variant="secondary"
+                      fullWidth
+                      disabled={batchSelectedIds.length === 0 || batchSubmitting}
+                      onPress={() => void handleBatchDefer('tomorrow')}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Button
+                      title="顺延下周一"
+                      icon="arrow.right.circle"
+                      size="sm"
+                      variant="secondary"
+                      fullWidth
+                      disabled={batchSelectedIds.length === 0 || batchSubmitting}
+                      onPress={() => void handleBatchDefer('next_monday')}
+                    />
+                  </View>
+                </View>
               </View>
             ) : null}
 
