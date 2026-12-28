@@ -19,7 +19,7 @@ export function SearchField({
   placeholder = '搜索',
   style,
 }: SearchFieldProps) {
-  const { colors, radii, typography } = useTheme();
+  const { colors, isDark, radii, typography } = useTheme();
   const [focused, setFocused] = useState(false);
 
   return (
@@ -29,7 +29,8 @@ export function SearchField({
         {
           backgroundColor: focused ? colors.surface : colors.surfaceSoft,
           borderRadius: radii.md,
-          borderColor: focused ? colors.accentBorder : colors.separator,
+          borderColor: focused ? colors.accentBorder : isDark ? colors.separator : 'transparent',
+          borderWidth: focused || isDark ? StyleSheet.hairlineWidth : 0,
         },
         style,
       ]}>

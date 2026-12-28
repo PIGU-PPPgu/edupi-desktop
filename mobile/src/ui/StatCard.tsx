@@ -258,17 +258,19 @@ export function StatStrip({
   items: readonly StatStripItem[];
   style?: StyleProp<ViewStyle>;
 }) {
-  const { colors, radii, typography } = useTheme();
+  const { colors, isDark, radii, shadows, typography } = useTheme();
   if (items.length === 0) return null;
 
   return (
     <View
       style={[
         styles.stripRoot,
+        !isDark && shadows.sm,
         {
-          backgroundColor: colors.surfaceSoft,
-          borderColor: colors.separator,
-          borderRadius: radii.md,
+          backgroundColor: colors.surface,
+          borderColor: isDark ? colors.border : 'transparent',
+          borderWidth: isDark ? StyleSheet.hairlineWidth : 0,
+          borderRadius: radii.lg,
         },
         style,
       ]}>
@@ -375,8 +377,7 @@ const styles = StyleSheet.create({
   stripRoot: {
     flexDirection: 'row',
     alignItems: 'stretch',
-    paddingVertical: 10,
-    borderWidth: StyleSheet.hairlineWidth,
+    paddingVertical: 13,
   },
   stripCell: {
     flex: 1,

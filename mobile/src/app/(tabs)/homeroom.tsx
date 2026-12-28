@@ -50,7 +50,6 @@ import { useWorkspaceUiConfig } from '@/state/workspaceUiConfig';
 import { useWslhSession } from '@/state/wslhSession';
 import type { HomeroomQuickTileId } from '@/api/workspaceUiConfig';
 import { useTheme } from '@/theme';
-import { PiPlanetEmblemPerch } from '@/components/PiPlanetDecor';
 import { setTabBadgeCount } from '@/utils/tabScrollToTop';
 import { computeHomeroomDailyClearance } from '@/utils/homeroomCloseoutMetrics';
 import { patchEduPiWidgetSnapshot } from '@/utils/queryCachePersist';
@@ -75,7 +74,7 @@ import { subscribeAppControlEvents } from '@/state/appControl';
 import { getTodayIso } from '@/utils/date';
 
 export default function HomeroomScreen() {
-  const { colors, isPiPlanet, radii, spacing, typography } = useTheme();
+  const { colors, isDark, radii, shadows, spacing, typography } = useTheme();
   const reducedMotion = useReducedMotion();
   const { showToast } = useToast();
   const router = useRouter();
@@ -372,10 +371,10 @@ export default function HomeroomScreen() {
   return (
     <View style={styles.root}>
       <Screen
-        hideTitle
+        title="班务"
         scrollToTopKey="homeroom"
-        eyebrow={wslh.linked ? undefined : `${classRole.badgeLabel} · 课堂速记与教学高频台`}
-        background="plain"
+        eyebrow={wslh.linked ? wslh.activeClassName || '当前班级' : classRole.badgeLabel}
+        background="grouped"
         refreshing={manualRefreshing}
         onRefresh={onPullRefresh}
         headerRight={
@@ -398,69 +397,63 @@ export default function HomeroomScreen() {
         }>
         {wslh.linked ? (
           <View style={{ gap: spacing.lg }}>
-            {/* Top Context Pill + Class Switcher + LeiBox Metaball Quick Menu */}
+            {/* Quiet Inline Context Bar (Replaces Noisy Triple-Pill Chrome) */}
             <View style={{ gap: spacing.md }}>
-              <View style={styles.topRow}>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    triggerLightHaptic();
-                    setConnectOpen(true);
-                  }}
-                  style={[
-                    styles.classPill,
-                    {
-                      backgroundColor: colors.surfaceSoft,
-                      borderColor: colors.border,
-                      borderRadius: radii.pill,
-                    },
-                  ]}>
-                  <View style={[styles.liveDot, { backgroundColor: colors.accent }]} />
-                  <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-                    {wslh.activeClassName || '切换班级'}
-                  </Text>
-                  <SymbolIcon name="chevron.down" size={10} color={colors.textDim} />
-                </Pressable>
+              <View style={[styles.topRow, { justifyContent: 'space-between', paddingHorizontal: 2 }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14, flexShrink: 1 }}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      setConnectOpen(true);
+                    }}
+                    style={({ pressed }) => ({
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 5,
+                      opacity: pressed ? 0.65 : 1,
+                    })}>
+                    <View style={[styles.liveDot, { backgroundColor: colors.accent }]} />
+                    <Text style={[typography.footnote, { color: colors.text, fontWeight: '600' }]}>
+                      {wslh.activeClassName || '切换班级'}
+                    </Text>
+                    <SymbolIcon name="chevron.down" size={10} color={colors.textDim} />
+                  </Pressable>
 
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="设置本班教师身份标签"
-                  onPress={() => {
-                    triggerLightHaptic();
-                    setRoleSheetOpen(true);
-                  }}
-                  style={[
-                    styles.classPill,
-                    {
-                      backgroundColor: colors.surfaceSoft,
-                      borderColor: colors.border,
-                      borderRadius: radii.pill,
-                    },
-                  ]}>
-                  <SymbolIcon name="person.text.rectangle" size={11} color={colors.textMuted} />
-                  <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-                    {classRole.badgeLabel}
-                  </Text>
-                  <SymbolIcon name="chevron.down" size={9} color={colors.textDim} />
-                </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="设置本班教师身份标签"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      setRoleSheetOpen(true);
+                    }}
+                    style={({ pressed }) => ({
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 4,
+                      opacity: pressed ? 0.65 : 1,
+                    })}>
+                    <Text style={[typography.footnote, { color: colors.textMuted, fontWeight: '500' }]}>
+                      {classRole.badgeLabel}
+                    </Text>
+                    <SymbolIcon name="chevron.down" size={9} color={colors.textDim} />
+                  </Pressable>
+                </View>
 
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="同步万事留痕班务数据到云端图谱"
                   disabled={syncingWslhBridge}
                   onPress={() => void handleSyncWslhToCloud()}
-                  style={[
-                    styles.classPill,
-                    {
-                      backgroundColor: colors.accentSoft,
-                      borderColor: colors.accentBorder,
-                      borderRadius: radii.pill,
-                      opacity: syncingWslhBridge ? 0.6 : 1,
-                    },
-                  ]}>
-                  <SymbolIcon name="arrow.triangle.2.circlepath" size={10} color={colors.accent} />
-                  <Text style={[typography.caption2, { color: colors.accent, fontWeight: '700' }]}>
-                    {syncingWslhBridge ? '同步中…' : '同步云端'}
+                  style={({ pressed }) => ({
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                    opacity: syncingWslhBridge || pressed ? 0.55 : 1,
+                  })}>
+                  <SymbolIcon name="arrow.triangle.2.circlepath" size={12} color={colors.accent} />
+                  <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                    {syncingWslhBridge ? '同步中' : '同步'}
                   </Text>
                 </Pressable>
               </View>
@@ -496,39 +489,7 @@ export default function HomeroomScreen() {
                 </Card>
               ) : null}
 
-              {/* #1 Clear Homeroom Focal Hero Card */}
-              <View style={{ position: 'relative', paddingTop: isPiPlanet ? 28 : 0 }}>
-                {isPiPlanet ? (
-                  <PiPlanetEmblemPerch variant="badge" size={46} right={14} topOffset={0} />
-                ) : null}
-                <Card variant="elevated" padding="md" radius="xl">
-                <View style={{ gap: 10 }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <Pill label={homeroomFocal.badge} tone="accent" />
-                  </View>
-                  <View style={{ gap: 3 }}>
-                    <Text style={[typography.title3, { color: colors.text, fontWeight: '700' }]}>
-                      {homeroomFocal.title}
-                    </Text>
-                    <Text numberOfLines={2} style={[typography.footnote, { color: colors.textMuted }]}>
-                      {homeroomFocal.sub}
-                    </Text>
-                  </View>
-                  <Button
-                    title={homeroomFocal.cta}
-                    size="sm"
-                    variant="primary"
-                    fullWidth
-                    onPress={() => {
-                      triggerLightHaptic();
-                      homeroomFocal.onPress();
-                    }}
-                  />
-                </View>
-                </Card>
-              </View>
-
-              {/* M116: Daily 4-Item Clearance Ring Card (Single KPI & Clearance Hub — removes duplicate status strip) */}
+              {/* #1 Unified Daily Clearance Card (Eliminates Double Hero + Clearance Card Stack) */}
               <HomeroomClearanceRingCard
                 clearance={dailyClearance}
                 onPressItem={(id) => {
@@ -550,6 +511,40 @@ export default function HomeroomScreen() {
                   }
                 }}
               />
+
+              {/* Compact Single-Row Next Focal Action (Replaces Heavy Redundant Second Hero Card) */}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={homeroomFocal.title}
+                onPress={() => {
+                  triggerLightHaptic();
+                  homeroomFocal.onPress();
+                }}
+                style={({ pressed }) => [
+                  {
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 10,
+                    paddingHorizontal: 14,
+                    paddingVertical: 12,
+                    backgroundColor: colors.surface,
+                    borderRadius: radii.lg,
+                    borderColor: isDark ? colors.border : 'transparent',
+                    borderWidth: isDark ? StyleSheet.hairlineWidth : 0,
+                    opacity: pressed ? 0.78 : 1,
+                  },
+                  !isDark && shadows.sm,
+                ]}>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text numberOfLines={1} style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
+                    {homeroomFocal.title}
+                  </Text>
+                  <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                    {homeroomFocal.sub}
+                  </Text>
+                </View>
+                <Pill label={homeroomFocal.cta} tone="accent" />
+              </Pressable>
 
               {/* Progressive Disclosure for Quick-Close Workbench so Top Tiles surface above the fold */}
               {proactivePrefs.showQuickCloseCard !== false ? (

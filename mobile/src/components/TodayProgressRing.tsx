@@ -1,7 +1,6 @@
-// M113: Calm Editorial SVG Completion Ring + Today Class Timeline Strip for Home Hero
+// Minimal Linear/Things-3 inline progress bar for Home Hero (zero nested card-inside-card clutter)
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import Svg, { Circle } from 'react-native-svg';
 
 import { useTheme } from '@/theme';
 import { triggerLightHaptic } from '@/ui';
@@ -18,155 +17,74 @@ export function TodayProgressRing({
   onPressClasses,
   onPressTasks,
 }: TodayProgressRingProps) {
-  const { colors, radii, typography } = useTheme();
-  const size = 46;
-  const strokeWidth = 4;
-  const r = (size - strokeWidth) / 2;
-  const circumference = 2 * Math.PI * r;
-  const dashOffset = circumference * (1 - Math.max(0.06, metrics.ringRatio));
-  const dotCount = Math.min(8, metrics.totalClasses);
+  const { colors, typography } = useTheme();
+  const pct = Math.max(0, Math.min(100, Math.round(metrics.ringPercent)));
+  const fillPct = Math.max(pct > 0 ? 4 : 0, pct);
+  const barColor = pct >= 100 ? colors.success : colors.accent;
 
   return (
-    <View
-      style={[
-        styles.strip,
-        {
-          backgroundColor: colors.surfaceSoft,
-          borderColor: colors.separator,
-          borderRadius: radii.md,
-        },
-      ]}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`今日完成度 ${metrics.ringPercent}%，查看任务板`}
-        onPress={() => {
-          triggerLightHaptic();
-          onPressTasks?.();
-        }}
-        style={({ pressed }) => [styles.ringWrap, { opacity: pressed ? 0.78 : 1 }]}>
-        <Svg width={size} height={size}>
-          <Circle
-            cx={size / 2}
-            cy={size / 2}
-            r={r}
-            stroke={colors.track}
-            strokeWidth={strokeWidth}
-            fill="none"
-          />
-          <Circle
-            cx={size / 2}
-            cy={size / 2}
-            r={r}
-            stroke={metrics.ringPercent >= 100 ? colors.success : colors.accent}
-            strokeWidth={strokeWidth}
-            strokeDasharray={`${circumference} ${circumference}`}
-            strokeDashoffset={dashOffset}
-            strokeLinecap="round"
-            fill="none"
-            rotation={-90}
-            origin={`${size / 2}, ${size / 2}`}
-          />
-        </Svg>
-        <View style={styles.ringCenter} pointerEvents="none">
-          <Text
-            style={[
-              typography.caption2,
-              {
-                color: colors.text,
-                fontWeight: '700',
-                fontVariant: ['tabular-nums'],
-                fontSize: 10,
-              },
-            ]}>
-            {`${metrics.ringPercent}%`}
-          </Text>
-        </View>
-      </Pressable>
-
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="查看今日课表进度"
-        onPress={() => {
-          triggerLightHaptic();
-          onPressClasses?.();
-        }}
-        style={({ pressed }) => [styles.metaCol, { opacity: pressed ? 0.78 : 1 }]}>
-        <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
-          今日教学进度
-        </Text>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`今日教学进度 ${pct}%，${metrics.summaryText}`}
+      onPress={() => {
+        triggerLightHaptic();
+        if (onPressClasses) onPressClasses();
+        else onPressTasks?.();
+      }}
+      style={({ pressed }) => [styles.wrap, { opacity: pressed ? 0.72 : 1 }]}>
+      <View style={styles.labelRow}>
         <Text
           numberOfLines={1}
-          style={[
-            typography.caption2,
-            { color: colors.textMuted, fontVariant: ['tabular-nums'] },
-          ]}>
+          style={[typography.caption1, { color: colors.textMuted, flex: 1 }]}>
           {metrics.summaryText}
         </Text>
-        {dotCount > 0 ? (
-          <View style={styles.dotRow}>
-            {Array.from({ length: dotCount }).map((_, idx) => {
-              const done = idx < metrics.completedClasses;
-              const active = idx === metrics.activeClassIdx;
-              return (
-                <View
-                  key={`cls-dot-${idx}`}
-                  style={[
-                    styles.dot,
-                    {
-                      width: active ? 16 : 7,
-                      backgroundColor: done
-                        ? colors.success
-                        : active
-                          ? colors.accent
-                          : colors.track,
-                    },
-                  ]}
-                />
-              );
-            })}
-          </View>
-        ) : null}
-      </Pressable>
-    </View>
+        <Text
+          style={[
+            typography.caption1,
+            {
+              color: pct >= 100 ? colors.success : colors.text,
+              fontWeight: '600',
+              fontVariant: ['tabular-nums'],
+            },
+          ]}>
+          {`${pct}%`}
+        </Text>
+      </View>
+
+      <View style={[styles.track, { backgroundColor: colors.track }]}>
+        <View
+          style={[
+            styles.fill,
+            {
+              width: `${fillPct}%`,
+              backgroundColor: barColor,
+            },
+          ]}
+        />
+      </View>
+    </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  strip: {
+  wrap: {
+    gap: 7,
+    paddingVertical: 2,
+  },
+  labelRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    paddingHorizontal: 11,
-    paddingVertical: 9,
-    borderWidth: StyleSheet.hairlineWidth,
+    justifyContent: 'space-between',
+    gap: 10,
   },
-  ringWrap: {
-    width: 46,
-    height: 46,
-    alignItems: 'center',
-    justifyContent: 'center',
+  track: {
+    height: 4,
+    borderRadius: 999,
+    overflow: 'hidden',
+    width: '100%',
   },
-  ringCenter: {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  metaCol: {
-    flex: 1,
-    gap: 3,
-  },
-  dotRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    marginTop: 2,
-  },
-  dot: {
-    height: 5,
-    borderRadius: 3,
+  fill: {
+    height: '100%',
+    borderRadius: 999,
   },
 });

@@ -32,10 +32,7 @@ import {
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
-import { PiPlanetEmblemPerch } from '@/components/PiPlanetDecor';
 import {
-  Button,
-  Card,
   GroupedList,
   IconButton,
   Pill,
@@ -58,7 +55,7 @@ interface AssetTileItem {
 }
 
 export default function ArchiveScreen() {
-  const { colors, isPiPlanet, radii, spacing, typography } = useTheme();
+  const { colors, isDark, radii, shadows, spacing, typography } = useTheme();
   const router = useRouter();
   const { workspaceId } = useSession();
   const wslh = useWslhSession();
@@ -207,10 +204,14 @@ export default function ArchiveScreen() {
 
   return (
     <Screen
-      hideTitle
+      title="积累"
       scrollToTopKey="workbench"
-      eyebrow="教学资产与学情沉淀"
-      background="plain"
+      eyebrow={
+        latestZhixueSnap
+          ? `${latestZhixueSnap.class_name} ${latestZhixueSnap.subject_name} · ${students.length} 名学生图谱`
+          : `${students.length} 名学生图谱 · ${templatesCount} 套版式`
+      }
+      background="grouped"
       refreshing={refreshing}
       onRefresh={onRefresh}
       headerRight={
@@ -225,62 +226,20 @@ export default function ArchiveScreen() {
           }}
         />
       }>
-      {/* #1 Focal Hero Card: EduPi Native Teaching Asset Vault (M124: External connectors demoted to helpers!) */}
-      <View style={{ position: 'relative', paddingTop: isPiPlanet ? 28 : 0 }}>
-        {isPiPlanet ? (
-          <PiPlanetEmblemPerch variant="memphis" size={46} right={16} topOffset={0} />
-        ) : null}
-        <Card variant="elevated" padding="lg" radius="xl">
-        <View style={{ gap: spacing.md }}>
-          <View style={{ gap: spacing.sm }}>
-            <View style={styles.heroTopRow}>
-              <Pill label="我的教学资产库" tone="accent" />
-              {recordedClassesCount > 0 ? (
-                <Pill label={`已录 ${recordedClassesCount} 节课`} tone="neutral" />
-              ) : null}
-            </View>
-            <View style={{ gap: 3 }}>
-              <Text style={[typography.title3, { color: colors.text, fontWeight: '700' }]}>
-                {materialsCount + memoriesCount + recordedClassesCount > 0
-                  ? `已沉淀 ${materialsCount} 份材料 · ${memoriesCount} 条教学记忆`
-                  : '把每一次备课、作业与课堂观察留在手边'}
-              </Text>
-              <Text numberOfLines={1} style={[typography.footnote, { color: colors.textMuted }]}>
-                {latestZhixueSnap
-                  ? `含已同步学情：${latestZhixueSnap.class_name} ${latestZhixueSnap.subject_name}${typeof latestZhixueSnap.avg_score_rate === 'number' ? `（均分率 ${latestZhixueSnap.avg_score_rate}%）` : ''}`
-                  : `${students.length} 名学生图谱 · ${templatesCount} 套启用版式`}
-              </Text>
-            </View>
-            <Button
-              title="打开云空间检索教学文件"
-              icon="icloud"
-              variant="primary"
-              size="sm"
-              fullWidth
-              onPress={() => {
-                triggerLightHaptic();
-                router.push('/cloud-space' as Href);
-              }}
-            />
-          </View>
+      {/* #1 Clean Borderless Teaching Asset KPI Bar (Zero Bloated Stacked Hero Card) */}
+      <StatStrip
+        items={metrics.map((m) => ({
+          key: m.key,
+          label: m.label,
+          numericValue: m.value,
+          accent: m.accent,
+          onPress: m.onPress,
+        }))}
+      />
 
-          {/* Unified StatStrip Vault Bar */}
-          <StatStrip
-            items={metrics.map((m) => ({
-              key: m.key,
-              label: m.label,
-              numericValue: m.value,
-              accent: m.accent,
-              onPress: m.onPress,
-            }))}
-          />
-        </View>
-        </Card>
-      </View>
-
-      {/* 2. Pure 2x2 Teaching Asset Grid (Zero Settings Mixed In!) */}
+      {/* 2. Pure 2x2 Borderless White Asset Grid */}
       <View style={{ gap: spacing.xs }}>
-        <SectionHeader title="四大核心资产" />
+        <SectionHeader title="核心资产" />
         <View style={styles.tileGrid}>
           {[assetTiles.slice(0, 2), assetTiles.slice(2, 4)].map((pair, rIdx) => (
             <View key={rIdx} style={styles.tileRow}>
@@ -291,9 +250,11 @@ export default function ArchiveScreen() {
                   onPress={tile.onPress}
                   style={({ pressed }) => [
                     styles.tileCard,
+                    !isDark && shadows.sm,
                     {
                       backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
-                      borderColor: tile.highlight ? colors.accentBorder : colors.border,
+                      borderColor: isDark ? colors.border : 'transparent',
+                      borderWidth: isDark ? StyleSheet.hairlineWidth : 0,
                       borderRadius: radii.lg,
                       transform: [{ scale: pressed ? 0.98 : 1 }],
                     },

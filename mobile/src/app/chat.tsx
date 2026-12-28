@@ -56,11 +56,6 @@ import { ChatMessageBubble } from '@/components/ChatMessageBubble';
 import { ChatSkillPickerSheet } from '@/components/ChatSkillPickerSheet';
 import { ChinaConnectorsSheet } from '@/components/ChinaConnectorsSheet';
 import { HarnessSkillsMcpSheet } from '@/components/HarnessSkillsMcpSheet';
-import {
-  PiPlanetEmblemPerch,
-  PiPlanetFooterWave,
-  PiPlanetHeaderStage,
-} from '@/components/PiPlanetDecor';
 import { RealtimeCallModal } from '@/components/RealtimeCallModal';
 import { VoiceCallModal } from '@/components/VoiceCallModal';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
@@ -347,7 +342,7 @@ function isImageDocument(name: string, mime?: string | null): boolean {
 }
 
 export default function ChatModalScreen() {
-  const { colors, isPiPlanet, radii, shadows, spacing, typography } = useTheme();
+  const { colors, isDark, isPiPlanet, radii, shadows, spacing, typography } = useTheme();
   const reducedMotion = useReducedMotion();
   const { showToast } = useToast();
   const { workspaceId } = useSession();
@@ -2317,11 +2312,11 @@ export default function ChatModalScreen() {
             }
           }}
           contentContainerStyle={{
-            paddingTop: isPiPlanet && !loading && messages.length === 0 ? 4 : spacing.md,
+            paddingTop: isPiPlanet && !loading && messages.length === 0 ? 28 : spacing.md,
             paddingHorizontal: spacing.md,
             paddingBottom:
               isPiPlanet && !loading && messages.length === 0
-                ? Math.max(150, insets.bottom + 136)
+                ? Math.max(36, insets.bottom + 24)
                 : spacing.xl,
             gap: spacing.md,
             flexGrow: 1,
@@ -2388,13 +2383,26 @@ export default function ChatModalScreen() {
           </View>
         ) : messages.length === 0 && isPiPlanet ? (
           <View style={styles.piEmptyWrap}>
-            <PiPlanetHeaderStage />
+            {/* Minimalist Apple/Linear Geometric π Monogram (Zero Cartoon Clutter) */}
+            <View style={{ alignItems: 'center', gap: 12, marginTop: 18 }}>
+              <View
+                style={[
+                  styles.piMonogramBadge,
+                  !isDark && shadows.sm,
+                  {
+                    backgroundColor: colors.surface,
+                    borderColor: isDark ? colors.border : 'transparent',
+                    borderWidth: isDark ? StyleSheet.hairlineWidth : 0,
+                  },
+                ]}>
+                <Text style={[styles.piMonogramGlyph, { color: colors.accent }]}>π</Text>
+              </View>
+              <Text style={[styles.piHeroTitle, { color: colors.text }]}>
+                今天想准备什么？
+              </Text>
+            </View>
 
-            <Text style={[styles.piHeroTitle, { color: colors.text }]}>
-              EduPi，小派帮你
-            </Text>
-
-            {/* 4 Clean Mode Pills */}
+            {/* 4 Minimal Quiet Mode Pills */}
             <View style={styles.piModeChipGrid}>
               {EDITORIAL_STARTER_DECK.map((card) => (
                 <Pressable
@@ -2412,28 +2420,34 @@ export default function ChatModalScreen() {
                   style={({ pressed }) => [
                     styles.piModeChip,
                     {
-                      backgroundColor: pressed ? colors.accentSoft : colors.surfaceSoft,
-                      borderColor: colors.border,
+                      backgroundColor: pressed ? colors.accentSoft : colors.surface,
+                      borderColor: isDark ? colors.border : 'transparent',
+                      borderWidth: isDark ? StyleSheet.hairlineWidth : 0,
                       borderRadius: radii.pill,
                     },
                   ]}>
-                  <Text style={[typography.caption1, { color: colors.text, fontWeight: '600' }]}>
+                  <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
                     {card.title.replace(/^40 分钟|^全网免登录|^高情商/, '').trim() || card.title}
                   </Text>
                 </Pressable>
               ))}
             </View>
 
-            {/* Center-Stage Real Interactive Composer with Perched Pop-Doodle π Emblem */}
+            {/* Center-Stage Borderless Floating Composer (Linear × Apple Craft) */}
             <View style={styles.piComposerAnchor}>
-              <PiPlanetEmblemPerch variant="plane" size={52} right={16} />
               <View
                 style={[
                   styles.piComposerCard,
                   shadows.md,
                   {
                     backgroundColor: colors.surface,
-                    borderColor: hasComposerContent || sending ? colors.accentBorder : colors.border,
+                    borderColor:
+                      hasComposerContent || sending
+                        ? colors.accentBorder
+                        : isDark
+                          ? colors.border
+                          : 'transparent',
+                    borderWidth: hasComposerContent || sending || isDark ? StyleSheet.hairlineWidth : 0,
                   },
                 ]}>
                 {attachments.length > 0 ? (
@@ -2754,16 +2768,6 @@ export default function ChatModalScreen() {
           </View>
         )}
         </ScrollView>
-
-        {isPiPlanet && !loading && messages.length === 0 ? (
-          <PiPlanetFooterWave
-            visible={keyboardOverlap === 0}
-            style={[
-              styles.piPinnedFooterWave,
-              { bottom: Math.max(0, insets.bottom - 10) },
-            ]}
-          />
-        ) : null}
 
         {showScrollBottomBtn ? (
           <Pressable
@@ -4093,31 +4097,41 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   piEmptyWrap: {
-    gap: 14,
+    gap: 18,
+  },
+  piMonogramBadge: {
+    width: 48,
+    height: 48,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  piMonogramGlyph: {
+    fontSize: 28,
+    fontWeight: '700',
+    lineHeight: 32,
   },
   piHeroTitle: {
-    fontSize: 26,
-    fontWeight: '800',
+    fontSize: 24,
+    fontWeight: '700',
     letterSpacing: -0.4,
     textAlign: 'center',
-    marginTop: -6,
   },
   piModeChipGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     justifyContent: 'center',
     alignSelf: 'center',
-    maxWidth: 214,
+    maxWidth: 348,
     gap: 8,
   },
   piModeChip: {
-    paddingHorizontal: 15,
+    paddingHorizontal: 12,
     paddingVertical: 7,
-    borderWidth: StyleSheet.hairlineWidth,
   },
   piComposerAnchor: {
     position: 'relative',
-    marginTop: 18,
+    marginTop: 4,
   },
   piComposerCard: {
     borderRadius: 22,

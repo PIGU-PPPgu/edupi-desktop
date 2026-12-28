@@ -76,29 +76,22 @@ interface GroupedListProps {
 }
 
 export function GroupedList({ children, footer, variant = 'flat', style }: GroupedListProps) {
-  const { colors, radii, spacing, typography } = useTheme();
+  const { colors, isDark, radii, shadows, spacing, typography } = useTheme();
   const items = React.Children.toArray(children).filter(Boolean);
 
   return (
     <View style={style}>
       <View
         style={[
-          variant === 'card'
-            ? [
-                styles.groupCard,
-                {
-                  backgroundColor: colors.surface,
-                  borderRadius: radii.md,
-                  borderColor: colors.border,
-                },
-              ]
-            : [
-                styles.groupFlat,
-                {
-                  borderTopColor: colors.separator,
-                  borderBottomColor: colors.separator,
-                },
-              ],
+          styles.groupCard,
+          !isDark && shadows.sm,
+          {
+            backgroundColor: colors.surface,
+            borderRadius: radii.lg,
+            borderColor: isDark ? colors.border : 'transparent',
+            borderWidth: isDark ? StyleSheet.hairlineWidth : 0,
+            paddingHorizontal: variant === 'card' ? 0 : 4,
+          },
         ]}>
         {items.map((child, idx) => (
           <React.Fragment key={idx}>
@@ -108,7 +101,8 @@ export function GroupedList({ children, footer, variant = 'flat', style }: Group
                   styles.divider,
                   {
                     backgroundColor: colors.separator,
-                    marginLeft: variant === 'card' ? spacing.md : 0,
+                    marginLeft: spacing.md,
+                    marginRight: spacing.md,
                   },
                 ]}
               />
@@ -322,7 +316,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
-    paddingVertical: 3,
+    paddingHorizontal: 4,
+    paddingTop: 2,
+    paddingBottom: 4,
   },
   sectionHeaderRight: {
     flexDirection: 'row',
@@ -334,7 +330,6 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   groupCard: {
-    borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
   divider: {
@@ -344,14 +339,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    minHeight: 52,
+    minHeight: 54,
     paddingVertical: 12,
-    paddingHorizontal: 6,
+    paddingHorizontal: 12,
   },
   iconSlot: {
-    width: 32,
-    height: 32,
-    borderRadius: 9,
+    width: 30,
+    height: 30,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,

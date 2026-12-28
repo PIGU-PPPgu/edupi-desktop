@@ -5,7 +5,6 @@ import Svg, { Circle } from 'react-native-svg';
 
 import { useTheme } from '@/theme';
 import { SymbolIcon, triggerLightHaptic } from '@/ui';
-import { PiPlanetMiniEmblem } from '@/components/PiPlanetDecor';
 import type {
   HomeroomClearanceKey,
   HomeroomDailyClearance,
@@ -20,8 +19,8 @@ export function HomeroomClearanceRingCard({
   clearance,
   onPressItem,
 }: HomeroomClearanceRingCardProps) {
-  const { colors, isPiPlanet, radii, shadows, typography } = useTheme();
-  const size = 46;
+  const { colors, isDark, radii, shadows, typography } = useTheme();
+  const size = 48;
   const strokeWidth = 4;
   const r = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * r;
@@ -31,11 +30,12 @@ export function HomeroomClearanceRingCard({
     <View
       style={[
         styles.card,
-        shadows.sm,
+        !isDark && shadows.md,
         {
           backgroundColor: colors.surface,
-          borderColor: clearance.allClear ? colors.success : colors.border,
-          borderRadius: radii.lg,
+          borderColor: isDark ? (clearance.allClear ? colors.success : colors.border) : 'transparent',
+          borderWidth: isDark ? StyleSheet.hairlineWidth : 0,
+          borderRadius: radii.xl,
         },
       ]}>
       <View style={styles.topRow}>
@@ -79,18 +79,15 @@ export function HomeroomClearanceRingCard({
         </View>
 
         <View style={{ flex: 1, gap: 2 }}>
-          <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+          <Text style={[typography.headline, { color: colors.text, fontWeight: '700' }]}>
             {clearance.allClear ? '今日班务已全部清零' : '今日班务清零进度'}
           </Text>
-          <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+          <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
             {clearance.allClear
-              ? '考勤、值日与班级跟进均无积压，安心下班'
-              : '轻点下方未完成胶囊，直达对应处理界面'}
+              ? '考勤、值日与班级跟进均无积压'
+              : '轻点下方任意未完成项直接处理'}
           </Text>
         </View>
-        {isPiPlanet && clearance.allClear ? (
-          <PiPlanetMiniEmblem variant="badge" size={34} />
-        ) : null}
       </View>
 
       <View style={styles.grid}>
@@ -111,7 +108,8 @@ export function HomeroomClearanceRingCard({
                   : pressed
                     ? colors.accentSoft
                     : colors.canvas,
-                borderColor: item.done ? colors.separator : colors.accentBorder,
+                borderColor: 'transparent',
+                borderWidth: 0,
                 borderRadius: radii.md,
                 transform: [{ scale: pressed ? 0.97 : 1 }],
               },

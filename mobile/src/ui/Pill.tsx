@@ -136,11 +136,9 @@ export function Pill({
         styles.root,
         {
           backgroundColor: palette.bg,
-          borderColor: tone === 'accent' ? colors.accentBorder : 'transparent',
-          borderWidth: tone === 'accent' ? StyleSheet.hairlineWidth : 0,
-          borderRadius: radii.sm,
-          paddingHorizontal: size === 'sm' ? 8 : 12,
-          paddingVertical: 4,
+          borderRadius: radii.pill,
+          paddingHorizontal: size === 'sm' ? 9 : 12,
+          paddingVertical: 3.5,
         },
         style,
       ]}>

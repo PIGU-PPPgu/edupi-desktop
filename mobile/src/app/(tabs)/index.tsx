@@ -35,7 +35,6 @@ import { GlobalSearchSheet } from '@/components/GlobalSearchSheet';
 import { refreshHeadlessJobs } from '@/api/headlessJobs';
 import { HeadlessJobsBanner } from '@/components/HeadlessJobsBanner';
 import { L5MorningDeskSection } from '@/components/L5MorningDeskSection';
-import { PiPlanetEmblemPerch } from '@/components/PiPlanetDecor';
 import { PreClassOnStageCard } from '@/components/PreClassOnStageCard';
 import { TodayProgressRing } from '@/components/TodayProgressRing';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
@@ -167,7 +166,7 @@ function extractArtifactMarkdown(item: ArtifactRecord | null | undefined): strin
 }
 
 export default function HomeScreen() {
-  const { colors, isPiPlanet, radii, spacing, typography } = useTheme();
+  const { colors, isDark, radii, shadows, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const router = useRouter();
   const { workspaceId, workspaceError, reloadWorkspaces } = useSession();
@@ -1122,10 +1121,10 @@ export default function HomeScreen() {
   return (
     <View style={styles.root}>
       <Screen
-        hideTitle
+        title="今日"
         scrollToTopKey="index"
         eyebrow={eyebrowText}
-        background="plain"
+        background="grouped"
         refreshing={homeRefreshing}
         onRefresh={onHomeRefresh}
         headerLeft={
@@ -1140,9 +1139,10 @@ export default function HomeScreen() {
             style={[
               styles.spaceChip,
               {
-                backgroundColor: colors.surfaceSoft,
-                borderColor: colors.border,
+                backgroundColor: colors.surface,
+                borderColor: isDark ? colors.border : 'transparent',
               },
+              !isDark && shadows.sm,
             ]}>
             <SymbolIcon
               name={
@@ -1230,27 +1230,16 @@ export default function HomeScreen() {
             <SkeletonCard lines={3} />
           </View>
         ) : (
-          <ContentReveal style={{ gap: spacing.md }}>
-            {/* #1 Single Unmistakable Home Hero Focus Card (Pigou UI Single Primary Focus) */}
-            <View style={{ position: 'relative', paddingTop: isPiPlanet ? 30 : 0 }}>
-              {isPiPlanet ? (
-                <PiPlanetEmblemPerch variant="pencil" size={54} right={14} topOffset={2} />
-              ) : null}
-              <Card variant="elevated" padding="lg" radius="xl">
-              <View style={{ position: 'relative', gap: spacing.sm }}>
-                {dayRhythm.isClassInProgress ? (
-                  <View
-                    pointerEvents="none"
-                    style={[styles.rhythmLiveRail, { backgroundColor: colors.accent }]}
-                  />
-                ) : null}
+          <ContentReveal style={{ gap: spacing.lg }}>
+            {/* #1 Single Unmistakable Home Hero Focus Card (Apple Native × Things 3 × Linear) */}
+            <Card variant="elevated" padding="lg" radius="xl">
+              <View style={{ gap: spacing.sm + 2 }}>
                 <View
                   style={{
                     flexDirection: 'row',
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     gap: 8,
-                    paddingLeft: dayRhythm.isClassInProgress ? 8 : 0,
                   }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}>
                     <Pill
@@ -1263,7 +1252,11 @@ export default function HomeScreen() {
                       pulseDot={dayRhythm.isClassInProgress}
                     />
                     {!dayRhythm.isClassInProgress && dayRhythm.countdownBadge ? (
-                      <Pill label={dayRhythm.countdownBadge} tone="neutral" />
+                      <Text
+                        numberOfLines={1}
+                        style={[typography.caption1, { color: colors.textMuted }]}>
+                        {dayRhythm.countdownBadge}
+                      </Text>
                     ) : null}
                   </View>
                   <Pressable
@@ -1279,7 +1272,7 @@ export default function HomeScreen() {
                   </Pressable>
                 </View>
 
-                <View style={{ gap: 4, paddingLeft: dayRhythm.isClassInProgress ? 8 : 0 }}>
+                <View style={{ gap: 4 }}>
                   <Text
                     numberOfLines={2}
                     style={[typography.title2, { color: colors.text, fontWeight: '700' }]}>
@@ -1320,164 +1313,141 @@ export default function HomeScreen() {
                   ) : null}
                 </View>
               </View>
-              </Card>
-            </View>
+            </Card>
 
-            {/* Compact 4-Action Quick Dock (Low Visual Weight — Never Competes With Hero!) */}
-            <View style={styles.quickDockRow}>
-              {(
-                [
-                  {
-                    key: 'quick_capture',
-                    label: '快记',
-                    icon: 'mic.badge.plus' as const,
-                    onPress: () => setQuickCaptureOpen(true),
-                  },
-                  {
-                    key: 'snap',
-                    label: '一键上传',
-                    icon: 'arrow.up.doc' as const,
-                    onPress: () => setQuickSnapOpen(true),
-                  },
-                  {
-                    key: 'schedule',
-                    label: '周课表',
-                    icon: 'calendar' as const,
-                    onPress: () => router.push('/schedule' as Href),
-                  },
-                  canManageHomeroom && wslh.linked
-                    ? {
-                        key: 'attendance',
-                        label: absentToday > 0 ? `缺勤 ${absentToday}` : '考勤点名',
-                        icon: 'checkmark.circle' as const,
-                        onPress: () => setAttendanceOpen(true),
-                      }
-                    : {
-                        key: 'question_bank',
-                        label: '公开搜题',
-                        icon: 'globe.asia.australia.fill' as const,
-                        onPress: () => router.push('/question-bank' as Href),
-                      },
-                ]
-              ).map((act) => (
-                <Pressable
-                  key={act.key}
-                  accessibilityRole="button"
-                  onPress={() => {
-                    triggerLightHaptic();
-                    act.onPress();
-                  }}
-                  style={({ pressed }) => [
-                    styles.quickDockBtn,
-                    {
-                      backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
-                      borderColor: colors.border,
-                      borderRadius: radii.md,
-                      transform: [{ scale: pressed ? 0.97 : 1 }],
-                    },
-                  ]}>
-                  <SymbolIcon name={act.icon} size={17} color={colors.text} weight="medium" />
-                  <Text
-                    numberOfLines={1}
-                    style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
-                    {act.label}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-
-            {/* Unified StatStrip (Pigou stat-card compact KPI bar) */}
-            <StatStrip
-              items={
-                wslh.linked
-                  ? [
-                      {
-                        key: 'absent',
-                        label: '今日缺勤',
-                        numericValue: absentToday,
-                        accent: absentToday > 0,
-                        onPress: () => setAttendanceOpen(true),
-                      },
-                      {
-                        key: 'risks',
-                        label: '跟进与风险',
-                        numericValue: followupAndRiskCount,
-                        accent: followupAndRiskCount > 0,
-                        onPress: () => router.push('/(tabs)/tasks?tab=notices' as Href),
-                      },
-                      {
-                        key: 'confirm',
-                        label: '待我确认',
-                        numericValue: wslhPendingConfirmCount,
-                        onPress: () => {
-                          if (pendingRemindersCount > 0) setRemindersOpen(true);
-                          else router.push('/(tabs)/tasks' as Href);
+            {/* Unified StatStrip + Seamless Borderless 4-Action Dock (Zero Box-Over-Box Clutter) */}
+            <View style={{ gap: spacing.sm }}>
+              <StatStrip
+                items={
+                  wslh.linked
+                    ? [
+                        {
+                          key: 'absent',
+                          label: '今日缺勤',
+                          numericValue: absentToday,
+                          accent: absentToday > 0,
+                          onPress: () => setAttendanceOpen(true),
                         },
-                      },
-                    ]
-                  : [
-                      {
-                        key: 'pending',
-                        label: '进行中任务',
-                        numericValue: pendingTasks.length,
-                        onPress: () => router.push('/(tabs)/tasks' as Href),
-                      },
-                      {
-                        key: 'attention',
-                        label: '待我确认',
-                        numericValue: edupiAttentionCount,
-                        accent: edupiAttentionCount > 0,
-                        onPress: () => {
-                          if (pendingRemindersCount > 0) setRemindersOpen(true);
-                          else router.push('/(tabs)/tasks' as Href);
+                        {
+                          key: 'risks',
+                          label: '跟进与风险',
+                          numericValue: followupAndRiskCount,
+                          accent: followupAndRiskCount > 0,
+                          onPress: () => router.push('/(tabs)/tasks?tab=notices' as Href),
                         },
-                      },
-                      {
-                        key: 'timetable',
-                        label: '今日课节',
-                        numericValue: todayTimetable.length,
-                        onPress: () => router.push('/schedule' as Href),
-                      },
-                    ]
-              }
-            />
-
-            {/* Progressive Contextual Cards (Collapsed by default when quiet so Hero stays #1) */}
-            <L5MorningDeskSection
-              workspaceId={workspaceId}
-              brief={l5DeskQuery.data?.brief ?? null}
-              settings={l5DeskQuery.data?.settings ?? null}
-              sourceHealth={l5DeskQuery.data?.source_health ?? null}
-              pendingSignalCount={l5DeskQuery.data?.pending_signals?.filter((s) => s.status === 'pending').length ?? 0}
-              pendingSignals={l5DeskQuery.data?.pending_signals ?? []}
-              loading={l5DeskQuery.isLoading}
-              compactByDefault
-              onOpenZhixue={() => router.push('/zhixue' as Href)}
-              onRefresh={async () => {
-                await Promise.all([l5DeskQuery.refetch(), artifactsQuery.refetch(), query.refetch()]);
-              }}
-              onOpenChatWithPrompt={(prompt) => openChat({ prompt })}
-            />
-            <PreClassOnStageCard
-              className={nextSlot?.class_name ?? undefined}
-              defaultExpanded={dayRhythm.isClassInProgress || dayRhythm.phase === 'recess'}
-              onOpenChatWithPrompt={(prompt) => openChat({ prompt })}
-            />
-            <WeeklyDigestWeekendBanner
-              workspaceId={workspaceId}
-              onOpen={() => setWeeklyDigestOpen(true)}
-            />
-            {onboardingLoaded && !onboardingState.checklistDismissed ? (
-              <GettingStartedCard
-                progress={onboardingProgress}
-                onDismiss={handleDismissGettingStarted}
-                onOpenTutorial={() => setOnboardingWelcomeOpen(true)}
-                onOpenAiConfig={() => setAiConfigOpen(true)}
-                onOpenSchedule={() => router.push('/schedule' as Href)}
-                onOpenClasses={() => router.push('/(tabs)/classes' as Href)}
-                onOpenChat={() => openChat()}
+                        {
+                          key: 'confirm',
+                          label: '待我确认',
+                          numericValue: wslhPendingConfirmCount,
+                          onPress: () => {
+                            if (pendingRemindersCount > 0) setRemindersOpen(true);
+                            else router.push('/(tabs)/tasks' as Href);
+                          },
+                        },
+                      ]
+                    : [
+                        {
+                          key: 'pending',
+                          label: '进行中任务',
+                          numericValue: pendingTasks.length,
+                          onPress: () => router.push('/(tabs)/tasks' as Href),
+                        },
+                        {
+                          key: 'attention',
+                          label: '待我确认',
+                          numericValue: edupiAttentionCount,
+                          accent: edupiAttentionCount > 0,
+                          onPress: () => {
+                            if (pendingRemindersCount > 0) setRemindersOpen(true);
+                            else router.push('/(tabs)/tasks' as Href);
+                          },
+                        },
+                        {
+                          key: 'timetable',
+                          label: '今日课节',
+                          numericValue: todayTimetable.length,
+                          onPress: () => router.push('/schedule' as Href),
+                        },
+                      ]
+                }
               />
-            ) : null}
+
+              <View
+                style={[
+                  styles.quickDockRow,
+                  !isDark && shadows.sm,
+                  {
+                    backgroundColor: colors.surface,
+                    borderColor: isDark ? colors.border : 'transparent',
+                    borderWidth: isDark ? StyleSheet.hairlineWidth : 0,
+                    borderRadius: radii.lg,
+                  },
+                ]}>
+                {(
+                  [
+                    {
+                      key: 'quick_capture',
+                      label: '快记',
+                      icon: 'mic.badge.plus' as const,
+                      onPress: () => setQuickCaptureOpen(true),
+                    },
+                    {
+                      key: 'snap',
+                      label: '一键上传',
+                      icon: 'arrow.up.doc' as const,
+                      onPress: () => setQuickSnapOpen(true),
+                    },
+                    {
+                      key: 'schedule',
+                      label: '周课表',
+                      icon: 'calendar' as const,
+                      onPress: () => router.push('/schedule' as Href),
+                    },
+                    canManageHomeroom && wslh.linked
+                      ? {
+                          key: 'attendance',
+                          label: absentToday > 0 ? `缺勤 ${absentToday}` : '考勤点名',
+                          icon: 'checkmark.circle' as const,
+                          onPress: () => setAttendanceOpen(true),
+                        }
+                      : {
+                          key: 'question_bank',
+                          label: '公开搜题',
+                          icon: 'globe.asia.australia.fill' as const,
+                          onPress: () => router.push('/question-bank' as Href),
+                        },
+                  ]
+                ).map((act) => (
+                  <Pressable
+                    key={act.key}
+                    accessibilityRole="button"
+                    onPress={() => {
+                      triggerLightHaptic();
+                      act.onPress();
+                    }}
+                    style={({ pressed }) => [
+                      styles.quickDockBtn,
+                      {
+                        opacity: pressed ? 0.62 : 1,
+                        transform: [{ scale: pressed ? 0.96 : 1 }],
+                      },
+                    ]}>
+                    <View
+                      style={[
+                        styles.quickDockIconWrap,
+                        { backgroundColor: colors.surfaceSoft, borderRadius: radii.md },
+                      ]}>
+                      <SymbolIcon name={act.icon} size={17} color={colors.text} weight="medium" />
+                    </View>
+                    <Text
+                      numberOfLines={1}
+                      style={[typography.caption2, { color: colors.textMuted, fontWeight: '600' }]}>
+                      {act.label}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
 
             {/* Unified Local-First Offline Outbox & Homeroom Queue Auto-Sync Banner */}
             {totalOfflinePending > 0 ? (
@@ -1523,7 +1493,7 @@ export default function HomeScreen() {
               </Card>
             ) : null}
 
-            {/* L4 Proactive Copilot Pulse */}
+            {/* L4 Proactive Copilot Pulse (Minimal Linear Editorial Card) */}
             <ProactivePulseSection
               items={pulseItems}
               surfacedInsights={l4CockpitQuery.data?.surfaced_insights ?? []}
@@ -1651,6 +1621,43 @@ export default function HomeScreen() {
                   ))}
                 </GroupedList>
               </View>
+            ) : null}
+
+            {/* Secondary Contextual Assistants (Tucked below Focus so First Screen stays airy & calm) */}
+            <L5MorningDeskSection
+              workspaceId={workspaceId}
+              brief={l5DeskQuery.data?.brief ?? null}
+              settings={l5DeskQuery.data?.settings ?? null}
+              sourceHealth={l5DeskQuery.data?.source_health ?? null}
+              pendingSignalCount={l5DeskQuery.data?.pending_signals?.filter((s) => s.status === 'pending').length ?? 0}
+              pendingSignals={l5DeskQuery.data?.pending_signals ?? []}
+              loading={l5DeskQuery.isLoading}
+              compactByDefault
+              onOpenZhixue={() => router.push('/zhixue' as Href)}
+              onRefresh={async () => {
+                await Promise.all([l5DeskQuery.refetch(), artifactsQuery.refetch(), query.refetch()]);
+              }}
+              onOpenChatWithPrompt={(prompt) => openChat({ prompt })}
+            />
+            <PreClassOnStageCard
+              className={nextSlot?.class_name ?? undefined}
+              defaultExpanded={dayRhythm.isClassInProgress}
+              onOpenChatWithPrompt={(prompt) => openChat({ prompt })}
+            />
+            <WeeklyDigestWeekendBanner
+              workspaceId={workspaceId}
+              onOpen={() => setWeeklyDigestOpen(true)}
+            />
+            {onboardingLoaded && !onboardingState.checklistDismissed ? (
+              <GettingStartedCard
+                progress={onboardingProgress}
+                onDismiss={handleDismissGettingStarted}
+                onOpenTutorial={() => setOnboardingWelcomeOpen(true)}
+                onOpenAiConfig={() => setAiConfigOpen(true)}
+                onOpenSchedule={() => router.push('/schedule' as Href)}
+                onOpenClasses={() => router.push('/(tabs)/classes' as Href)}
+                onOpenChat={() => openChat()}
+              />
             ) : null}
 
             {/* Recent Generated Binary Files — 1-Tap QuickLook Preview & WeChat Forward Right on Home */}
@@ -2343,16 +2350,22 @@ const styles = StyleSheet.create({
   },
   quickDockRow: {
     flexDirection: 'row',
-    gap: 8,
+    paddingVertical: 10,
+    paddingHorizontal: 6,
   },
   quickDockBtn: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 11,
-    paddingHorizontal: 6,
-    gap: 5,
-    borderWidth: StyleSheet.hairlineWidth,
+    paddingVertical: 4,
+    paddingHorizontal: 4,
+    gap: 6,
+  },
+  quickDockIconWrap: {
+    width: 38,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   offlineBanner: {
     flexDirection: 'row',

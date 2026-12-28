@@ -45,7 +45,6 @@ import { subscribeAppControlEvents } from '@/state/appControl';
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
-import { PiPlanetEmblemPerch } from '@/components/PiPlanetDecor';
 import { setTabBadgeCount } from '@/utils/tabScrollToTop';
 import {
   Button,
@@ -131,7 +130,7 @@ function artifactBody(item: ArtifactRecord): string {
 }
 
 export default function WorkspaceBoardScreen() {
-  const { colors, isPiPlanet, radii, spacing, typography } = useTheme();
+  const { colors, isDark, radii, shadows, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const { workspaceId, phase } = useSession();
   const { tab: routeTab } = useLocalSearchParams<{ tab?: string }>();
@@ -480,10 +479,10 @@ export default function WorkspaceBoardScreen() {
 
   return (
     <Screen
-      hideTitle
+      title="工作区"
       scrollToTopKey="tasks"
       eyebrow={eyebrow}
-      background="plain"
+      background="grouped"
       refreshing={tasksRefreshing}
       onRefresh={onTasksRefresh}
       headerRight={
@@ -534,48 +533,53 @@ export default function WorkspaceBoardScreen() {
 
       {activeSection === 'tasks' ? (
         <View style={{ gap: spacing.md }}>
-          {/* #1 Focal Priority Task Card (Hidden during search/filter so results sit at top) */}
+          {/* Sleek Single-Line Pinned Priority Strip (Things 3 style — frees first screen for task list) */}
           {topPriorityTask && !taskSearch.trim() && filter === 'all' && timeFocus === 'all' ? (
-            <View style={{ position: 'relative', paddingTop: isPiPlanet ? 26 : 0 }}>
-              {isPiPlanet ? (
-                <PiPlanetEmblemPerch variant="ribbon" size={44} right={14} topOffset={0} />
-              ) : null}
-              <Card variant="elevated" padding="md" radius="xl">
-              <View style={{ gap: 10 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <Pill
-                    label={topPriorityTask.stage === 'review' ? '优先确认' : '当前最优先'}
-                    tone="accent"
-                  />
-                  {topPriorityTask.due_date ? (
-                    <Text style={[typography.caption2, { color: colors.textMuted }]}>
-                      {formatRelativeDayBadge(topPriorityTask.due_date) || formatShortDate(topPriorityTask.due_date)}
-                    </Text>
-                  ) : null}
-                </View>
-                <View style={{ gap: 2 }}>
-                  <Text numberOfLines={2} style={[typography.title3, { color: colors.text, fontWeight: '700' }]}>
-                    {topPriorityTask.title}
-                  </Text>
-                  {topPriorityTask.note ? (
-                    <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
-                      {topPriorityTask.note}
-                    </Text>
-                  ) : null}
-                </View>
-                <Button
-                  title="打开处理"
-                  size="sm"
-                  variant="primary"
-                  fullWidth
-                  onPress={() => {
-                    triggerLightHaptic();
-                    setSelectedTaskId(topPriorityTask.task_id);
-                  }}
-                />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`优先处理：${topPriorityTask.title}`}
+              onPress={() => {
+                triggerLightHaptic();
+                setSelectedTaskId(topPriorityTask.task_id);
+              }}
+              style={({ pressed }) => [
+                {
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 10,
+                  paddingHorizontal: 14,
+                  paddingVertical: 12,
+                  backgroundColor: colors.surface,
+                  borderRadius: radii.lg,
+                  borderColor: isDark ? colors.border : 'transparent',
+                  borderWidth: isDark ? StyleSheet.hairlineWidth : 0,
+                  opacity: pressed ? 0.78 : 1,
+                },
+                !isDark && shadows.sm,
+              ]}>
+              <View
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: 4,
+                  backgroundColor: colors.accent,
+                }}
+              />
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text
+                  numberOfLines={1}
+                  style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
+                  {topPriorityTask.title}
+                </Text>
+                <Text numberOfLines={1} style={[typography.caption2, { color: colors.textMuted }]}>
+                  {topPriorityTask.stage === 'review' ? '优先确认' : '当前最优先'}
+                  {topPriorityTask.due_date
+                    ? ` · ${formatRelativeDayBadge(topPriorityTask.due_date) || formatShortDate(topPriorityTask.due_date)}`
+                    : ''}
+                </Text>
               </View>
-              </Card>
-            </View>
+              <SymbolIcon name="chevron.right" size={11} color={colors.textDim} weight="semibold" />
+            </Pressable>
           ) : null}
 
           {/* Wslh Homework Registry Section (only when linked) */}

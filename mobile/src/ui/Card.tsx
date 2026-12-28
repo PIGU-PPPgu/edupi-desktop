@@ -30,7 +30,6 @@ export function Card({
   variant = 'surface',
   padding = 'md',
   radius = 'lg',
-  accentStripeColor,
   enteringDelay,
   onPress,
   accessibilityLabel,
@@ -60,9 +59,13 @@ export function Card({
   const borderColor =
     variant === 'tinted'
       ? colors.accentBorder
-      : variant === 'elevated' && isDark
-        ? colors.borderStrong
-        : colors.border;
+      : isDark
+        ? variant === 'elevated'
+          ? colors.borderStrong
+          : colors.border
+        : 'transparent';
+
+  const borderWidth = variant === 'tinted' || isDark ? StyleSheet.hairlineWidth : 0;
 
   const padValue =
     padding === 'none'
@@ -87,6 +90,7 @@ export function Card({
     {
       backgroundColor,
       borderColor,
+      borderWidth,
       borderRadius: cardRadius,
       padding: padValue,
     },
@@ -94,23 +98,7 @@ export function Card({
     style,
   ];
 
-  const inner = (
-    <>
-      {accentStripeColor ? (
-        <View
-          style={[
-            styles.stripe,
-            {
-              backgroundColor: accentStripeColor,
-              borderTopLeftRadius: cardRadius,
-              borderTopRightRadius: cardRadius,
-            },
-          ]}
-        />
-      ) : null}
-      {children}
-    </>
-  );
+  const inner = <>{children}</>;
 
   if (onPress) {
     return (

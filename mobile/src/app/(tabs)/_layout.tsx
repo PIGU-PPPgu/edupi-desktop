@@ -8,7 +8,6 @@ import {
   StyleSheet,
   Text,
   View,
-  type LayoutChangeEvent,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -37,7 +36,7 @@ interface TabSpec {
 }
 
 const TAB_SPECS: readonly TabSpec[] = [
-  { name: 'index', label: '首页', icon: 'house', activeIcon: 'house.fill' },
+  { name: 'index', label: '今日', icon: 'house', activeIcon: 'house.fill' },
   {
     name: 'tasks',
     label: '工作区',
@@ -149,46 +148,17 @@ function TabBarItem({
 }
 
 function NotionTabBar({ state, emitter, navigateToTab }: ExpoTabBarProps) {
-  const { colors, isDark, shadows } = useTheme();
+  const { colors, isDark } = useTheme();
   const insets = useSafeAreaInsets();
-  const reduced = useReducedMotion();
-  const [barWidth, setBarWidth] = useState(0);
   const [badgeCounts, setBadgeCounts] = useState<Record<string, number>>(() => getTabBadgeSnapshot());
-  const hasMeasuredRef = useRef(false);
 
   useEffect(() => subscribeTabBadgeCounts(setBadgeCounts), []);
 
   const visibleRoutes = state.routes.filter((r) => TAB_SPECS.some((spec) => spec.name === r.name));
   const activeRouteName = state.routes[state.index]?.name;
-  const activeIdx = Math.max(
-    0,
-    visibleRoutes.findIndex((r) => r.name === activeRouteName),
-  );
-
-  const slotWidth = visibleRoutes.length > 0 ? barWidth / visibleRoutes.length : 0;
-  const [indicatorX] = useState(() => new RNAnimated.Value(0));
-
-  useEffect(() => {
-    if (slotWidth <= 0) return;
-    const target = activeIdx * slotWidth;
-    if (!hasMeasuredRef.current || reduced) {
-      hasMeasuredRef.current = true;
-      indicatorX.setValue(target);
-      return;
-    }
-    RNAnimated.spring(indicatorX, {
-      toValue: target,
-      ...SPRING_CONFIGS.snappy,
-    }).start();
-  }, [activeIdx, indicatorX, reduced, slotWidth]);
-
-  const handleLayout = (event: LayoutChangeEvent) => {
-    setBarWidth(event.nativeEvent.layout.width);
-  };
 
   return (
     <View
-      onLayout={handleLayout}
       style={[
         styles.bar,
         {
@@ -197,7 +167,7 @@ function NotionTabBar({ state, emitter, navigateToTab }: ExpoTabBarProps) {
         },
       ]}>
       <BlurView
-        intensity={82}
+        intensity={88}
         tint={isDark ? 'dark' : 'light'}
         style={StyleSheet.absoluteFill}
       />
@@ -209,26 +179,6 @@ function NotionTabBar({ state, emitter, navigateToTab }: ExpoTabBarProps) {
           },
         ]}
       />
-
-      {slotWidth > 0 ? (
-        <RNAnimated.View
-          pointerEvents="none"
-          style={[
-            styles.indicatorTrack,
-            { width: slotWidth, transform: [{ translateX: indicatorX }] },
-          ]}>
-          <View
-            style={[
-              styles.indicatorPillow,
-              !isDark && shadows.sm,
-              {
-                backgroundColor: colors.accentSoft,
-                borderColor: colors.accentBorder,
-              },
-            ]}
-          />
-        </RNAnimated.View>
-      ) : null}
 
       <View style={styles.row}>
         {visibleRoutes.map((route) => {
@@ -273,7 +223,7 @@ export default function TabsLayout() {
         screenOptions={{
           headerShown: false,
         }}>
-        <Tabs.Screen name="index" options={{ title: '首页' }} />
+        <Tabs.Screen name="index" options={{ title: '今日' }} />
         <Tabs.Screen name="tasks" options={{ title: '工作区' }} />
         <Tabs.Screen name="homeroom" options={{ title: '班务' }} />
         <Tabs.Screen name="classes" options={{ title: '班级' }} />

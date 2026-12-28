@@ -37,7 +37,6 @@ import { usePullToRefresh } from '@/state/queries';
 import { useUnifiedStudents } from '@/state/unifiedStudents';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
-import { PiPlanetMiniEmblem } from '@/components/PiPlanetDecor';
 import { subscribeTabScrollToTop } from '@/utils/tabScrollToTop';
 import {
   buildRosterQuickBuckets,
@@ -46,12 +45,12 @@ import {
 } from '@/utils/rosterQuickJump';
 import {
   Avatar,
-  Card,
   COMPACT_NAV_HEIGHT,
   EmptyState,
   FilterSummaryBar,
   GroupedList,
   IconButton,
+  LargeTitleHeader,
   LargeTitleNavBar,
   ListFoldFooter,
   Pill,
@@ -59,7 +58,6 @@ import {
   SearchField,
   Sheet,
   SkeletonCard,
-  StatStrip,
   SwipeableRow,
   SymbolIcon,
   triggerLightHaptic,
@@ -74,7 +72,7 @@ type StudentSortMode = 'no' | 'name' | 'points';
 const ROSTER_DENSITY_STORE_KEY = 'edupi_roster_density_v1';
 
 export default function ClassesScreen() {
-  const { colors, isPiPlanet, radii, spacing, typography } = useTheme();
+  const { colors, isDark, radii, shadows, spacing, typography } = useTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { scrollY, onScroll } = useLargeTitleScroll();
@@ -345,138 +343,98 @@ export default function ClassesScreen() {
     .join(' · ');
 
   const listHeader = (
-    <View style={{ gap: spacing.xs + 2, marginBottom: spacing.xs }}>
-      {/* 1. Compact Class Header Card (Pigou UI Single Focal Hub — frees first screen for student roster) */}
-      <Card variant="elevated" padding="sm" radius="xl">
-        <View style={{ gap: 8 }}>
-          <View style={styles.pulseTopRow}>
+    <View style={{ gap: spacing.sm, marginBottom: spacing.xs }}>
+      {/* Clean iOS Large Title + Compact Stats Subtitle (Frees 70%+ of First Screen for Student Roster) */}
+      <LargeTitleHeader
+        title={isWslhPrimary ? wslh.activeClassName || '班级' : '班级'}
+        eyebrow={`共 ${overviewStats.total} 人${overviewStats.focusCount > 0 ? ` · 重点关注 ${overviewStats.focusCount} 人` : ''}${wslh.linked && overviewStats.absentToday > 0 ? ` · 今日缺勤 ${overviewStats.absentToday}` : ''}`}
+        scrollY={scrollY}
+        trailing={
+          wslh.linked && wslh.classes.length > 1 ? (
             <Pressable
               accessibilityRole="button"
               onPress={() => {
                 triggerLightHaptic();
-                if (wslh.linked) setWslhConnectOpen(true);
-                else {
-                  router.push({
-                    pathname: '/classroom-studio',
-                    params: effectiveSelectedClass !== 'ALL' ? { className: effectiveSelectedClass } : {},
-                  } as unknown as Href);
-                }
+                setWslhConnectOpen(true);
               }}
-              style={styles.classTitleTap}>
-              {isPiPlanet ? (
-                <PiPlanetMiniEmblem variant="candy" size={24} />
-              ) : null}
-              <Text numberOfLines={1} style={[typography.headline, { color: colors.text, fontWeight: '700' }]}>
-                {isWslhPrimary ? wslh.activeClassName || '当前班级' : '班级与学生档案'}
+              style={({ pressed }) => ({
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+                opacity: pressed ? 0.6 : 1,
+              })}>
+              <Text style={[typography.footnote, { color: colors.accent, fontWeight: '600' }]}>
+                切换班级
               </Text>
-              {wslh.linked && wslh.classes.length > 1 ? (
-                <SymbolIcon name="chevron.down" size={11} color={colors.textDim} weight="semibold" />
-              ) : null}
+              <SymbolIcon name="chevron.down" size={10} color={colors.accent} weight="semibold" />
             </Pressable>
+          ) : overviewStats.focusCount > 0 ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="切换查看重点关注学生"
               onPress={() => {
-                if (overviewStats.focusCount <= 0) return;
                 triggerSelectionHaptic();
                 setFilterMode((m) => (m === 'focus' ? 'all' : 'focus'));
               }}>
               <Pill
-                label={
-                  filterMode === 'focus'
-                    ? '仅看关注 · 点此恢复'
-                    : overviewStats.focusCount > 0
-                      ? `关注 ${overviewStats.focusCount} 人`
-                      : `共 ${overviewStats.total} 人`
-                }
-                tone={overviewStats.focusCount > 0 ? 'accent' : 'neutral'}
+                label={filterMode === 'focus' ? '仅看关注 ×' : `关注 ${overviewStats.focusCount}`}
+                tone="accent"
               />
             </Pressable>
-          </View>
+          ) : undefined
+        }
+      />
 
-          <StatStrip
-            items={[
+      {/* Seamless Borderless 4-View Quick Bar (Replaces Heavy Boxed Header Card) */}
+      <View
+        style={[
+          styles.viewsRow,
+          !isDark && shadows.sm,
+          {
+            backgroundColor: colors.surface,
+            borderRadius: radii.lg,
+            borderColor: isDark ? colors.border : 'transparent',
+            borderWidth: isDark ? StyleSheet.hairlineWidth : 0,
+            paddingVertical: 10,
+            paddingHorizontal: 6,
+          },
+        ]}>
+        {classroomViews.map((v) => (
+          <Pressable
+            key={v.key}
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              v.onPress();
+            }}
+            style={({ pressed }) => [
+              styles.viewChipCompact,
               {
-                key: 'total',
-                label: '学生总数',
-                value: overviewStats.total,
-                accent: filterMode === 'all',
-                onPress: () => setFilterMode('all'),
+                backgroundColor: 'transparent',
+                borderColor: 'transparent',
+                borderWidth: 0,
+                opacity: pressed ? 0.62 : 1,
+                transform: [{ scale: pressed ? 0.96 : 1 }],
               },
-              {
-                key: 'focus',
-                label: '重点关注',
-                value: overviewStats.focusCount,
-                accent: filterMode === 'focus' || overviewStats.focusCount > 0,
-                onPress: () => setFilterMode((m) => (m === 'focus' ? 'all' : 'focus')),
-              },
-              {
-                key: 'tagged',
-                label: isWslhPrimary ? '已关联学情' : '有画像',
-                value: isWslhPrimary ? overviewStats.unifiedCount : overviewStats.taggedCount,
-                accent: filterMode === (isWslhPrimary ? 'unified' : 'tagged'),
-                onPress: () => {
-                  const targetMode: StudentFilterMode = isWslhPrimary ? 'unified' : 'tagged';
-                  setFilterMode((m) => (m === targetMode ? 'all' : targetMode));
-                },
-              },
-              ...(wslh.linked
-                ? [
-                    {
-                      key: 'absent',
-                      label: '今日缺勤',
-                      value: overviewStats.absentToday,
-                      accent: overviewStats.absentToday > 0,
-                      onPress: () => setAttendanceOpen(true),
-                    },
-                  ]
-                : []),
-            ]}
-          />
+            ]}>
+            <SymbolIcon
+              name={v.icon}
+              size={15}
+              color={v.accent ? colors.accent : colors.text}
+              weight="medium"
+            />
+            <Text
+              numberOfLines={1}
+              style={[
+                typography.caption2,
+                { color: v.accent ? colors.accent : colors.textMuted, fontWeight: '600' },
+              ]}>
+              {v.label}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
 
-          {/* Integrated Compact 4-View Quick Row inside Header Card */}
-          <View style={styles.viewsRow}>
-            {classroomViews.map((v) => (
-              <Pressable
-                key={v.key}
-                accessibilityRole="button"
-                onPress={() => {
-                  triggerLightHaptic();
-                  v.onPress();
-                }}
-                style={({ pressed }) => [
-                  styles.viewChipCompact,
-                  {
-                    backgroundColor: pressed
-                      ? colors.surfaceSoft
-                      : v.accent
-                        ? colors.accentSoft
-                        : colors.canvasPlain,
-                    borderColor: v.accent ? colors.accentBorder : colors.separator,
-                    borderRadius: radii.sm,
-                  },
-                ]}>
-                <SymbolIcon
-                  name={v.icon}
-                  size={13}
-                  color={v.accent ? colors.accent : colors.text}
-                  weight="medium"
-                />
-                <Text
-                  numberOfLines={1}
-                  style={[
-                    typography.caption2,
-                    { color: v.accent ? colors.accent : colors.text, fontWeight: '600' },
-                  ]}>
-                  {v.label}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-        </View>
-      </Card>
-
-      {/* 2. Search Bar */}
+      {/* Search Bar */}
       <SearchField
         value={search}
         onChangeText={setSearch}

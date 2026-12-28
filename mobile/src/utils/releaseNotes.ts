@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 128;
+  return 129;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,26 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 129,
+    version: '1.0.0',
+    date: '2026-12-28',
+    title: '全端视觉脱胎换骨：Apple 原生 × Things 3 × Linear 极简高定改版',
+    summary:
+      '彻底重构底层视觉系统与五大主 Tab + 小派对话页：① 浅色模式升级为柔和浅雾灰画布 + 无框纯白浮卡 + 深墨黑主按钮，深色模式升级为纯黑石墨分层 + 亮白高对比按钮，90% 黑白灰克制排版、零卡片颜色条、零工作页卡通贴纸；② 全面恢复五大主 Tab 原生大标题并对首屏大瘦身（「今日」砍成 3 层呼吸架构，「工作区」首屏直出清单，「班务」合并为唯一清零进度卡，「班级」把 70% 屏高还给学生名单，「积累」升级为无框资产卡，「小派对话」升级为极简几何 π 留白输入台）；③ 底部 Tab 栏升级为清透 Apple 原生毛玻璃底栏。',
+    highlights: [
+      {
+        icon: 'sparkles',
+        title: 'Apple / Things 3 / Linear 极简高定质感',
+        desc: '柔和浅灰底 + 无框纯白浮卡 + 90% 黑白灰克制排版，去掉所有刺眼边框、卡片颜色条与卡通贴纸。',
+      },
+      {
+        icon: 'rectangle.split.3x1',
+        title: '五大主 Tab 与小派对话全面减负瘦身',
+        desc: '恢复原生大标题锚点，砍掉重复大卡与框中套框，首屏直接呈现今日焦点、任务清单、班务清零与学生名单。',
+      },
+    ],
+  },
   {
     build_number: 128,
     version: '1.0.0',
