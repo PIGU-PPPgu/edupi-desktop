@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 129;
+  return 130;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,36 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 130,
+    version: '1.0.0',
+    date: '2026-12-28',
+    title: '准点上课提醒、铃响课堂记录弹框与苹果风格锁屏组件套件（M152–M154）',
+    summary:
+      '把手机真正变成讲台边的原生教学搭档：① 新增「本校作息铃声表」（周课表/设置页可一键改每节精确时间，如第 4 节 10:50–11:35），按真实课表与临时调停课发送课前去上课提醒和上课铃响准点通知，并带锁屏交互按钮（帮我记录这节课 / 打开讲台演示 / 这节不录）；② 上课铃响瞬间在 App 内自动弹出「是否要帮我记录这节课？」简洁确认框，点一下即可免二次确认进入息屏稳态录课，也可一键推送锁屏待命卡；③ 升级苹果原生风格锁屏组件套件：新增「锁屏课堂记录」与「锁屏讲台演示」2 款 iPhone 锁屏专属小组件（支持宽条、圆形与时钟上方单行），同时把锁屏 Live Activity 与灵动岛拆分为课堂实录（原生走字计时+锁屏一键打点/切讲台）、讲台演示（原生锁屏倒计时+一键录课）与上课铃响 3 套专属样式，并支持 Siri 与机身操作按钮一键开录。',
+    highlights: [
+      {
+        icon: 'bell.badge.fill',
+        title: '自定义本校作息表 + 准点上课提醒',
+        desc: '精确到分钟设置每节铃声（如 10:50），按真实课表发课前提醒与铃响交互通知，周末无课和停课自动静音。',
+      },
+      {
+        icon: 'waveform',
+        title: '铃响瞬间弹框询问「是否帮我记录课堂」',
+        desc: '刚响铃自动弹出简洁卡片，点一下直达息屏稳态录课或讲台遥控，同一节课当天不重复打扰。',
+      },
+      {
+        icon: 'rectangle.3.group',
+        title: '苹果风格锁屏「课堂记录」与「讲台演示」组件',
+        desc: '长按锁屏可添加宽条/圆形/单行专属小组件，锁屏 Live Activity 原生实时走字计时并附快捷操作按钮。',
+      },
+      {
+        icon: 'play.tv.fill',
+        title: '课表/设置内置 3 秒模拟上课铃体验',
+        desc: '装包后不用等到下节课，随时可一键试演铃响弹框、锁屏大卡片与 3 秒后的锁屏交互通知。',
+      },
+    ],
+  },
   {
     build_number: 129,
     version: '1.0.0',

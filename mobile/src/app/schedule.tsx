@@ -15,10 +15,12 @@ import {
 import type { WslhScheduleItem } from '@/api/wslh/types';
 import { AccountSheet } from '@/components/AccountSheet';
 import { CalendarImportSheet } from '@/components/CalendarImportSheet';
+import { ClassBellScheduleSheet } from '@/components/ClassBellScheduleSheet';
 import { HeadlessJobsBanner } from '@/components/HeadlessJobsBanner';
 import { ScheduleCoreDrawer } from '@/components/ScheduleCoreDrawer';
 import { TempScheduleOverrideSheet } from '@/components/TempScheduleOverrideSheet';
 import { WeeklyTimetableGrid } from '@/components/WeeklyTimetableGrid';
+import { useClassBellSettings } from '@/state/classBellStore';
 import {
   useAddCalendarItemMutation,
   useAddTimetableSlotMutation,
@@ -120,6 +122,8 @@ export default function ScheduleScreen() {
   const [importSheetOpen, setImportSheetOpen] = useState(false);
   const [coreScheduleOpen, setCoreScheduleOpen] = useState(false);
   const [tempOverrideOpen, setTempOverrideOpen] = useState(false);
+  const [bellSheetOpen, setBellSheetOpen] = useState(false);
+  const { settings: bellSettings } = useClassBellSettings();
   const tempOverridesQuery = useQuery({
     queryKey: ['temp-schedule-overrides', workspaceId],
     queryFn: () => fetchTempScheduleOverrides(workspaceId!),
@@ -234,8 +238,9 @@ export default function ScheduleScreen() {
       displayTimetable,
       todayWeekday,
       now.getHours() * 60 + now.getMinutes(),
+      bellSettings,
     );
-  }, [displayTimetable, todayWeekday]);
+  }, [bellSettings, displayTimetable, todayWeekday]);
 
   const groupedTimetable = useMemo(() => {
     const groups = new Map<number, MobileTimetableItem[]>();
@@ -593,8 +598,25 @@ export default function ScheduleScreen() {
             <View style={{ flex: 1 }}>
               <Button
                 title={
+                  bellSettings.bellReminderEnabled
+                    ? '作息铃声 · 已开提醒'
+                    : '作息铃声设置'
+                }
+                icon="bell.badge.fill"
+                variant={bellSettings.bellReminderEnabled ? 'accent' : 'secondary'}
+                size="sm"
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  setBellSheetOpen(true);
+                }}
+                fullWidth
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Button
+                title={
                   activeTempOverrides.length > 0
-                    ? `本周临时调课 (${activeTempOverrides.length})`
+                    ? `临时调课 (${activeTempOverrides.length})`
                     : '本周临时调课'
                 }
                 icon="calendar.badge.clock"
@@ -607,6 +629,9 @@ export default function ScheduleScreen() {
                 fullWidth
               />
             </View>
+          </View>
+
+          <View style={styles.twoCol}>
             <View style={{ flex: 1 }}>
               <Button
                 title="冲突裁决 · 材料绑定"
@@ -617,20 +642,21 @@ export default function ScheduleScreen() {
                 fullWidth
               />
             </View>
+            {displayTimetable.length > 0 ? (
+              <View style={{ flex: 1 }}>
+                <Button
+                  title={exportingTimetablePdf ? '生成 PDF…' : '打印本周课表'}
+                  icon="printer"
+                  variant="secondary"
+                  size="sm"
+                  loading={exportingTimetablePdf}
+                  disabled={exportingTimetablePdf}
+                  onPress={() => void handlePrintWeeklyTimetable()}
+                  fullWidth
+                />
+              </View>
+            ) : null}
           </View>
-
-          {displayTimetable.length > 0 ? (
-            <Button
-              title={exportingTimetablePdf ? '正在生成周课表 PDF…' : '打印本周课表（A4 白底省墨）'}
-              icon="printer"
-              variant="secondary"
-              size="sm"
-              loading={exportingTimetablePdf}
-              disabled={exportingTimetablePdf}
-              onPress={() => void handlePrintWeeklyTimetable()}
-              fullWidth
-            />
-          ) : null}
 
           {activeTempOverrides.length > 0 ? (
             <Card variant="soft" padding="sm">
@@ -670,7 +696,7 @@ export default function ScheduleScreen() {
                       {todaySlotHighlights.todaySlots.map((slot) => {
                         const isLive = slot.id === todaySlotHighlights.liveSlotId;
                         const isNext = !isLive && slot.id === todaySlotHighlights.nextSlotId;
-                        const startClock = formatPeriodStartTime(Number(slot.period ?? 0));
+                        const startClock = formatPeriodStartTime(Number(slot.period ?? 0), bellSettings);
                         return (
                           <Pressable
                             key={`today-strip-${slot.id}`}
@@ -1693,6 +1719,12 @@ export default function ScheduleScreen() {
       </Sheet>
 
       <ScheduleCoreDrawer visible={coreScheduleOpen} onClose={() => setCoreScheduleOpen(false)} />
+      <ClassBellScheduleSheet
+        visible={bellSheetOpen}
+        onClose={() => setBellSheetOpen(false)}
+        sampleClassName={displayTimetable[0]?.class_name || (wslh.linked ? wslh.activeClassName : undefined)}
+        sampleSubject={displayTimetable[0]?.subject || undefined}
+      />
       <TempScheduleOverrideSheet
         visible={tempOverrideOpen}
         onClose={() => setTempOverrideOpen(false)}

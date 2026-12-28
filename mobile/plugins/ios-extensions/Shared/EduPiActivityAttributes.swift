@@ -33,7 +33,7 @@ public struct EduPiAiActivityAttributes: ActivityAttributes {
   }
 
   public var sessionId: String
-  public var activityKind: String     // "ai_task" | "zhixue_sync" | "voice_dispatch"
+  public var activityKind: String     // "ai_task" | "zhixue_sync" | "voice_dispatch" | "urgent_call" | "classroom_live" | "podium_demo" | "class_bell"
 
   public init(sessionId: String, activityKind: String = "ai_task") {
     self.sessionId = sessionId

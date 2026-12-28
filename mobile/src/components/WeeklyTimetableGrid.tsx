@@ -7,6 +7,7 @@ import React, { useMemo } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { MobileTimetableItem } from '@/api';
+import { useClassBellSettings } from '@/state/classBellStore';
 import { useTheme } from '@/theme';
 import { BreathingDot, Card, SymbolIcon, triggerLightHaptic } from '@/ui';
 import { getIsoWeekday } from '@/utils/date';
@@ -38,13 +39,14 @@ export function WeeklyTimetableGrid({
   onQuickAddAt,
 }: WeeklyTimetableGridProps) {
   const { colors, isDark, radii, typography } = useTheme();
+  const { settings: bellSettings } = useClassBellSettings();
   const todayWeekday = getIsoWeekday();
 
   const { liveSlotId, nextSlotId } = useMemo(() => {
     const now = new Date();
     const nowMins = now.getHours() * 60 + now.getMinutes();
-    return computeTodaySlotHighlights(timetable, todayWeekday, nowMins);
-  }, [timetable, todayWeekday]);
+    return computeTodaySlotHighlights(timetable, todayWeekday, nowMins, bellSettings);
+  }, [bellSettings, timetable, todayWeekday]);
 
   const { days, periods, cellMap } = useMemo(() => {
     const hasWeekend = timetable.some((s) => (s.day_of_week ?? 1) >= 6);
@@ -109,7 +111,7 @@ export function WeeklyTimetableGrid({
                   <Text style={[typography.caption2, { color: colors.textDim, fontWeight: '700' }]}>
                     {p}
                   </Text>
-                  {formatPeriodStartTime(p) ? (
+                  {formatPeriodStartTime(p, bellSettings) ? (
                     <Text
                       style={{
                         fontSize: 8.5,
@@ -117,7 +119,7 @@ export function WeeklyTimetableGrid({
                         opacity: 0.78,
                         fontVariant: ['tabular-nums'],
                       }}>
-                      {formatPeriodStartTime(p)}
+                      {formatPeriodStartTime(p, bellSettings)}
                     </Text>
                   ) : null}
                 </View>

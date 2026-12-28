@@ -132,6 +132,7 @@ import {
   type ClassroomAcousticSummary,
   type ClassroomBoardSnap,
 } from '@/utils/offlineOutbox';
+import { patchEduPiWidgetSnapshot } from '@/utils/queryCachePersist';
 
 const LIVE_MARKERS_STORE_KEY = 'edupi_live_markers_v1';
 
@@ -253,7 +254,10 @@ export default function ClassroomLiveScreen() {
     recordingId?: string;
     localSessionId?: string;
     lessonTitle?: string;
+    className?: string;
+    subject?: string;
     autoStart?: string;
+    action?: string;
   }>();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
@@ -366,6 +370,8 @@ export default function ClassroomLiveScreen() {
   const prevStatusByKeyRef = useRef<Record<string, string>>({});
   const handledDeepLinkRef = useRef<string>('');
   const handledAutoStartRef = useRef<string>('');
+  const handledActionParamRef = useRef<string>('');
+  const recordingStartedAtEpochRef = useRef<number>(0);
   const selectedSessionKeyRef = useRef<string | null>(null);
   const inFlightUploadsRef = useRef<Set<string>>(new Set());
 
@@ -1314,14 +1320,19 @@ export default function ClassroomLiveScreen() {
       }
 
       if (ev.elapsedSec % 10 === 0) {
+        if (recordingStartedAtEpochRef.current <= 0) {
+          recordingStartedAtEpochRef.current = Date.now() / 1000 - ev.elapsedSec;
+        }
         startOrUpdateAiLiveActivity({
           sessionId: sessionIdRef.current,
-          activityKind: 'ai_task',
+          activityKind: 'classroom_live',
           status: 'running',
           taskTitle: `${className} · ${lessonTitle}`,
-          stepText: `${MODE_META[ev.mode].label} · 已录 ${formatClock(ev.elapsedSec)} · ${ev.sliceCount} 段`,
-          runnerLabel: '息屏实录',
+          stepText: `${MODE_META[ev.mode].label} · 第 ${ev.sliceCount} 段稳态录存`,
+          runnerLabel: '课堂实录',
           progress: Math.min(0.98, ev.elapsedSec / (45 * 60)),
+          fileName: lessonTitle,
+          startedAtEpoch: recordingStartedAtEpochRef.current,
         });
       }
     });
@@ -1351,11 +1362,25 @@ export default function ClassroomLiveScreen() {
     };
   }, [className, lessonTitle, phase]);
 
-  const handleStartClass = async (lessonTitleOverride?: string) => {
-    const effectiveTitle = (lessonTitleOverride?.trim() || lessonTitle.trim() || '本节课堂实录');
-    if (lessonTitleOverride?.trim()) {
-      setLessonTitle(effectiveTitle);
-    }
+  const handleStartClass = async (
+    lessonOverride?:
+      | string
+      | { lessonTitle?: string; subject?: string; className?: string },
+  ) => {
+    const titleArg =
+      typeof lessonOverride === 'string' ? lessonOverride : lessonOverride?.lessonTitle;
+    const subjectArg =
+      typeof lessonOverride === 'object' && lessonOverride ? lessonOverride.subject : undefined;
+    const classArg =
+      typeof lessonOverride === 'object' && lessonOverride ? lessonOverride.className : undefined;
+
+    const effectiveTitle = (titleArg?.trim() || lessonTitle.trim() || '本节课堂实录');
+    const effectiveSubject = (subjectArg?.trim() || subject.trim() || '数学');
+    const effectiveClassName = (classArg?.trim() || className.trim() || '当前班级');
+
+    if (titleArg?.trim()) setLessonTitle(effectiveTitle);
+    if (subjectArg?.trim()) setSubject(effectiveSubject);
+    if (classArg?.trim()) setClassName(effectiveClassName);
     stopAudioPlayer();
     triggerMediumHaptic();
     const perm = await requestRecordingPermissionsAsync();
@@ -1364,6 +1389,7 @@ export default function ClassroomLiveScreen() {
       return;
     }
     sessionIdRef.current = `cls-${Date.now().toString(36)}`;
+    recordingStartedAtEpochRef.current = Date.now() / 1000;
     modeCountsRef.current = { teacher: 0, student: 0, discuss: 0, silence: 0 };
     longestMonologueRef.current = 0;
     monologueStreakRef.current = 0;
@@ -1389,19 +1415,22 @@ export default function ClassroomLiveScreen() {
     }
     setClassroomLiveMetadata(
       effectiveTitle,
-      subject.trim(),
-      className.trim(),
+      effectiveSubject,
+      effectiveClassName,
     );
     setOnDeviceSpeechActive(Boolean(res.onDeviceSpeechSupported));
     setPhase('live');
+    patchEduPiWidgetSnapshot({ isClassroomRecording: true });
     startOrUpdateAiLiveActivity({
       sessionId: sessionIdRef.current,
-      activityKind: 'ai_task',
+      activityKind: 'classroom_live',
       status: 'running',
-      taskTitle: `${className} · ${effectiveTitle}`,
-      stepText: '息屏稳态实录已启动 · 锁屏或切出页面不断录',
-      runnerLabel: '息屏实录',
+      taskTitle: `${effectiveClassName} · ${effectiveTitle}`,
+      stepText: '息屏稳态实录中 · 锁屏可直接打点或切讲台',
+      runnerLabel: '课堂实录',
       progress: 0.05,
+      fileName: effectiveTitle,
+      startedAtEpoch: recordingStartedAtEpochRef.current,
     });
     showToast('已开始录课，直接锁屏放讲台即可（下课自动云端后台转写总结）', 'success');
   };
@@ -1473,6 +1502,7 @@ export default function ClassroomLiveScreen() {
             void (async () => {
               const stopRes = await stopClassroomLiveMonitor();
               const sid = stopRes.sessionId || sessionIdRef.current;
+              patchEduPiWidgetSnapshot({ isClassroomRecording: false });
               endAiLiveActivity({
                 sessionId: sid,
                 status: 'completed',
@@ -1522,7 +1552,7 @@ export default function ClassroomLiveScreen() {
     );
   };
 
-  // Keep latest handlers in a ref so the AppControl bus can drive classroom-live smoothly
+  // Keep latest handlers in a ref so the AppControl bus & Lock Screen deep links drive classroom-live smoothly
   const appControlHandlersRef = useRef({
     phase,
     isPlaying,
@@ -1531,6 +1561,7 @@ export default function ClassroomLiveScreen() {
     handleTogglePlayPause,
     handleStartClass,
     handleFinishClass,
+    handleAddLiveMarker,
   });
   useEffect(() => {
     appControlHandlersRef.current = {
@@ -1541,24 +1572,46 @@ export default function ClassroomLiveScreen() {
       handleTogglePlayPause,
       handleStartClass,
       handleFinishClass,
+      handleAddLiveMarker,
     };
   });
 
-  // Handle ?autoStart=1 deep-link from Voice / Text Agent (isolated ref so list updates never cancel)
+  // Handle ?autoStart=1 deep-link from Bell Prompt / Lock Screen Widget / Notification Action / Voice Agent
   useEffect(() => {
     const autoStart = params.autoStart === '1';
     if (!autoStart) return;
     const titleHint = typeof params.lessonTitle === 'string' ? params.lessonTitle.trim() : '';
-    const sig = `auto:${titleHint}`;
+    const classHint = typeof params.className === 'string' ? params.className.trim() : '';
+    const subjectHint = typeof params.subject === 'string' ? params.subject.trim() : '';
+    const sig = `auto:${classHint}:${subjectHint}:${titleHint}`;
     if (handledAutoStartRef.current === sig) return;
     handledAutoStartRef.current = sig;
     const t = setTimeout(() => {
       if (appControlHandlersRef.current.phase !== 'live') {
-        void appControlHandlersRef.current.handleStartClass(titleHint || undefined);
+        void appControlHandlersRef.current.handleStartClass({
+          lessonTitle: titleHint || undefined,
+          className: classHint || undefined,
+          subject: subjectHint || undefined,
+        });
       }
-    }, 260);
+    }, 220);
     return () => clearTimeout(t);
-  }, [params.autoStart, params.lessonTitle]);
+  }, [params.autoStart, params.className, params.lessonTitle, params.subject]);
+
+  // Handle ?action=mark deep-link from iOS Lock Screen Live Activity quick marker pill
+  useEffect(() => {
+    const action = typeof params.action === 'string' ? params.action.trim() : '';
+    if (action !== 'mark') return;
+    const sig = `action:${action}:${phase}`;
+    if (handledActionParamRef.current === sig) return;
+    if (phase === 'live') {
+      handledActionParamRef.current = sig;
+      const t = setTimeout(() => {
+        appControlHandlersRef.current.handleAddLiveMarker('keypoint');
+      }, 150);
+      return () => clearTimeout(t);
+    }
+  }, [params.action, phase]);
 
   // Handle ?lessonTitle=... (without autoStart) to open a matching recording
   useEffect(() => {

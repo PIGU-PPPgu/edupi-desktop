@@ -149,6 +149,11 @@ import {
 } from '@/utils/widgetSnapshotBuilder';
 import { artifactToGeneratedFile, type GeneratedFileCardItem } from '@/utils/chatFileBlocks';
 import { formatPeriodLabel, formatShortDate, formatTodayHeader, getTodayIso } from '@/utils/date';
+import { useClassBellSettings } from '@/state/classBellStore';
+import {
+  resolveNextClassForWidgets,
+  resolveSlotTiming,
+} from '@/utils/classBellSchedule';
 import {
   ensureNotificationSetup,
   getNotificationDiagnostics,
@@ -256,6 +261,7 @@ export default function HomeScreen() {
   });
   const canManageHomeroom = classRole.capabilities.canManageHomeroom;
   const canTeachSubject = classRole.capabilities.canTeachSubject;
+  const { settings: bellSettings } = useClassBellSettings();
   const harnessQuery = useHarnessQuery(true);
   const aiConfigQuery = useAiModelConfigQuery(true);
   const sessionsQuery = useChatSessionsQuery(true);
@@ -618,9 +624,11 @@ export default function HomeScreen() {
         timetable,
         tasks,
         reminders: unackedReminders,
+        classBellSettings: bellSettings,
       });
     },
     [
+      bellSettings,
       canManageHomeroom,
       canTeachSubject,
       l4CockpitQuery.data?.opportunities,
@@ -709,22 +717,12 @@ export default function HomeScreen() {
     if (effectiveTodayTimetable.length === 0) return null;
     const nowBj = new Date(rhythmTick + 8 * 3600_000);
     const nowMins = nowBj.getUTCHours() * 60 + nowBj.getUTCMinutes();
-    const periodEnds: Record<number, number> = {
-      1: 525,
-      2: 580,
-      3: 645,
-      4: 700,
-      5: 885,
-      6: 940,
-      7: 995,
-      8: 1050,
-    };
     const upcoming = effectiveTodayTimetable.find((slot) => {
-      const p = typeof slot.period === 'number' ? slot.period : null;
-      return (p !== null ? (periodEnds[p] ?? 1080) : 1080) > nowMins;
+      const timing = resolveSlotTiming(slot, bellSettings);
+      return (timing ? timing.endMin : 1080) > nowMins;
     });
     return upcoming ?? effectiveTodayTimetable[0];
-  }, [effectiveTodayTimetable, rhythmTick]);
+  }, [bellSettings, effectiveTodayTimetable, rhythmTick]);
 
   const pendingNoticeCollection = useMemo(() => {
     const cols = noticeCollectionsQuery.data?.collections ?? [];
@@ -751,11 +749,13 @@ export default function HomeScreen() {
         openFollowups: wslh.linked ? (wslhDash?.openFollowups ?? 0) : 0,
         urgentRisksCount: wslh.linked ? urgentRisks.length : 0,
         className: wslh.linked ? wslh.activeClassName : undefined,
+        bellSettings,
       });
     },
     [
       absentToday,
       artifactsQuery.data,
+      bellSettings,
       effectiveTodayTimetable,
       pendingTasks,
       reviewTasks,
@@ -767,35 +767,19 @@ export default function HomeScreen() {
     ],
   );
 
-  // Keep all 5 iOS Home/Lock-Screen WidgetKit widgets continuously synchronized via App Group
+  // Keep all 7 iOS Home/Lock-Screen WidgetKit widgets continuously synchronized via App Group
   useEffect(() => {
-    const nowBj = new Date(Date.now() + 8 * 3600_000);
+    const nowMs = Date.now();
+    const nowBj = new Date(nowMs + 8 * 3600_000);
     const nowMins = nowBj.getUTCHours() * 60 + nowBj.getUTCMinutes();
-    const periodDefaults: Record<number, number> = {
-      1: 480,
-      2: 535,
-      3: 600,
-      4: 655,
-      5: 840,
-      6: 895,
-      7: 950,
-      8: 1005,
-    };
-    const widgetClasses = todayTimetable.slice(0, 6).map((slot) => {
-      const rawStart = (slot as { start_time?: string | null }).start_time;
-      const m = typeof rawStart === 'string' ? rawStart.match(/^(\d{1,2}):(\d{2})/) : null;
-      const startMins = m
-        ? Number(m[1]) * 60 + Number(m[2])
-        : periodDefaults[Number(String(slot.period ?? '').match(/\d+/)?.[0] ?? 0)] ?? null;
-      const timeStr =
-        typeof rawStart === 'string' && rawStart.trim()
-          ? rawStart.trim().slice(0, 5)
-          : startMins !== null
-            ? `${String(Math.floor(startMins / 60)).padStart(2, '0')}:${String(startMins % 60).padStart(2, '0')}`
-            : `第${slot.period ?? '?'}节`;
+    const widgetClasses = effectiveTodayTimetable.slice(0, 6).map((slot) => {
+      const timing = resolveSlotTiming(slot, bellSettings);
+      const startMins = timing?.startMin ?? null;
+      const endMins = timing?.endMin ?? (startMins !== null ? startMins + 45 : null);
+      const timeStr = timing?.startLabel ?? `第${slot.period ?? '?'}节`;
       let status: 'done' | 'current' | 'upcoming' = 'upcoming';
-      if (startMins !== null) {
-        if (nowMins > startMins + 45) status = 'done';
+      if (startMins !== null && endMins !== null) {
+        if (nowMins > endMins) status = 'done';
         else if (nowMins >= startMins - 15) status = 'current';
       }
       return {
@@ -816,7 +800,7 @@ export default function HomeScreen() {
     const rhythmProjection = buildWidgetRhythmFields(
       computeTodayRhythmMetrics({
         tasks,
-        todayTimetable,
+        todayTimetable: effectiveTodayTimetable,
         nowMinutes: nowMins,
       }),
     );
@@ -824,13 +808,19 @@ export default function HomeScreen() {
       greetingLine: dayRhythm.headline,
       className: wslh.linked && wslh.activeClassName ? wslh.activeClassName : undefined,
     });
+    const lockScreenBellProjection = resolveNextClassForWidgets({
+      nowMs,
+      todayTimetable: effectiveTodayTimetable,
+      settings: bellSettings,
+      fallbackClassName: wslh.linked && wslh.activeClassName ? wslh.activeClassName : undefined,
+    });
 
     syncEduPiWidgetSnapshot({
       updatedAt: new Date().toISOString(),
       phaseLabel: dayRhythm.phaseBadge,
       className: wslh.linked && wslh.activeClassName ? wslh.activeClassName : 'EduPi 教学空间',
-      nextClassTitle: dayRhythm.nextClassTitle,
-      nextClassSub: dayRhythm.nextClassSub,
+      nextClassTitle: lockScreenBellProjection.nextClassTitle || dayRhythm.nextClassTitle,
+      nextClassSub: lockScreenBellProjection.nextClassSub || dayRhythm.nextClassSub,
       topTaskTitle: pendingTasks[0]?.title || '暂无待办任务',
       pendingTaskCount: pendingTasks.length,
       absentToday: wslh.linked ? absentToday : 0,
@@ -839,6 +829,11 @@ export default function HomeScreen() {
       topTasks: widgetTasks,
       ...rhythmProjection,
       ...companionProjection,
+      nextClassTime: lockScreenBellProjection.nextClassTime || undefined,
+      nextClassSubject: lockScreenBellProjection.nextClassSubject,
+      nextClassRoomOrClass: lockScreenBellProjection.nextClassRoomOrClass,
+      classroomRecordUrl: lockScreenBellProjection.classroomRecordUrl,
+      podiumRemoteUrl: lockScreenBellProjection.podiumRemoteUrl,
       ...(latestZhixue
         ? {
             zhixueClassName: latestZhixue.class_name,
@@ -853,14 +848,15 @@ export default function HomeScreen() {
     });
   }, [
     absentToday,
+    bellSettings,
     dayRhythm.headline,
     dayRhythm.nextClassSub,
     dayRhythm.nextClassTitle,
     dayRhythm.phaseBadge,
     edupiAttentionCount,
+    effectiveTodayTimetable,
     pendingTasks,
     tasks,
-    todayTimetable,
     wslh.activeClassName,
     wslh.linked,
     wslhPendingConfirmCount,

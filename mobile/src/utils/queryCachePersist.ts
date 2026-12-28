@@ -222,6 +222,13 @@ export interface EduPiWidgetSnapshot {
     sparkCaptureUrl: string;
     parentReplyUrl: string;
   };
+  // M154: Lock Screen Classroom Recording & Podium Presentation Widget fields
+  nextClassTime?: string;
+  nextClassSubject?: string;
+  nextClassRoomOrClass?: string;
+  classroomRecordUrl?: string;
+  podiumRemoteUrl?: string;
+  isClassroomRecording?: boolean;
 }
 
 let cachedWidgetSnapshot: EduPiWidgetSnapshot = {

@@ -26,6 +26,7 @@ export interface PlannedLocalNotification {
   body: string;
   fireAtMs: number;
   interruptionLevel: 'active' | 'timeSensitive';
+  categoryIdentifier?: string;
   data: Record<string, string | undefined>;
 }
 
@@ -86,6 +87,7 @@ export function planUpcomingSystemNotifications(params: {
   timetable: MobileTimetableItem[];
   tasks: MobileTask[];
   reminders: ReminderRecord[];
+  extraNotifications?: readonly PlannedLocalNotification[];
   maxTotal?: number;
 }): PlannedLocalNotification[] {
   const effectiveEnabled = params.enabled && (params.policy ? params.policy.enabled : true);
@@ -93,9 +95,10 @@ export function planUpcomingSystemNotifications(params: {
 
   const quietEnabled = params.policy ? params.policy.quietHoursEnabled : params.quietHoursEnabled;
   const nowMs = params.nowMs;
-  const minFireMs = nowMs + 30_000; // at least 30s in the future so iOS accepts DATE trigger cleanly
+  const minFireMs = nowMs + 20_000; // at least 20s in the future so iOS accepts DATE trigger cleanly
   const horizonMs = nowMs + 48 * 3_600_000;
-  const maxTotal = params.maxTotal ?? 12;
+  const hasExtras = Array.isArray(params.extraNotifications) && params.extraNotifications.length > 0;
+  const maxTotal = params.maxTotal ?? (hasExtras ? 20 : 12);
 
   const out: PlannedLocalNotification[] = [];
   const seenIds = new Set<string>();
@@ -152,6 +155,13 @@ export function planUpcomingSystemNotifications(params: {
           route: '/(tabs)',
         },
       });
+    }
+  }
+
+  // 3. Opt-in pre-planned real school bell schedule class-start alerts (M152)
+  if (Array.isArray(params.extraNotifications)) {
+    for (const alert of params.extraNotifications) {
+      pushItem(alert);
     }
   }
 

@@ -53,6 +53,13 @@ struct EduPiWidgetSnapshot: Codable {
   let homeroomSummaryText: String?
   let homeroomNextGapLabel: String?
   let homeroomNextGapUrl: String?
+  // M154: Lock Screen Classroom Recording & Podium Presentation Widget fields
+  let nextClassTime: String?
+  let nextClassSubject: String?
+  let nextClassRoomOrClass: String?
+  let classroomRecordUrl: String?
+  let podiumRemoteUrl: String?
+  let isClassroomRecording: Bool?
 }
 
 struct EduPiEntry: TimelineEntry {
@@ -90,7 +97,13 @@ private func loadEduPiSnapshot() -> EduPiWidgetSnapshot {
     homeroomAllClear: nil,
     homeroomSummaryText: nil,
     homeroomNextGapLabel: nil,
-    homeroomNextGapUrl: nil
+    homeroomNextGapUrl: nil,
+    nextClassTime: nil,
+    nextClassSubject: nil,
+    nextClassRoomOrClass: nil,
+    classroomRecordUrl: nil,
+    podiumRemoteUrl: nil,
+    isClassroomRecording: nil
   )
   guard let container = FileManager.default.containerURL(
     forSecurityApplicationGroupIdentifier: edupiAppGroup
@@ -1006,6 +1019,253 @@ struct EduPiAiStudioWidgetView: View {
   }
 }
 
+// MARK: - Widget 6: 锁屏课堂记录组件 (Lock Screen Rectangular / Circular / Inline + Home Small)
+
+struct EduPiClassroomLockWidgetView: View {
+  @Environment(\.widgetFamily) var family
+  @Environment(\.colorScheme) var scheme
+  let entry: EduPiEntry
+
+  private var recordUrl: URL {
+    if let raw = entry.snapshot.classroomRecordUrl, let u = URL(string: raw) {
+      return u
+    }
+    return URL(string: "edupi://classroom-live?autoStart=1")!
+  }
+
+  private var isRecording: Bool {
+    entry.snapshot.isClassroomRecording == true
+  }
+
+  private var timeBadge: String {
+    if let t = entry.snapshot.nextClassTime, !t.isEmpty { return t }
+    return "随时"
+  }
+
+  private var classTitle: String {
+    let room = entry.snapshot.nextClassRoomOrClass?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let subj = entry.snapshot.nextClassSubject?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !room.isEmpty && !subj.isEmpty { return "\(room) · \(subj)" }
+    if let t = entry.snapshot.nextClassTitle, !t.isEmpty { return t }
+    return "一键课堂实录"
+  }
+
+  var body: some View {
+    let theme = EduPiWidgetTheme(scheme: scheme)
+    let crimson = Color(red: 0.92, green: 0.25, blue: 0.24)
+
+    switch family {
+    case .accessoryCircular:
+      ZStack {
+        AccessoryWidgetBackground()
+        VStack(spacing: 2) {
+          Image(systemName: isRecording ? "waveform" : "record.circle.fill")
+            .font(.system(size: 19, weight: .bold))
+          Text(isRecording ? "录课中" : "录课")
+            .font(.system(size: 9.5, weight: .bold))
+        }
+      }
+      .edupiAccessoryBackground()
+      .widgetURL(recordUrl)
+
+    case .accessoryInline:
+      Label(
+        isRecording
+          ? "正在录课 · \(classTitle)"
+          : "\(timeBadge) \(classTitle) · 点此录课",
+        systemImage: isRecording ? "waveform" : "record.circle.fill"
+      )
+      .edupiAccessoryBackground()
+      .widgetURL(recordUrl)
+
+    case .accessoryRectangular:
+      VStack(alignment: .leading, spacing: 2.5) {
+        HStack(spacing: 4) {
+          Image(systemName: isRecording ? "waveform.circle.fill" : "record.circle.fill")
+            .font(.system(size: 11, weight: .bold))
+          Text(isRecording ? "课堂记录中" : "课堂记录")
+            .font(.system(size: 11, weight: .bold))
+          Spacer(minLength: 4)
+          Text(timeBadge)
+            .font(.system(size: 11, weight: .bold, design: .monospaced))
+        }
+        Text(classTitle)
+          .font(.system(size: 13.5, weight: .bold))
+          .lineLimit(1)
+        Text(isRecording ? "点此返回实录与一键打点" : "轻点立即开始息屏课堂记录")
+          .font(.system(size: 10.5))
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .edupiAccessoryBackground()
+      .widgetURL(recordUrl)
+
+    default:
+      VStack(alignment: .leading, spacing: 7) {
+        HStack {
+          HStack(spacing: 5) {
+            Circle()
+              .fill(crimson)
+              .frame(width: 8, height: 8)
+            Text(isRecording ? "实录中" : "课堂记录")
+              .font(.caption2.bold())
+              .foregroundColor(crimson)
+          }
+          Spacer()
+          Text(timeBadge)
+            .font(.system(size: 11, weight: .bold, design: .monospaced))
+            .foregroundColor(.secondary)
+        }
+        Spacer(minLength: 2)
+        Text(classTitle)
+          .font(.system(size: 15, weight: .bold))
+          .foregroundColor(.primary)
+          .lineLimit(2)
+        Text(entry.snapshot.nextClassSub ?? "锁屏放讲台，下课自动总结")
+          .font(.caption2)
+          .foregroundColor(.secondary)
+          .lineLimit(1)
+        Spacer(minLength: 2)
+        HStack(spacing: 5) {
+          Image(systemName: isRecording ? "waveform" : "mic.fill")
+            .font(.system(size: 11, weight: .bold))
+          Text(isRecording ? "返回实时录课" : "一键开始录课")
+            .font(.system(size: 11, weight: .bold))
+        }
+        .foregroundColor(.white)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .background(crimson)
+        .clipShape(Capsule())
+      }
+      .padding(13)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+      .edupiWidgetBackground(theme.background)
+      .widgetURL(recordUrl)
+    }
+  }
+}
+
+// MARK: - Widget 7: 锁屏讲台演示组件 (Lock Screen Rectangular / Circular / Inline + Home Small)
+
+struct EduPiPodiumLockWidgetView: View {
+  @Environment(\.widgetFamily) var family
+  @Environment(\.colorScheme) var scheme
+  let entry: EduPiEntry
+
+  private var podiumUrl: URL {
+    if let raw = entry.snapshot.podiumRemoteUrl, let u = URL(string: raw) {
+      return u
+    }
+    return URL(string: "edupi://podium-remote")!
+  }
+
+  private var timeBadge: String {
+    if let t = entry.snapshot.nextClassTime, !t.isEmpty { return t }
+    return "讲台"
+  }
+
+  private var classTitle: String {
+    let room = entry.snapshot.nextClassRoomOrClass?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let subj = entry.snapshot.nextClassSubject?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !room.isEmpty && !subj.isEmpty { return "\(room) · \(subj)" }
+    if let cls = entry.snapshot.className, !cls.isEmpty { return cls }
+    return "讲台遥控演示"
+  }
+
+  var body: some View {
+    let theme = EduPiWidgetTheme(scheme: scheme)
+    let amber = Color(red: 0.92, green: 0.56, blue: 0.12)
+
+    switch family {
+    case .accessoryCircular:
+      ZStack {
+        AccessoryWidgetBackground()
+        VStack(spacing: 2) {
+          Image(systemName: "play.tv.fill")
+            .font(.system(size: 17, weight: .bold))
+          Text("演示")
+            .font(.system(size: 9.5, weight: .bold))
+        }
+      }
+      .edupiAccessoryBackground()
+      .widgetURL(podiumUrl)
+
+    case .accessoryInline:
+      Label("讲台演示 · \(classTitle)", systemImage: "play.tv.fill")
+        .edupiAccessoryBackground()
+        .widgetURL(podiumUrl)
+
+    case .accessoryRectangular:
+      VStack(alignment: .leading, spacing: 2.5) {
+        HStack(spacing: 4) {
+          Image(systemName: "play.tv.fill")
+            .font(.system(size: 10.5, weight: .bold))
+          Text("讲台演示")
+            .font(.system(size: 11, weight: .bold))
+          Spacer(minLength: 4)
+          Text(timeBadge)
+            .font(.system(size: 11, weight: .bold, design: .monospaced))
+        }
+        Text(classTitle)
+          .font(.system(size: 13.5, weight: .bold))
+          .lineLimit(1)
+        Text("翻牌点名 · 随堂加分 · 锁屏倒计时")
+          .font(.system(size: 10.5))
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .edupiAccessoryBackground()
+      .widgetURL(podiumUrl)
+
+    default:
+      VStack(alignment: .leading, spacing: 7) {
+        HStack {
+          Image(systemName: "play.tv.fill")
+            .font(.system(size: 12, weight: .bold))
+            .foregroundColor(amber)
+          Text("讲台演示")
+            .font(.caption2.bold())
+            .foregroundColor(amber)
+          Spacer()
+          Text(timeBadge)
+            .font(.system(size: 11, weight: .bold, design: .monospaced))
+            .foregroundColor(.secondary)
+        }
+        Spacer(minLength: 2)
+        Text(classTitle)
+          .font(.system(size: 15, weight: .bold))
+          .foregroundColor(.primary)
+          .lineLimit(2)
+        Text("翻牌点名 · 加分 · 课堂计时")
+          .font(.caption2)
+          .foregroundColor(.secondary)
+          .lineLimit(1)
+        Spacer(minLength: 2)
+        HStack(spacing: 5) {
+          Image(systemName: "sparkles")
+            .font(.system(size: 11, weight: .bold))
+          Text("进入讲台控场")
+            .font(.system(size: 11, weight: .bold))
+        }
+        .foregroundColor(.white)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .background(amber)
+        .clipShape(Capsule())
+      }
+      .padding(13)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+      .edupiWidgetBackground(theme.background)
+      .widgetURL(podiumUrl)
+    }
+  }
+}
+
 // MARK: - REAL iOS Dynamic Island & Lock Screen Live Activity (ActivityKit)
 
 #if canImport(ActivityKit)
@@ -1013,9 +1273,13 @@ struct EduPiAiStudioWidgetView: View {
 struct EduPiAiLiveActivity: Widget {
   private let terracotta = Color(red: 0.88, green: 0.38, blue: 0.16)
   private let emerald = Color(red: 0.16, green: 0.78, blue: 0.50)
-  private let crimson = Color(red: 0.92, green: 0.28, blue: 0.28)
+  private let crimson = Color(red: 0.94, green: 0.27, blue: 0.27)
+  private let amber = Color(red: 0.96, green: 0.62, blue: 0.14)
 
   private func statusColor(_ status: String, kind: String) -> Color {
+    if kind == "classroom_live" { return status == "completed" ? emerald : crimson }
+    if kind == "podium_demo" { return status == "completed" ? emerald : amber }
+    if kind == "class_bell" { return terracotta }
     if kind == "urgent_call" { return crimson }
     if status == "completed" { return emerald }
     if status == "error" { return crimson }
@@ -1023,14 +1287,36 @@ struct EduPiAiLiveActivity: Widget {
   }
 
   private func statusSymbol(_ status: String, kind: String) -> String {
+    if kind == "classroom_live" { return status == "completed" ? "checkmark.circle.fill" : "record.circle.fill" }
+    if kind == "podium_demo" { return "play.tv.fill" }
+    if kind == "class_bell" { return "bell.badge.fill" }
     if kind == "urgent_call" { return "phone.arrow.down.left.fill" }
     if status == "completed" { return "checkmark.circle.fill" }
     if status == "error" { return "exclamationmark.triangle.fill" }
     return "sparkles"
   }
 
+  private func headerLabel(_ status: String, kind: String) -> String {
+    if kind == "classroom_live" { return status == "completed" ? "课堂录音已封存" : "课堂记录中" }
+    if kind == "podium_demo" { return status == "completed" ? "讲台计时结束" : "讲台演示中" }
+    if kind == "class_bell" { return "上课铃响" }
+    if kind == "urgent_call" { return "小派紧急来电" }
+    if status == "completed" { return "小派已完成" }
+    if status == "error" { return "任务中断" }
+    return "小派后台工作中"
+  }
+
   private func destinationUrl(for sessionId: String, kind: String) -> URL {
     let encoded = sessionId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sessionId
+    if kind == "classroom_live" {
+      return URL(string: "edupi://classroom-live")!
+    }
+    if kind == "podium_demo" {
+      return URL(string: "edupi://podium-remote")!
+    }
+    if kind == "class_bell" {
+      return URL(string: "edupi://classroom-live?autoStart=1")!
+    }
     if kind == "urgent_call" {
       return URL(string: "edupi://urgent-call?answer=1&callId=\(encoded)") ?? URL(string: "edupi://urgent-call?answer=1")!
     }
@@ -1042,42 +1328,46 @@ struct EduPiAiLiveActivity: Widget {
       // Lock Screen / Banner Live Activity
       let kind = context.attributes.activityKind
       let isUrgentCall = kind == "urgent_call"
+      let isClassroomLive = kind == "classroom_live"
+      let isPodiumDemo = kind == "podium_demo"
+      let isClassBell = kind == "class_bell"
       let tint = statusColor(context.state.status, kind: kind)
       let isDone = context.state.status == "completed"
       let isErr = context.state.status == "error"
-      let startDate = Date(timeIntervalSince1970: context.state.startedAtEpoch)
+      let anchorDate = Date(timeIntervalSince1970: context.state.startedAtEpoch)
+      let hasFutureCountdown = isPodiumDemo && anchorDate > Date() && !isDone
 
       VStack(alignment: .leading, spacing: 10) {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
           ZStack {
             Circle()
-              .fill(tint.opacity(0.24))
-              .frame(width: 30, height: 30)
+              .fill(tint.opacity(isClassroomLive ? 0.28 : 0.22))
+              .frame(width: 34, height: 34)
             Image(systemName: statusSymbol(context.state.status, kind: kind))
-              .font(.system(size: 13.5, weight: .bold))
+              .font(.system(size: 15, weight: .bold))
               .foregroundColor(tint)
           }
 
-          VStack(alignment: .leading, spacing: 1) {
+          VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-              Text(isUrgentCall ? "小派紧急来电" : (isDone ? "小派已完成" : (isErr ? "任务中断" : "小派后台工作中")))
+              Text(headerLabel(context.state.status, kind: kind))
                 .font(.system(size: 12, weight: .bold))
                 .foregroundColor(tint)
               Text(context.state.runnerLabel)
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundColor(.white.opacity(0.75))
+                .foregroundColor(.white.opacity(0.78))
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
-                .background(Color.white.opacity(0.12))
+                .background(Color.white.opacity(0.13))
                 .clipShape(Capsule())
             }
-            Text(context.state.fileName ?? context.state.taskTitle)
-              .font(.system(size: 15, weight: .bold))
+            Text(isClassroomLive || isClassBell ? context.state.taskTitle : (context.state.fileName ?? context.state.taskTitle))
+              .font(.system(size: 15.5, weight: .bold))
               .foregroundColor(.white)
               .lineLimit(1)
           }
 
-          Spacer()
+          Spacer(minLength: 6)
 
           if isUrgentCall {
             HStack(spacing: 4) {
@@ -1091,6 +1381,26 @@ struct EduPiAiLiveActivity: Widget {
             .padding(.vertical, 6)
             .background(emerald)
             .clipShape(Capsule())
+          } else if isClassroomLive && !isDone && !isErr {
+            Text(anchorDate, style: .timer)
+              .font(.system(size: 17, weight: .bold, design: .monospaced))
+              .foregroundColor(crimson)
+              .multilineTextAlignment(.trailing)
+              .frame(minWidth: 52, alignment: .trailing)
+          } else if hasFutureCountdown {
+            Text(timerInterval: Date()...anchorDate, countsDown: true)
+              .font(.system(size: 17, weight: .bold, design: .monospaced))
+              .foregroundColor(amber)
+              .multilineTextAlignment(.trailing)
+              .frame(minWidth: 52, alignment: .trailing)
+          } else if isClassBell {
+            Text("到点")
+              .font(.system(size: 11.5, weight: .bold))
+              .foregroundColor(.white)
+              .padding(.horizontal, 9)
+              .padding(.vertical, 4)
+              .background(terracotta)
+              .clipShape(Capsule())
           } else if isDone {
             Text("点此打开")
               .font(.system(size: 11, weight: .bold))
@@ -1100,7 +1410,7 @@ struct EduPiAiLiveActivity: Widget {
               .background(emerald)
               .clipShape(Capsule())
           } else if !isErr {
-            Text(startDate, style: .timer)
+            Text(anchorDate, style: .timer)
               .font(.system(size: 14, weight: .bold, design: .monospaced))
               .foregroundColor(.white)
               .multilineTextAlignment(.trailing)
@@ -1111,27 +1421,140 @@ struct EduPiAiLiveActivity: Widget {
         HStack(spacing: 8) {
           Text(context.state.stepText)
             .font(.system(size: 12.5))
-            .foregroundColor(.white.opacity(0.82))
+            .foregroundColor(.white.opacity(0.84))
             .lineLimit(2)
           Spacer()
         }
 
-        if !isUrgentCall {
+        if isClassroomLive && !isDone {
+          ProgressView(value: context.state.progress)
+            .tint(crimson)
+          HStack(spacing: 8) {
+            Link(destination: URL(string: "edupi://classroom-live?action=mark")!) {
+              HStack(spacing: 4) {
+                Image(systemName: "bookmark.fill")
+                  .font(.system(size: 10.5, weight: .bold))
+                Text("标记重点")
+                  .font(.system(size: 11.5, weight: .bold))
+              }
+              .foregroundColor(.white)
+              .padding(.horizontal, 11)
+              .padding(.vertical, 6)
+              .background(Color.white.opacity(0.16))
+              .clipShape(Capsule())
+            }
+            Link(destination: URL(string: "edupi://podium-remote")!) {
+              HStack(spacing: 4) {
+                Image(systemName: "play.tv.fill")
+                  .font(.system(size: 10.5, weight: .bold))
+                Text("讲台演示")
+                  .font(.system(size: 11.5, weight: .bold))
+              }
+              .foregroundColor(.white)
+              .padding(.horizontal, 11)
+              .padding(.vertical, 6)
+              .background(Color.white.opacity(0.16))
+              .clipShape(Capsule())
+            }
+            Spacer()
+            Link(destination: URL(string: "edupi://classroom-live")!) {
+              Text("实录页")
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(crimson)
+                .clipShape(Capsule())
+            }
+          }
+        } else if isPodiumDemo && !isDone {
+          ProgressView(value: context.state.progress)
+            .tint(amber)
+          HStack(spacing: 8) {
+            Link(destination: URL(string: "edupi://classroom-live?autoStart=1")!) {
+              HStack(spacing: 4) {
+                Image(systemName: "record.circle.fill")
+                  .font(.system(size: 10.5, weight: .bold))
+                Text("录这节课")
+                  .font(.system(size: 11.5, weight: .bold))
+              }
+              .foregroundColor(.white)
+              .padding(.horizontal, 11)
+              .padding(.vertical, 6)
+              .background(crimson.opacity(0.88))
+              .clipShape(Capsule())
+            }
+            Spacer()
+            Link(destination: URL(string: "edupi://podium-remote")!) {
+              HStack(spacing: 4) {
+                Image(systemName: "play.tv.fill")
+                  .font(.system(size: 10.5, weight: .bold))
+                Text("回到讲台演示")
+                  .font(.system(size: 11.5, weight: .bold))
+              }
+              .foregroundColor(.black)
+              .padding(.horizontal, 12)
+              .padding(.vertical, 6)
+              .background(amber)
+              .clipShape(Capsule())
+            }
+          }
+        } else if isClassBell {
+          HStack(spacing: 8) {
+            Link(destination: URL(string: "edupi://classroom-live?autoStart=1")!) {
+              HStack(spacing: 5) {
+                Image(systemName: "record.circle.fill")
+                  .font(.system(size: 11, weight: .bold))
+                Text("帮我记录课堂")
+                  .font(.system(size: 12, weight: .bold))
+              }
+              .foregroundColor(.white)
+              .padding(.horizontal, 13)
+              .padding(.vertical, 7)
+              .background(crimson)
+              .clipShape(Capsule())
+            }
+            Link(destination: URL(string: "edupi://podium-remote")!) {
+              HStack(spacing: 5) {
+                Image(systemName: "play.tv.fill")
+                  .font(.system(size: 11, weight: .bold))
+                Text("讲台演示")
+                  .font(.system(size: 12, weight: .bold))
+              }
+              .foregroundColor(.white)
+              .padding(.horizontal, 12)
+              .padding(.vertical, 7)
+              .background(Color.white.opacity(0.16))
+              .clipShape(Capsule())
+            }
+            Spacer()
+          }
+        } else if !isUrgentCall {
           ProgressView(value: isDone ? 1.0 : context.state.progress)
             .tint(tint)
         }
       }
       .padding(14)
-      .activityBackgroundTint(isUrgentCall ? Color(red: 0.14, green: 0.08, blue: 0.09) : Color(red: 0.11, green: 0.11, blue: 0.10))
+      .activityBackgroundTint(
+        isUrgentCall || isClassroomLive
+          ? Color(red: 0.12, green: 0.09, blue: 0.10)
+          : (isPodiumDemo
+              ? Color(red: 0.12, green: 0.11, blue: 0.08)
+              : Color(red: 0.11, green: 0.11, blue: 0.10))
+      )
       .activitySystemActionForegroundColor(.white)
       .widgetURL(destinationUrl(for: context.attributes.sessionId, kind: kind))
     } dynamicIsland: { context in
       let kind = context.attributes.activityKind
       let isUrgentCall = kind == "urgent_call"
+      let isClassroomLive = kind == "classroom_live"
+      let isPodiumDemo = kind == "podium_demo"
+      let isClassBell = kind == "class_bell"
       let tint = statusColor(context.state.status, kind: kind)
       let isDone = context.state.status == "completed"
       let isErr = context.state.status == "error"
-      let startDate = Date(timeIntervalSince1970: context.state.startedAtEpoch)
+      let anchorDate = Date(timeIntervalSince1970: context.state.startedAtEpoch)
+      let hasFutureCountdown = isPodiumDemo && anchorDate > Date() && !isDone
 
       return DynamicIsland {
         DynamicIslandExpandedRegion(.leading) {
@@ -1139,7 +1562,7 @@ struct EduPiAiLiveActivity: Widget {
             Image(systemName: statusSymbol(context.state.status, kind: kind))
               .font(.system(size: 15, weight: .bold))
               .foregroundColor(tint)
-            Text(isUrgentCall ? "小派来电" : (isDone ? "小派已完成" : (isErr ? "执行中断" : "小派工作中")))
+            Text(headerLabel(context.state.status, kind: kind))
               .font(.system(size: 12.5, weight: .bold))
               .foregroundColor(.white)
           }
@@ -1152,13 +1575,32 @@ struct EduPiAiLiveActivity: Widget {
               .font(.system(size: 12, weight: .bold))
               .foregroundColor(emerald)
               .padding(.trailing, 4)
+          } else if isClassroomLive && !isDone && !isErr {
+            Text(anchorDate, style: .timer)
+              .font(.system(size: 13.5, weight: .bold, design: .monospaced))
+              .foregroundColor(crimson)
+              .multilineTextAlignment(.trailing)
+              .frame(maxWidth: 60, alignment: .trailing)
+              .padding(.trailing, 4)
+          } else if hasFutureCountdown {
+            Text(timerInterval: Date()...anchorDate, countsDown: true)
+              .font(.system(size: 13.5, weight: .bold, design: .monospaced))
+              .foregroundColor(amber)
+              .multilineTextAlignment(.trailing)
+              .frame(maxWidth: 60, alignment: .trailing)
+              .padding(.trailing, 4)
+          } else if isClassBell {
+            Text("到点")
+              .font(.system(size: 12, weight: .bold))
+              .foregroundColor(terracotta)
+              .padding(.trailing, 4)
           } else if isDone {
             Text("完成")
               .font(.system(size: 12, weight: .bold))
               .foregroundColor(emerald)
               .padding(.trailing, 4)
           } else if !isErr {
-            Text(startDate, style: .timer)
+            Text(anchorDate, style: .timer)
               .font(.system(size: 13, weight: .bold, design: .monospaced))
               .foregroundColor(tint)
               .multilineTextAlignment(.trailing)
@@ -1168,7 +1610,7 @@ struct EduPiAiLiveActivity: Widget {
         }
 
         DynamicIslandExpandedRegion(.center) {
-          Text(context.state.fileName ?? context.state.taskTitle)
+          Text(isClassroomLive || isClassBell ? context.state.taskTitle : (context.state.fileName ?? context.state.taskTitle))
             .font(.system(size: 14, weight: .bold))
             .foregroundColor(.white)
             .lineLimit(1)
@@ -1176,19 +1618,70 @@ struct EduPiAiLiveActivity: Widget {
 
         DynamicIslandExpandedRegion(.bottom) {
           VStack(alignment: .leading, spacing: 6) {
-            HStack {
-              Text(context.state.stepText)
-                .font(.system(size: 12))
-                .foregroundColor(.white.opacity(0.78))
-                .lineLimit(1)
-              Spacer()
-              Text(context.state.runnerLabel)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundColor(.white.opacity(0.68))
-            }
-            if !isUrgentCall {
-              ProgressView(value: isDone ? 1.0 : context.state.progress)
-                .tint(tint)
+            if isClassroomLive && !isDone {
+              HStack(spacing: 8) {
+                Link(destination: URL(string: "edupi://classroom-live?action=mark")!) {
+                  Text("标记重点")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.white.opacity(0.16))
+                    .clipShape(Capsule())
+                }
+                Link(destination: URL(string: "edupi://podium-remote")!) {
+                  Text("讲台演示")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.white.opacity(0.16))
+                    .clipShape(Capsule())
+                }
+                Spacer()
+                Text(context.state.runnerLabel)
+                  .font(.system(size: 10.5, weight: .semibold))
+                  .foregroundColor(.white.opacity(0.68))
+              }
+              ProgressView(value: context.state.progress)
+                .tint(crimson)
+            } else if isClassBell {
+              HStack(spacing: 8) {
+                Link(destination: URL(string: "edupi://classroom-live?autoStart=1")!) {
+                  Text("帮我记录课堂")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5)
+                    .background(crimson)
+                    .clipShape(Capsule())
+                }
+                Link(destination: URL(string: "edupi://podium-remote")!) {
+                  Text("讲台演示")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.white.opacity(0.16))
+                    .clipShape(Capsule())
+                }
+                Spacer()
+              }
+            } else {
+              HStack {
+                Text(context.state.stepText)
+                  .font(.system(size: 12))
+                  .foregroundColor(.white.opacity(0.78))
+                  .lineLimit(1)
+                Spacer()
+                Text(context.state.runnerLabel)
+                  .font(.system(size: 10.5, weight: .semibold))
+                  .foregroundColor(.white.opacity(0.68))
+              }
+              if !isUrgentCall {
+                ProgressView(value: isDone ? 1.0 : context.state.progress)
+                  .tint(tint)
+              }
             }
           }
           .padding(.horizontal, 6)
@@ -1203,6 +1696,24 @@ struct EduPiAiLiveActivity: Widget {
           Text("来电")
             .font(.system(size: 11, weight: .bold))
             .foregroundColor(emerald)
+        } else if isClassBell {
+          Text("上课啦")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundColor(terracotta)
+        } else if isClassroomLive && !isDone && !isErr {
+          Text(anchorDate, style: .timer)
+            .font(.system(size: 12, weight: .bold, design: .monospaced))
+            .foregroundColor(crimson)
+            .frame(maxWidth: 46, alignment: .trailing)
+        } else if hasFutureCountdown {
+          Text(timerInterval: Date()...anchorDate, countsDown: true)
+            .font(.system(size: 12, weight: .bold, design: .monospaced))
+            .foregroundColor(amber)
+            .frame(maxWidth: 46, alignment: .trailing)
+        } else if isPodiumDemo {
+          Text("演示")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundColor(amber)
         } else if isDone {
           Text("完成")
             .font(.system(size: 11, weight: .bold))
@@ -1212,7 +1723,7 @@ struct EduPiAiLiveActivity: Widget {
             .font(.system(size: 11, weight: .bold))
             .foregroundColor(crimson)
         } else {
-          Text(startDate, style: .timer)
+          Text(anchorDate, style: .timer)
             .font(.system(size: 12, weight: .bold, design: .monospaced))
             .foregroundColor(tint)
             .frame(maxWidth: 42, alignment: .trailing)
@@ -1242,6 +1753,17 @@ private extension View {
       self.background(color)
     }
   }
+
+  @ViewBuilder
+  func edupiAccessoryBackground() -> some View {
+    if #available(iOS 17.0, *) {
+      self.containerBackground(for: .widget) {
+        Color.clear
+      }
+    } else {
+      self
+    }
+  }
 }
 
 struct EduPiTodayWidget: Widget {
@@ -1253,6 +1775,30 @@ struct EduPiTodayWidget: Widget {
     .configurationDisplayName("今日课表与待办")
     .description("随时掌握今日教学进度环、下一节课、班务清零进度，并一键发起实时语音。")
     .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular])
+  }
+}
+
+struct EduPiClassroomLockWidget: Widget {
+  let kind: String = "EduPiClassroomLockWidget"
+  var body: some WidgetConfiguration {
+    StaticConfiguration(kind: kind, provider: EduPiProvider()) { entry in
+      EduPiClassroomLockWidgetView(entry: entry)
+    }
+    .configurationDisplayName("锁屏课堂记录")
+    .description("像苹果原生锁屏组件一样显示下一节上课时间与班级，锁屏抬手一键开始息屏课堂记录。")
+    .supportedFamilies([.accessoryRectangular, .accessoryCircular, .accessoryInline, .systemSmall])
+  }
+}
+
+struct EduPiPodiumLockWidget: Widget {
+  let kind: String = "EduPiPodiumLockWidget"
+  var body: some WidgetConfiguration {
+    StaticConfiguration(kind: kind, provider: EduPiProvider()) { entry in
+      EduPiPodiumLockWidgetView(entry: entry)
+    }
+    .configurationDisplayName("锁屏讲台演示")
+    .description("锁屏直达讲台遥控演示：翻牌点名、随堂加分表扬与锁屏实时倒计时。")
+    .supportedFamilies([.accessoryRectangular, .accessoryCircular, .accessoryInline, .systemSmall])
   }
 }
 
@@ -1308,6 +1854,8 @@ struct EduPiAiStudioWidget: Widget {
 struct EduPiWidgetBundle: WidgetBundle {
   var body: some Widget {
     EduPiTodayWidget()
+    EduPiClassroomLockWidget()
+    EduPiPodiumLockWidget()
     EduPiQuickActionsWidget()
     EduPiScheduleBoardWidget()
     EduPiClassPulseWidget()

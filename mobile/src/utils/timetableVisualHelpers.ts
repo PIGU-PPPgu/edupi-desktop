@@ -1,5 +1,7 @@
 // M117: Pure visual helpers for Weekly Timetable Editorial Subject Tones & Today Quick Strip (zero RN imports)
 
+import type { ClassBellSettings } from './classBellSchedule';
+
 export interface SubjectEditorialTone {
   bg: string;
   border: string;
@@ -36,8 +38,12 @@ export const PERIOD_START_MIN_MAP: Record<number, number> = {
   8: 16 * 60 + 45,
 };
 
-export function formatPeriodStartTime(period: number): string {
-  const mins = PERIOD_START_MIN_MAP[period];
+export function formatPeriodStartTime(
+  period: number,
+  bellSettings?: ClassBellSettings | null,
+): string {
+  const custom = bellSettings?.periods?.[period];
+  const mins = custom?.startMin ?? PERIOD_START_MIN_MAP[period];
   if (typeof mins !== 'number') return '';
   const h = Math.floor(mins / 60);
   const m = mins % 60;
@@ -71,6 +77,7 @@ export function computeTodaySlotHighlights<T extends GridSlotLike>(
   slots: readonly T[],
   todayWeekday: number,
   nowMins: number,
+  bellSettings?: ClassBellSettings | null,
 ): { liveSlotId: string | null; nextSlotId: string | null; todaySlots: T[] } {
   const todaySlots = slots
     .filter((s) => Number(s.day_of_week ?? 0) === todayWeekday)
@@ -80,9 +87,12 @@ export function computeTodaySlotHighlights<T extends GridSlotLike>(
   let nextSlotId: string | null = null;
 
   for (const s of todaySlots) {
-    const start = PERIOD_START_MIN_MAP[Number(s.period ?? 0)];
+    const p = Number(s.period ?? 0);
+    const custom = bellSettings?.periods?.[p];
+    const start = custom?.startMin ?? PERIOD_START_MIN_MAP[p];
+    const dur = custom?.durationMin ?? 45;
     if (typeof start !== 'number') continue;
-    if (nowMins >= start && nowMins < start + 45) {
+    if (nowMins >= start && nowMins < start + dur) {
       liveSlotId = s.id;
     } else if (nowMins < start && !nextSlotId) {
       nextSlotId = s.id;
