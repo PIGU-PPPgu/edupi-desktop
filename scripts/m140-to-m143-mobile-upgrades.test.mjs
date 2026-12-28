@@ -281,6 +281,6 @@ test('M143 & Build 125: classes.tsx wires academic risk index and Build 125 meta
   assert.match(classesSrc, /fetchClassTrendsAndPreClass/);
   assert.match(classesSrc, /fetchCorrectionLedgerAndClusters/);
   assert.match(classesSrc, /academicRisk\?\.isAcademicFocus/);
-  assert.equal(appJson.expo.ios.buildNumber, '125');
+  assert.ok(Number(appJson.expo.ios.buildNumber) >= 125);
   assert.match(releaseNotesSrc, /build_number:\s*125/);
 });

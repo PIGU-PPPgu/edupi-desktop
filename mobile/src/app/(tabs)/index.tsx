@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { type Href, useRouter } from 'expo-router';
+import * as SecureStore from 'expo-secure-store';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AppState, Linking, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 
@@ -8,6 +9,7 @@ import {
   type CommunicationStyleMode,
   type DeliverablePolicyMap,
   type DeliverableTypeId,
+  fetchClassTrendsAndPreClass,
   fetchCrossSourceCareRadar,
   fetchL5MorningDesk,
   fetchNoticeCollections,
@@ -15,6 +17,7 @@ import {
   fetchZhixueStatus,
   type L4PolicyConfig,
   runServerL4ProactiveScan,
+  synthesizeVoiceTts,
 } from '@/api';
 import {
   useWslhAttendanceQuery,
@@ -38,6 +41,8 @@ import { L5MorningDeskSection } from '@/components/L5MorningDeskSection';
 import { PreClassOnStageCard } from '@/components/PreClassOnStageCard';
 import { TodayProgressRing } from '@/components/TodayProgressRing';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
+import { OneSecondSparkCaptureSheet } from '@/components/OneSecondSparkCaptureSheet';
+import { ParentReplyMagicSheet } from '@/components/ParentReplyMagicSheet';
 import {
   GettingStartedCard,
   OnboardingWelcomeModal,
@@ -122,7 +127,15 @@ import {
   useToast,
 } from '@/ui';
 import { exportArtifactPdfAndShare, printArtifactDocument } from '@/utils/artifactExport';
+import { playBase64Audio, stopActiveAudioPlayback } from '@/utils/audioPlayback';
 import { computeDayRhythm, getBeijingMinutesNow } from '@/utils/dayRhythm';
+import {
+  buildHomeCompanionDigest,
+  buildMutedPulseRule,
+  isPulseKeyMuted,
+  pruneActiveMutedPulseRules,
+  type MutedPulseRule,
+} from '@/utils/homeCompanionDigest';
 import { computeTodayRhythmMetrics } from '@/utils/todayRhythmMetrics';
 import { buildWidgetRhythmFields } from '@/utils/widgetSnapshotBuilder';
 import { artifactToGeneratedFile, type GeneratedFileCardItem } from '@/utils/chatFileBlocks';
@@ -149,6 +162,8 @@ import {
   type OfflineVoiceDraftItem,
   subscribeOfflineVoiceDrafts,
 } from '@/utils/offlineVoiceDrafts';
+
+const MUTED_PULSE_STORAGE_KEY = 'edupi_muted_pulse_rules_v1';
 
 function plainPreview(text: string | null | undefined): string {
   if (!text) return '点击继续对话';
@@ -1059,6 +1074,44 @@ export default function HomeScreen() {
   };
 
   const displayStudentCount = wslh.linked && wslhStudentCount > 0 ? wslhStudentCount : students.length;
+  const [sparkCaptureOpen, setSparkCaptureOpen] = useState(false);
+  const [parentReplyOpen, setParentReplyOpen] = useState(false);
+  const [parentReplyPrefill, setParentReplyPrefill] = useState<{
+    message?: string;
+    studentName?: string | null;
+  }>({});
+  const [adminDeskExpanded, setAdminDeskExpanded] = useState(false);
+  const [briefingState, setBriefingState] = useState<'idle' | 'loading' | 'playing'>('idle');
+  const [mutedPulseRules, setMutedPulseRules] = useState<MutedPulseRule[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    void SecureStore.getItemAsync(MUTED_PULSE_STORAGE_KEY)
+      .then((raw) => {
+        if (!active || !raw) return;
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) {
+          setMutedPulseRules(
+            pruneActiveMutedPulseRules(parsed as MutedPulseRule[], Date.now()),
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      stopActiveAudioPlayback();
+    };
+  }, []);
+
+  const companionClassName = nextSlot?.class_name || (wslh.linked ? wslh.activeClassName : undefined);
+  const companionTrendsQuery = useQuery({
+    queryKey: ['home-companion-trends', workspaceId, companionClassName || 'ALL'],
+    queryFn: () => fetchClassTrendsAndPreClass(workspaceId!, companionClassName || undefined),
+    enabled: Boolean(workspaceId),
+    staleTime: 60_000,
+    retry: false,
+  });
+
   const todayRhythmMetrics = useMemo(
     () =>
       computeTodayRhythmMetrics({
@@ -1068,6 +1121,105 @@ export default function HomeScreen() {
       }),
     [tasks, todayTimetable],
   );
+
+  const l5ReadyFilesCount = l5DeskQuery.data?.brief?.deliverables?.length ?? 0;
+  const l5PendingCount =
+    l5DeskQuery.data?.pending_signals?.filter((s) => s.status === 'pending').length ?? 0;
+
+  const companionDigest = useMemo(
+    () =>
+      buildHomeCompanionDigest({
+        nowMinutes: getBeijingMinutesNow(),
+        todayIso: getTodayIso(),
+        todayTimetable: effectiveTodayTimetable,
+        nextSlot,
+        isClassInProgress: dayRhythm.isClassInProgress,
+        tasks,
+        risingStars: companionTrendsQuery.data?.trends?.rising_stars,
+        silentSlippers: companionTrendsQuery.data?.trends?.silent_slippers,
+        l5ReadyFilesCount,
+        l5PendingSignalsCount: l5PendingCount,
+        absentToday: wslh.linked ? absentToday : 0,
+        completedClassesCount: todayRhythmMetrics.completedClasses,
+      }),
+    [
+      absentToday,
+      companionTrendsQuery.data?.trends?.rising_stars,
+      companionTrendsQuery.data?.trends?.silent_slippers,
+      dayRhythm.isClassInProgress,
+      effectiveTodayTimetable,
+      l5PendingCount,
+      l5ReadyFilesCount,
+      nextSlot,
+      tasks,
+      todayRhythmMetrics.completedClasses,
+      wslh.linked,
+    ],
+  );
+
+  const activeMutedPulseRules = useMemo(
+    () => pruneActiveMutedPulseRules(mutedPulseRules, rhythmTick),
+    [mutedPulseRules, rhythmTick],
+  );
+
+  const visiblePulseItems = useMemo(
+    () =>
+      pulseItems.filter(
+        (it) => !isPulseKeyMuted(activeMutedPulseRules, `${it.source}:${it.domain || 'general'}`, rhythmTick),
+      ),
+    [activeMutedPulseRules, pulseItems, rhythmTick],
+  );
+
+  const handleMutePulseCategory = useCallback(
+    (item: ProactivePulseItem) => {
+      const key = `${item.source}:${item.domain || 'general'}`;
+      const next = [
+        ...pruneActiveMutedPulseRules(mutedPulseRules, Date.now()).filter((r) => r.key !== key),
+        buildMutedPulseRule(key, item.title.slice(0, 14), Date.now(), 7),
+      ];
+      setMutedPulseRules(next);
+      void SecureStore.setItemAsync(MUTED_PULSE_STORAGE_KEY, JSON.stringify(next)).catch(() => {});
+      triggerSuccessHaptic();
+      showToast('已静音此类提醒 7 天，随时可一键恢复', 'info');
+    },
+    [mutedPulseRules, showToast],
+  );
+
+  const handleClearMutedPulseRules = useCallback(() => {
+    setMutedPulseRules([]);
+    void SecureStore.deleteItemAsync(MUTED_PULSE_STORAGE_KEY).catch(() => {});
+    triggerSuccessHaptic();
+    showToast('已恢复全部已静音的提醒类别', 'success');
+  }, [showToast]);
+
+  const handlePlayCompanionBriefing = useCallback(async () => {
+    if (briefingState === 'playing') {
+      stopActiveAudioPlayback();
+      setBriefingState('idle');
+      return;
+    }
+    if (briefingState === 'loading' || !workspaceId) return;
+    triggerLightHaptic();
+    setBriefingState('loading');
+    try {
+      const res = await synthesizeVoiceTts(workspaceId, {
+        text: companionDigest.audioBriefingScript,
+        voice: 'longanqian',
+        skipRewrite: true,
+      });
+      if (!res.audio_base64) {
+        throw new Error('暂未生成语音音频');
+      }
+      setBriefingState('playing');
+      await playBase64Audio(res.audio_base64, res.mime || 'audio/mpeg', {
+        keepCallSession: false,
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '语音简报播报失败，请稍后重试', 'warning');
+    } finally {
+      setBriefingState('idle');
+    }
+  }, [briefingState, companionDigest.audioBriefingScript, showToast, workspaceId]);
   const eyebrowText = wslh.linked
     ? `${dateLabel} · ${wslh.activeClassName || '已连班务'} · ${displayStudentCount} 名学生`
     : `${dateLabel} · ${students.length} 名学生`;
@@ -1230,42 +1382,7 @@ export default function HomeScreen() {
           </View>
         ) : (
           <ContentReveal style={{ gap: spacing.lg }}>
-            {/* #0 M72 True L5 Morning Ready Desk (First-Glance Centerpiece: Today Hard Timeline + Ready Real Files) */}
-            <L5MorningDeskSection
-              workspaceId={workspaceId}
-              brief={l5DeskQuery.data?.brief ?? null}
-              settings={l5DeskQuery.data?.settings ?? null}
-              sourceHealth={l5DeskQuery.data?.source_health ?? null}
-              pendingSignalCount={l5DeskQuery.data?.pending_signals?.filter((s) => s.status === 'pending').length ?? 0}
-              pendingSignals={l5DeskQuery.data?.pending_signals ?? []}
-              loading={l5DeskQuery.isLoading}
-              onOpenZhixue={() => router.push('/zhixue' as Href)}
-              onRefresh={async () => {
-                await Promise.all([l5DeskQuery.refetch(), artifactsQuery.refetch(), query.refetch()]);
-              }}
-              onOpenChatWithPrompt={(prompt) => openChat({ prompt })}
-            />
-            <WeeklyDigestWeekendBanner
-              workspaceId={workspaceId}
-              onOpen={() => setWeeklyDigestOpen(true)}
-            />
-            <PreClassOnStageCard
-              className={nextSlot?.class_name ?? undefined}
-              defaultExpanded={dayRhythm.isClassInProgress || dayRhythm.phase === 'recess'}
-              onOpenChatWithPrompt={(prompt) => openChat({ prompt })}
-            />
-            {onboardingLoaded && !onboardingState.checklistDismissed ? (
-              <GettingStartedCard
-                progress={onboardingProgress}
-                onDismiss={handleDismissGettingStarted}
-                onOpenTutorial={() => setOnboardingWelcomeOpen(true)}
-                onOpenAiConfig={() => setAiConfigOpen(true)}
-                onOpenSchedule={() => router.push('/schedule' as Href)}
-                onOpenClasses={() => router.push('/(tabs)/classes' as Href)}
-                onOpenChat={() => openChat()}
-              />
-            ) : null}
-            {/* #1 Unmistakable Home Hero Focus Card (Single First-Glance Centerpiece) */}
+            {/* #1 M144 Companion-First Hero: Warm Colleague Greeting + 45s Qwen Audio Briefing */}
             <Card variant="elevated" padding="lg">
               <View style={{ position: 'relative', gap: spacing.sm }}>
                 {dayRhythm.isClassInProgress ? (
@@ -1287,10 +1404,10 @@ export default function HomeScreen() {
                       label={
                         dayRhythm.isClassInProgress
                           ? dayRhythm.countdownBadge || '正在上课'
-                          : dayRhythm.phaseBadge
+                          : companionDigest.phaseLabel
                       }
                       tone="accent"
-                      pulseDot={dayRhythm.isClassInProgress}
+                      pulseDot={dayRhythm.isClassInProgress || briefingState === 'playing'}
                     />
                     {!dayRhythm.isClassInProgress && dayRhythm.countdownBadge ? (
                       <Pill label={dayRhythm.countdownBadge} tone="neutral" />
@@ -1303,7 +1420,7 @@ export default function HomeScreen() {
                       setQuickCaptureOpen(true);
                     }}>
                     <Text style={[typography.caption1, { color: colors.textMuted, fontWeight: '600' }]}>
-                      + 速记
+                      + 更多新建
                     </Text>
                   </Pressable>
                 </View>
@@ -1312,27 +1429,29 @@ export default function HomeScreen() {
                   <Text
                     numberOfLines={2}
                     style={[typography.title2, { color: colors.text, fontWeight: '700' }]}>
-                    {dayRhythm.headline}
+                    {companionDigest.greetingLine}
                   </Text>
                   <Text numberOfLines={2} style={[typography.footnote, { color: colors.textMuted }]}>
-                    {dayRhythm.subline}
+                    {companionDigest.subline}
                   </Text>
                 </View>
-
-                <TodayProgressRing
-                  metrics={todayRhythmMetrics}
-                  onPressClasses={() => router.push('/schedule' as Href)}
-                  onPressTasks={() => router.push('/(tabs)/tasks' as Href)}
-                />
 
                 <View style={{ flexDirection: 'row', gap: 8, paddingTop: 2 }}>
                   <View style={{ flex: 1 }}>
                     <Button
-                      title={dayRhythm.primaryCtaLabel}
+                      title={
+                        briefingState === 'loading'
+                          ? '正在准备简报…'
+                          : briefingState === 'playing'
+                            ? '停止语音简报'
+                            : '听今日 45 秒简报'
+                      }
+                      icon={briefingState === 'playing' ? 'stop.fill' : 'waveform'}
                       variant="primary"
                       size="md"
+                      loading={briefingState === 'loading'}
                       fullWidth
-                      onPress={handleHeroPrimaryPress}
+                      onPress={() => void handlePlayCompanionBriefing()}
                     />
                   </View>
                   {dayRhythm.isClassInProgress || dayRhythm.phase === 'morning' || dayRhythm.phase === 'recess' ? (
@@ -1346,46 +1465,59 @@ export default function HomeScreen() {
                         router.push('/classroom-live' as Href);
                       }}
                     />
-                  ) : null}
+                  ) : (
+                    <Button
+                      title={dayRhythm.primaryCtaLabel}
+                      variant="secondary"
+                      size="md"
+                      onPress={handleHeroPrimaryPress}
+                    />
+                  )}
                 </View>
+
+                <TodayProgressRing
+                  metrics={todayRhythmMetrics}
+                  onPressClasses={() => router.push('/schedule' as Href)}
+                  onPressTasks={() => router.push('/(tabs)/tasks' as Href)}
+                />
               </View>
             </Card>
 
-            {/* Compact 4-Action Quick Dock (Low Visual Weight — Never Competes With Hero!) */}
+            {/* #2 Golden 4-Action Thumb Zone: Zero-Friction Daily Delight Dock */}
             <View style={styles.quickDockRow}>
               {(
                 [
                   {
                     key: 'quick_capture',
-                    label: '快记',
-                    icon: 'mic.badge.plus' as const,
-                    onPress: () => setQuickCaptureOpen(true),
+                    label: '1 秒闪记',
+                    icon: 'bolt.fill' as const,
+                    accent: true,
+                    onPress: () => setSparkCaptureOpen(true),
+                  },
+                  {
+                    key: 'parent_reply',
+                    label: '3 秒回家长',
+                    icon: 'bubble.left.and.text.bubble.right' as const,
+                    accent: true,
+                    onPress: () => {
+                      setParentReplyPrefill({});
+                      setParentReplyOpen(true);
+                    },
                   },
                   {
                     key: 'snap',
-                    label: '一键上传',
-                    icon: 'arrow.up.doc' as const,
+                    label: '随手拍传',
+                    icon: 'camera.viewfinder' as const,
+                    accent: false,
                     onPress: () => setQuickSnapOpen(true),
                   },
                   {
                     key: 'schedule',
                     label: '周课表',
                     icon: 'calendar' as const,
+                    accent: false,
                     onPress: () => router.push('/schedule' as Href),
                   },
-                  canManageHomeroom && wslh.linked
-                    ? {
-                        key: 'attendance',
-                        label: absentToday > 0 ? `缺勤 ${absentToday}` : '考勤点名',
-                        icon: 'checkmark.circle' as const,
-                        onPress: () => setAttendanceOpen(true),
-                      }
-                    : {
-                        key: 'question_bank',
-                        label: '公开搜题',
-                        icon: 'globe.asia.australia.fill' as const,
-                        onPress: () => router.push('/question-bank' as Href),
-                      },
                 ]
               ).map((act) => (
                 <Pressable
@@ -1398,152 +1530,98 @@ export default function HomeScreen() {
                   style={({ pressed }) => [
                     styles.quickDockBtn,
                     {
-                      backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
-                      borderColor: colors.border,
+                      backgroundColor: pressed
+                        ? colors.surfaceSoft
+                        : act.accent
+                          ? colors.accentSoft
+                          : colors.surface,
+                      borderColor: act.accent ? colors.accentBorder : colors.border,
                       borderRadius: radii.md,
                       transform: [{ scale: pressed ? 0.97 : 1 }],
                     },
                   ]}>
-                  <SymbolIcon name={act.icon} size={17} color={colors.text} weight="medium" />
+                  <SymbolIcon
+                    name={act.icon}
+                    size={17}
+                    color={act.accent ? colors.accent : colors.text}
+                    weight="medium"
+                  />
                   <Text
                     numberOfLines={1}
-                    style={[typography.caption2, { color: colors.text, fontWeight: '600' }]}>
+                    style={[
+                      typography.caption2,
+                      { color: act.accent ? colors.accent : colors.text, fontWeight: '700' },
+                    ]}>
                     {act.label}
                   </Text>
                 </Pressable>
               ))}
             </View>
 
-            {/* Compact 3-Cell RollingNumber Status Strip */}
-            <View
-              style={[
-                styles.metricCallout,
-                { backgroundColor: colors.surfaceSoft, borderRadius: radii.md },
-              ]}>
-              {wslh.linked ? (
-                <>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      triggerLightHaptic();
-                      setAttendanceOpen(true);
-                    }}
-                    style={styles.metricCell}>
-                    <RollingNumber
-                      value={absentToday}
-                      lineHeight={26}
-                      style={{
-                        ...typography.title2,
-                        color: absentToday > 0 ? colors.accent : colors.text,
-                        fontWeight: '700',
-                      }}
-                    />
-                    <Text style={[typography.caption1, { color: colors.textMuted }]}>今日缺勤</Text>
-                  </Pressable>
+            {/* #3 M144 Today's Teaching Micro-Glow Card (Positive Emotional Feedback) */}
+            <Card variant="surface" padding="md">
+              <View style={{ gap: 10 }}>
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                  }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                    <SymbolIcon name="sun.max.fill" size={15} color={colors.accent} />
+                    <Text
+                      numberOfLines={1}
+                      style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+                      今日教学微光 · {companionDigest.microGlowHeadline}
+                    </Text>
+                  </View>
+                  {companionDigest.praiseCandidate ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        triggerLightHaptic();
+                        setParentReplyPrefill({
+                          studentName: companionDigest.praiseCandidate?.name,
+                          message: `想表扬一下${companionDigest.praiseCandidate?.name}，${companionDigest.praiseCandidate?.reason}`,
+                        });
+                        setParentReplyOpen(true);
+                      }}>
+                      <Text style={[typography.caption1, { color: colors.accent, fontWeight: '700' }]}>
+                        夸给家长 →
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+                <View style={{ gap: 6 }}>
+                  {companionDigest.microGlowItems.map((it) => (
+                    <View
+                      key={it.id}
+                      style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 7 }}>
+                      <SymbolIcon name="sparkles" size={12} color={colors.accent} />
+                      <Text
+                        style={[
+                          typography.footnote,
+                          { color: colors.textMuted, flex: 1, lineHeight: 19 },
+                        ]}>
+                        {it.text}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            </Card>
 
-                  <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
+            {/* Pre-Class On-Stage Card surfaces automatically before/during class */}
+            {dayRhythm.isClassInProgress || dayRhythm.phase === 'recess' ? (
+              <PreClassOnStageCard
+                className={nextSlot?.class_name ?? undefined}
+                defaultExpanded
+                onOpenChatWithPrompt={(prompt) => openChat({ prompt })}
+              />
+            ) : null}
 
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      triggerLightHaptic();
-                      router.push('/(tabs)/tasks?tab=notices' as Href);
-                    }}
-                    style={styles.metricCell}>
-                    <RollingNumber
-                      value={followupAndRiskCount}
-                      lineHeight={26}
-                      style={{
-                        ...typography.title2,
-                        color: colors.text,
-                        fontWeight: '700',
-                      }}
-                    />
-                    <Text style={[typography.caption1, { color: colors.textMuted }]}>跟进与风险</Text>
-                  </Pressable>
-
-                  <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
-
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      triggerLightHaptic();
-                      if (pendingRemindersCount > 0) setRemindersOpen(true);
-                      else router.push('/(tabs)/tasks' as Href);
-                    }}
-                    style={styles.metricCell}>
-                    <RollingNumber
-                      value={wslhPendingConfirmCount}
-                      lineHeight={26}
-                      style={{
-                        ...typography.title2,
-                        color: colors.text,
-                        fontWeight: '700',
-                      }}
-                    />
-                    <Text style={[typography.caption1, { color: colors.textMuted }]}>待我确认</Text>
-                  </Pressable>
-                </>
-              ) : (
-                <>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      triggerLightHaptic();
-                      router.push('/(tabs)/tasks' as Href);
-                    }}
-                    style={styles.metricCell}>
-                    <RollingNumber
-                      value={pendingTasks.length}
-                      lineHeight={26}
-                      style={{ ...typography.title2, color: colors.text, fontWeight: '700' }}
-                    />
-                    <Text style={[typography.caption1, { color: colors.textMuted }]}>进行中任务</Text>
-                  </Pressable>
-
-                  <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
-
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      triggerLightHaptic();
-                      if (pendingRemindersCount > 0) setRemindersOpen(true);
-                      else router.push('/(tabs)/tasks' as Href);
-                    }}
-                    style={styles.metricCell}>
-                    <RollingNumber
-                      value={edupiAttentionCount}
-                      lineHeight={26}
-                      style={{
-                        ...typography.title2,
-                        color: colors.text,
-                        fontWeight: '700',
-                      }}
-                    />
-                    <Text style={[typography.caption1, { color: colors.textMuted }]}>待我确认</Text>
-                  </Pressable>
-
-                  <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
-
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      triggerLightHaptic();
-                      router.push('/schedule' as Href);
-                    }}
-                    style={styles.metricCell}>
-                    <RollingNumber
-                      value={todayTimetable.length}
-                      lineHeight={26}
-                      style={{ ...typography.title2, color: colors.text, fontWeight: '700' }}
-                    />
-                    <Text style={[typography.caption1, { color: colors.textMuted }]}>今日课节</Text>
-                  </Pressable>
-                </>
-              )}
-            </View>
-
-            {/* Unified Local-First Offline Outbox & Homeroom Queue Auto-Sync Banner */}
+            {/* Unified Local-First Offline Outbox Auto-Sync Banner (always visible when unsynced) */}
             {totalOfflinePending > 0 ? (
               <Card variant="tinted">
                 <View style={styles.offlineBanner}>
@@ -1587,135 +1665,353 @@ export default function HomeScreen() {
               </Card>
             ) : null}
 
-            {/* L4 Proactive Copilot Pulse */}
-            <ProactivePulseSection
-              items={pulseItems}
-              surfacedInsights={l4CockpitQuery.data?.surfaced_insights ?? []}
-              budgetSummary={l4CockpitQuery.data?.budget_summary ?? null}
-              enabled={l4EffectiveEnabled}
-              refreshing={serverScanning || generateHeartbeatMutation.isPending}
-              wslhLinked={wslh.linked}
-              onRefreshPulse={() => void handleRefreshPulse()}
-              onOpenSettings={() => setProactiveSettingsOpen(true)}
-              onAction={handlePulseAction}
-              onSnooze={handlePulseSnooze}
-              onDismiss={handlePulseDismiss}
-              onInsightFeedback={handleInsightFeedback}
-            />
+            {onboardingLoaded && !onboardingState.checklistDismissed ? (
+              <GettingStartedCard
+                progress={onboardingProgress}
+                onDismiss={handleDismissGettingStarted}
+                onOpenTutorial={() => setOnboardingWelcomeOpen(true)}
+                onOpenAiConfig={() => setAiConfigOpen(true)}
+                onOpenSchedule={() => router.push('/schedule' as Href)}
+                onOpenClasses={() => router.push('/(tabs)/classes' as Href)}
+                onOpenChat={() => openChat()}
+              />
+            ) : null}
 
-            {/* Current Focus Strip (Deduplicated: skips nextSlot when top Rhythm Card already displays it) */}
-            {((nextSlot && dayRhythm.phase === 'evening') ||
-              nextCal ||
-              reviewTasks.length > 0 ||
-              Boolean(pendingNoticeCollection) ||
-              careRadarFlaggedCount > 0 ||
-              (wslh.linked && (absentToday > 0 || urgentRisks.length > 0))) ? (
-              <View style={{ gap: spacing.xs }}>
-                <SectionHeader title="当前焦点" />
-                <GroupedList variant="flat">
-                  {pendingNoticeCollection ? (
-                    <Row
-                      title={`通知清点：${pendingNoticeCollection.checklist.title}`}
-                      subtitle={`${pendingNoticeCollection.checklist.class_name} · 还有 ${pendingNoticeCollection.pending} 人未交`}
-                      icon="checklist"
-                      iconTone="accent"
-                      trailing={<Pill label={`未交 ${pendingNoticeCollection.pending}`} tone="accent" />}
-                      chevron
-                      onPress={() => setNoticeColOpen(true)}
+            {/* #4 Low-Frequency Admin & L5 Morning Desk — Calmly Tucked Behind Collapsible Drawer */}
+            <View style={{ gap: spacing.sm }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={adminDeskExpanded ? '收起今日事务与晨桌' : '展开今日事务与晨桌'}
+                onPress={() => {
+                  triggerLightHaptic();
+                  setAdminDeskExpanded((v) => !v);
+                }}
+                style={({ pressed }) => [
+                  styles.adminDrawerToggle,
+                  {
+                    backgroundColor: pressed ? colors.surfaceSoft : colors.surface,
+                    borderColor: colors.border,
+                    borderRadius: radii.md,
+                  },
+                ]}>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <SymbolIcon name="tray.full" size={14} color={colors.textMuted} />
+                    <Text style={[typography.subheadline, { color: colors.text, fontWeight: '600' }]}>
+                      今日事务与晨桌
+                    </Text>
+                    {companionDigest.adminBadgeCount > 0 ? (
+                      <Pill label={`${companionDigest.adminBadgeCount} 项`} tone="neutral" size="sm" />
+                    ) : null}
+                  </View>
+                  <Text numberOfLines={1} style={[typography.caption1, { color: colors.textMuted }]}>
+                    {companionDigest.adminSummaryLabel}
+                  </Text>
+                </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                  <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                    {adminDeskExpanded ? '收起' : '展开'}
+                  </Text>
+                  <SymbolIcon
+                    name={adminDeskExpanded ? 'chevron.up' : 'chevron.down'}
+                    size={12}
+                    color={colors.accent}
+                  />
+                </View>
+              </Pressable>
+
+              {adminDeskExpanded ? (
+                <View style={{ gap: spacing.md }}>
+                  <L5MorningDeskSection
+                    workspaceId={workspaceId}
+                    brief={l5DeskQuery.data?.brief ?? null}
+                    settings={l5DeskQuery.data?.settings ?? null}
+                    sourceHealth={l5DeskQuery.data?.source_health ?? null}
+                    pendingSignalCount={l5PendingCount}
+                    pendingSignals={l5DeskQuery.data?.pending_signals ?? []}
+                    loading={l5DeskQuery.isLoading}
+                    onOpenZhixue={() => router.push('/zhixue' as Href)}
+                    onRefresh={async () => {
+                      await Promise.all([l5DeskQuery.refetch(), artifactsQuery.refetch(), query.refetch()]);
+                    }}
+                    onOpenChatWithPrompt={(prompt) => openChat({ prompt })}
+                  />
+                  <WeeklyDigestWeekendBanner
+                    workspaceId={workspaceId}
+                    onOpen={() => setWeeklyDigestOpen(true)}
+                  />
+                  {!(dayRhythm.isClassInProgress || dayRhythm.phase === 'recess') ? (
+                    <PreClassOnStageCard
+                      className={nextSlot?.class_name ?? undefined}
+                      defaultExpanded={false}
+                      onOpenChatWithPrompt={(prompt) => openChat({ prompt })}
                     />
                   ) : null}
 
-                  {careRadarFlaggedCount > 0 ? (
-                    <Row
-                      title={`跨源关心雷达：${careRadarFlaggedCount} 位学生建议了解`}
-                      subtitle="近 14 天命中 2 类以上独立来源异动，点击查看并跟进"
-                      icon="heart.text.square"
-                      iconTone="accent"
-                      trailing={<Pill label="多维关注" tone="warning" />}
-                      chevron
-                      onPress={() => setCareRadarOpen(true)}
-                    />
-                  ) : null}
+                  {/* Compact 3-Cell RollingNumber Status Strip */}
+                  <View
+                    style={[
+                      styles.metricCallout,
+                      { backgroundColor: colors.surfaceSoft, borderRadius: radii.md },
+                    ]}>
+                    {wslh.linked ? (
+                      <>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            triggerLightHaptic();
+                            setAttendanceOpen(true);
+                          }}
+                          style={styles.metricCell}>
+                          <RollingNumber
+                            value={absentToday}
+                            lineHeight={26}
+                            style={{
+                              ...typography.title2,
+                              color: absentToday > 0 ? colors.accent : colors.text,
+                              fontWeight: '700',
+                            }}
+                          />
+                          <Text style={[typography.caption1, { color: colors.textMuted }]}>今日缺勤</Text>
+                        </Pressable>
 
-                  {wslh.linked && absentToday > 0 ? (
-                    <Row
-                      title={`今日有 ${absentToday} 名学生缺勤`}
-                      subtitle="点击进入考勤点名核对请假或补登备注"
-                      icon="person.crop.circle.badge.exclamationmark"
-                      iconTone="accent"
-                      trailing={<Pill label="考勤异常" tone="accent" />}
-                      chevron
-                      onPress={() => setAttendanceOpen(true)}
-                    />
-                  ) : null}
+                        <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
 
-                  {wslh.linked
-                    ? urgentRisks.slice(0, 2).map((risk) => {
-                        const rid = risk.id || risk._id || '';
-                        return (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            triggerLightHaptic();
+                            router.push('/(tabs)/tasks?tab=notices' as Href);
+                          }}
+                          style={styles.metricCell}>
+                          <RollingNumber
+                            value={followupAndRiskCount}
+                            lineHeight={26}
+                            style={{
+                              ...typography.title2,
+                              color: colors.text,
+                              fontWeight: '700',
+                            }}
+                          />
+                          <Text style={[typography.caption1, { color: colors.textMuted }]}>跟进与风险</Text>
+                        </Pressable>
+
+                        <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
+
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            triggerLightHaptic();
+                            if (pendingRemindersCount > 0) setRemindersOpen(true);
+                            else router.push('/(tabs)/tasks' as Href);
+                          }}
+                          style={styles.metricCell}>
+                          <RollingNumber
+                            value={wslhPendingConfirmCount}
+                            lineHeight={26}
+                            style={{
+                              ...typography.title2,
+                              color: colors.text,
+                              fontWeight: '700',
+                            }}
+                          />
+                          <Text style={[typography.caption1, { color: colors.textMuted }]}>待我确认</Text>
+                        </Pressable>
+                      </>
+                    ) : (
+                      <>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            triggerLightHaptic();
+                            router.push('/(tabs)/tasks' as Href);
+                          }}
+                          style={styles.metricCell}>
+                          <RollingNumber
+                            value={pendingTasks.length}
+                            lineHeight={26}
+                            style={{ ...typography.title2, color: colors.text, fontWeight: '700' }}
+                          />
+                          <Text style={[typography.caption1, { color: colors.textMuted }]}>进行中任务</Text>
+                        </Pressable>
+
+                        <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
+
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            triggerLightHaptic();
+                            if (pendingRemindersCount > 0) setRemindersOpen(true);
+                            else router.push('/(tabs)/tasks' as Href);
+                          }}
+                          style={styles.metricCell}>
+                          <RollingNumber
+                            value={edupiAttentionCount}
+                            lineHeight={26}
+                            style={{
+                              ...typography.title2,
+                              color: colors.text,
+                              fontWeight: '700',
+                            }}
+                          />
+                          <Text style={[typography.caption1, { color: colors.textMuted }]}>待我确认</Text>
+                        </Pressable>
+
+                        <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
+
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            triggerLightHaptic();
+                            router.push('/schedule' as Href);
+                          }}
+                          style={styles.metricCell}>
+                          <RollingNumber
+                            value={todayTimetable.length}
+                            lineHeight={26}
+                            style={{ ...typography.title2, color: colors.text, fontWeight: '700' }}
+                          />
+                          <Text style={[typography.caption1, { color: colors.textMuted }]}>今日课节</Text>
+                        </Pressable>
+                      </>
+                    )}
+                  </View>
+
+                  {/* L4 Proactive Copilot Pulse (with 7-day Category Mute) */}
+                  <ProactivePulseSection
+                    items={visiblePulseItems}
+                    surfacedInsights={l4CockpitQuery.data?.surfaced_insights ?? []}
+                    budgetSummary={l4CockpitQuery.data?.budget_summary ?? null}
+                    enabled={l4EffectiveEnabled}
+                    refreshing={serverScanning || generateHeartbeatMutation.isPending}
+                    wslhLinked={wslh.linked}
+                    onRefreshPulse={() => void handleRefreshPulse()}
+                    onOpenSettings={() => setProactiveSettingsOpen(true)}
+                    onAction={handlePulseAction}
+                    onSnooze={handlePulseSnooze}
+                    onDismiss={handlePulseDismiss}
+                    onMuteCategory={handleMutePulseCategory}
+                    mutedRulesCount={activeMutedPulseRules.length}
+                    onClearMutedRules={handleClearMutedPulseRules}
+                    onInsightFeedback={handleInsightFeedback}
+                  />
+
+                  {/* Current Focus Strip */}
+                  {((nextSlot && dayRhythm.phase === 'evening') ||
+                    nextCal ||
+                    reviewTasks.length > 0 ||
+                    Boolean(pendingNoticeCollection) ||
+                    careRadarFlaggedCount > 0 ||
+                    (wslh.linked && (absentToday > 0 || urgentRisks.length > 0))) ? (
+                    <View style={{ gap: spacing.xs }}>
+                      <SectionHeader title="当前焦点" />
+                      <GroupedList variant="flat">
+                        {pendingNoticeCollection ? (
                           <Row
-                            key={rid}
-                            title={`${risk.studentName} · ${risk.title}`}
-                            subtitle={risk.reason || '风险台账待跟进'}
-                            subtitleLines={1}
-                            icon="exclamationmark.shield"
+                            title={`通知清点：${pendingNoticeCollection.checklist.title}`}
+                            subtitle={`${pendingNoticeCollection.checklist.class_name} · 还有 ${pendingNoticeCollection.pending} 人未交`}
+                            icon="checklist"
                             iconTone="accent"
+                            trailing={<Pill label={`未交 ${pendingNoticeCollection.pending}`} tone="accent" />}
+                            chevron
+                            onPress={() => setNoticeColOpen(true)}
+                          />
+                        ) : null}
+
+                        {careRadarFlaggedCount > 0 ? (
+                          <Row
+                            title={`跨源关心雷达：${careRadarFlaggedCount} 位学生建议了解`}
+                            subtitle="近 14 天命中 2 类以上独立来源异动，点击查看并跟进"
+                            icon="heart.text.square"
+                            iconTone="accent"
+                            trailing={<Pill label="多维关注" tone="warning" />}
+                            chevron
+                            onPress={() => setCareRadarOpen(true)}
+                          />
+                        ) : null}
+
+                        {wslh.linked && absentToday > 0 ? (
+                          <Row
+                            title={`今日有 ${absentToday} 名学生缺勤`}
+                            subtitle="点击进入考勤点名核对请假或补登备注"
+                            icon="person.crop.circle.badge.exclamationmark"
+                            iconTone="accent"
+                            trailing={<Pill label="考勤异常" tone="accent" />}
+                            chevron
+                            onPress={() => setAttendanceOpen(true)}
+                          />
+                        ) : null}
+
+                        {wslh.linked
+                          ? urgentRisks.slice(0, 2).map((risk) => {
+                              const rid = risk.id || risk._id || '';
+                              return (
+                                <Row
+                                  key={rid}
+                                  title={`${risk.studentName} · ${risk.title}`}
+                                  subtitle={risk.reason || '风险台账待跟进'}
+                                  subtitleLines={1}
+                                  icon="exclamationmark.shield"
+                                  iconTone="accent"
+                                  trailing={
+                                    <Pill
+                                      label={risk.level === 'urgent' ? '紧急风险' : '重点关注'}
+                                      tone="accent"
+                                    />
+                                  }
+                                  chevron
+                                  onPress={() => setSelectedRiskId(rid)}
+                                />
+                              );
+                            })
+                          : null}
+
+                        {nextSlot && dayRhythm.phase === 'evening' ? (
+                          <Row
+                            title={`${nextSlot.subject || '课程'}${nextSlot.class_name ? ` · ${nextSlot.class_name}` : ''}`}
+                            subtitle={nextSlot.notes || '点击前往日程查看本周完整课表'}
+                            icon="calendar.badge.clock"
                             trailing={
-                              <Pill
-                                label={risk.level === 'urgent' ? '紧急风险' : '重点关注'}
-                                tone="accent"
-                              />
+                              <Pill label={formatPeriodLabel(nextSlot.period) || '今日'} tone="neutral" />
                             }
                             chevron
-                            onPress={() => setSelectedRiskId(rid)}
+                            onPress={() => router.push('/schedule' as Href)}
                           />
-                        );
-                      })
-                    : null}
+                        ) : nextCal ? (
+                          <Row
+                            title={nextCal.name}
+                            subtitle={nextCal.notes || '即将到来的校历节点'}
+                            icon="calendar"
+                            trailing={
+                              nextCal.date ? (
+                                <Pill label={formatShortDate(nextCal.date)} tone="neutral" />
+                              ) : null
+                            }
+                            chevron
+                            onPress={() => router.push('/schedule' as Href)}
+                          />
+                        ) : null}
 
-                  {nextSlot && dayRhythm.phase === 'evening' ? (
-                    <Row
-                      title={`${nextSlot.subject || '课程'}${nextSlot.class_name ? ` · ${nextSlot.class_name}` : ''}`}
-                      subtitle={nextSlot.notes || '点击前往日程查看本周完整课表'}
-                      icon="calendar.badge.clock"
-                      trailing={
-                        <Pill label={formatPeriodLabel(nextSlot.period) || '今日'} tone="neutral" />
-                      }
-                      chevron
-                      onPress={() => router.push('/schedule' as Href)}
-                    />
-                  ) : nextCal ? (
-                    <Row
-                      title={nextCal.name}
-                      subtitle={nextCal.notes || '即将到来的校历节点'}
-                      icon="calendar"
-                      trailing={
-                        nextCal.date ? (
-                          <Pill label={formatShortDate(nextCal.date)} tone="neutral" />
-                        ) : null
-                      }
-                      chevron
-                      onPress={() => router.push('/schedule' as Href)}
-                    />
+                        {reviewTasks.slice(0, 2).map((task) => (
+                          <Row
+                            key={task.task_id}
+                            title={task.title}
+                            subtitle={
+                              task.note || (task.due_date ? `${formatShortDate(task.due_date)} 截止` : '待确认')
+                            }
+                            icon="checkmark.shield"
+                            iconTone="neutral"
+                            trailing={<Pill label="待确认" tone="neutral" />}
+                            chevron
+                            onPress={() => setSelectedTaskId(task.task_id)}
+                          />
+                        ))}
+                      </GroupedList>
+                    </View>
                   ) : null}
-
-                  {reviewTasks.slice(0, 2).map((task) => (
-                    <Row
-                      key={task.task_id}
-                      title={task.title}
-                      subtitle={
-                        task.note || (task.due_date ? `${formatShortDate(task.due_date)} 截止` : '待确认')
-                      }
-                      icon="checkmark.shield"
-                      iconTone="neutral"
-                      trailing={<Pill label="待确认" tone="neutral" />}
-                      chevron
-                      onPress={() => setSelectedTaskId(task.task_id)}
-                    />
-                  ))}
-                </GroupedList>
-              </View>
-            ) : null}
+                </View>
+              ) : null}
+            </View>
 
             {/* Recent Generated Binary Files — 1-Tap QuickLook Preview & WeChat Forward Right on Home */}
             {recentGeneratedFiles.length > 0 ? (
@@ -1787,6 +2083,29 @@ export default function HomeScreen() {
       </Screen>
 
       <AccountSheet visible={accountOpen} onClose={() => setAccountOpen(false)} />
+      <OneSecondSparkCaptureSheet
+        visible={sparkCaptureOpen}
+        workspaceId={workspaceId}
+        defaultClassName={companionClassName || null}
+        onClose={() => setSparkCaptureOpen(false)}
+        onCommitted={async () => {
+          await Promise.all([query.refetch(), l5DeskQuery.refetch()]);
+        }}
+        onOpenParentReply={(prefillText) => {
+          setParentReplyPrefill({ message: prefillText });
+          setParentReplyOpen(true);
+        }}
+      />
+      <ParentReplyMagicSheet
+        visible={parentReplyOpen}
+        workspaceId={workspaceId}
+        students={students}
+        defaultClassName={companionClassName || null}
+        initialMessage={parentReplyPrefill.message}
+        initialStudentName={parentReplyPrefill.studentName}
+        onClose={() => setParentReplyOpen(false)}
+        onOpenChatWithPrompt={(prompt) => openChat({ prompt })}
+      />
       <WslhConnectSheet visible={wslhConnectOpen} onClose={() => setWslhConnectOpen(false)} />
       <ReminderInboxSheet visible={remindersOpen} onClose={() => setRemindersOpen(false)} />
       <QuickBatchIntakeSheet
@@ -2422,5 +2741,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+  },
+  adminDrawerToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderWidth: StyleSheet.hairlineWidth,
   },
 });
