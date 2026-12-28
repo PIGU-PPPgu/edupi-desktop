@@ -174,6 +174,12 @@ export interface EduPiWidgetClassItem {
   title: string;
   subtitle?: string;
   status?: 'done' | 'current' | 'upcoming';
+  startMin?: number;
+  endMin?: number;
+  className?: string;
+  subject?: string;
+  recordUrl?: string;
+  podiumUrl?: string;
 }
 
 export interface EduPiWidgetTaskItem {
@@ -184,6 +190,7 @@ export interface EduPiWidgetTaskItem {
 
 export interface EduPiWidgetSnapshot {
   updatedAt: string;
+  snapshotDateIso?: string;
   phaseLabel: string;
   className: string;
   nextClassTitle: string;

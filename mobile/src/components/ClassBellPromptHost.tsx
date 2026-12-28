@@ -16,6 +16,7 @@ import {
 } from 'edupi-duplex-audio';
 import { fetchTempScheduleOverrides } from '@/api/l4AndSpace';
 import {
+  consumePendingManualBellPrompt,
   getDismissedBellKeysSync,
   markBellSlotDismissed,
   readDismissedBellKeys,
@@ -137,13 +138,26 @@ export function ClassBellPromptHost() {
   }, [checkBellWindow]);
 
   useEffect(() => {
-    const unsubManual = subscribeManualBellPrompt((match) => {
+    const showManual = (match: ActiveBellPromptMatch) => {
+      const monitor = getClassroomLiveMonitorState();
+      if (monitor?.running) return;
       shownKeyRef.current = match.slotKey;
       triggerSuccessHaptic();
       pushLockScreenBellCard(match);
       setActivePrompt(match);
-    });
-    return unsubManual;
+    };
+
+    const unsubManual = subscribeManualBellPrompt(showManual);
+    // Drain any bell notification tap that fired during cold-start before mount
+    const pending = consumePendingManualBellPrompt();
+    let coldTimer: ReturnType<typeof setTimeout> | null = null;
+    if (pending) {
+      coldTimer = setTimeout(() => showManual(pending), 420);
+    }
+    return () => {
+      unsubManual();
+      if (coldTimer) clearTimeout(coldTimer);
+    };
   }, [pushLockScreenBellCard]);
 
   useEffect(() => {

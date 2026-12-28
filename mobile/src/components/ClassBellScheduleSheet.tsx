@@ -5,11 +5,13 @@
 //   - Apply school bell presets or fine-tune every period's exact HH:MM bell time (e.g. 10:50)
 //   - Run an instant 3-second simulated 10:50 class bell test (modal + Lock Screen card + iOS push)
 
-import React, { useState } from 'react';
-import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Linking, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
+import { getLiveActivityStatus } from 'edupi-duplex-audio';
 import {
   applyBellPreset,
+  buildUpcomingClassBellNotifications,
   CLASS_BELL_PRESETS,
   type ClassBellSettings,
   formatMinutesHHMM,
@@ -20,7 +22,13 @@ import {
   triggerManualClassBellPrompt,
   useClassBellSettings,
 } from '@/state/classBellStore';
-import { sendTestClassBellNotification } from '@/utils/notifications';
+import { useDashboardData } from '@/state/queries';
+import {
+  ensureNotificationSetup,
+  getNotificationDiagnostics,
+  type NotificationPermissionState,
+  sendTestClassBellNotification,
+} from '@/utils/notifications';
 import { useSession } from '@/state/session';
 import { useTheme } from '@/theme';
 import {
@@ -62,11 +70,66 @@ export function ClassBellScheduleSheet({
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const { workspaceId } = useSession();
+  const { timetable } = useDashboardData();
   const { settings, updateSettings } = useClassBellSettings();
 
   const [editingPeriod, setEditingPeriod] = useState<number | null>(null);
   const [timeDraft, setTimeDraft] = useState('');
   const [simulatingNotif, setSimulatingNotif] = useState(false);
+  const [notifPerm, setNotifPerm] = useState<NotificationPermissionState>('undetermined');
+  const [liveActivityOn, setLiveActivityOn] = useState<boolean>(true);
+  const [previewAnchorMs, setPreviewAnchorMs] = useState<number>(0);
+
+  const refreshDeviceChecks = useCallback(() => {
+    setPreviewAnchorMs(Date.now());
+    void getNotificationDiagnostics().then((diag) => {
+      setNotifPerm(diag.permissionStatus);
+    });
+    const la = getLiveActivityStatus();
+    setLiveActivityOn(Boolean(la.ok && la.enabled !== false));
+  }, []);
+
+  useEffect(() => {
+    if (!visible) return;
+    const t = setTimeout(refreshDeviceChecks, 0);
+    return () => clearTimeout(t);
+  }, [refreshDeviceChecks, visible]);
+
+  const nextScheduledPreview = useMemo(() => {
+    if (!settings.bellReminderEnabled || timetable.length === 0 || previewAnchorMs <= 0) {
+      return null;
+    }
+    const planned = buildUpcomingClassBellNotifications({
+      nowMs: previewAnchorMs,
+      timetable,
+      settings,
+      horizonHours: 96,
+      maxItems: 2,
+    });
+    if (planned.length === 0) return null;
+    const first = planned[0];
+    const d = new Date(first.fireAtMs + 8 * 3_600_000);
+    const mm = d.getUTCMonth() + 1;
+    const dd = d.getUTCDate();
+    const hh = String(d.getUTCHours()).padStart(2, '0');
+    const min = String(d.getUTCMinutes()).padStart(2, '0');
+    return `${mm}月${dd}日 ${hh}:${min} · ${first.title}`;
+  }, [previewAnchorMs, settings, timetable]);
+
+  const handleEnablePermissions = async () => {
+    if (notifPerm === 'denied') {
+      void Linking.openSettings();
+      return;
+    }
+    const nextPerm = await ensureNotificationSetup(workspaceId, { prompt: true });
+    setNotifPerm(nextPerm);
+    if (nextPerm === 'granted') {
+      triggerSuccessHaptic();
+      showToast('系统通知已开启，准点上课提醒将自动生效', 'success');
+    } else {
+      void Linking.openSettings();
+    }
+  };
 
   const commit = (updater: (prev: ClassBellSettings) => ClassBellSettings) => {
     const next = updater(settings);
@@ -141,6 +204,63 @@ export function ClassBellScheduleSheet({
       title="作息铃声与准点上课提醒"
       subtitle="按学校真实铃声精确提醒上课、弹框询问课堂记录并同步锁屏组件">
       <View style={{ gap: spacing.sm + 4, paddingBottom: spacing.md }}>
+        {/* M155: Real-Device Permission & Next Bell Live Self-Check */}
+        <Card variant="soft" padding="md" style={{ gap: 8 }}>
+          <View style={styles.switchRow}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <SymbolIcon name="checkmark.shield.fill" size={15} color={colors.accent} />
+              <Text style={[typography.footnote, { color: colors.text, fontWeight: '700' }]}>
+                真机响铃状态自检
+              </Text>
+            </View>
+            <Pill
+              label={
+                notifPerm === 'granted' && liveActivityOn && timetable.length > 0
+                  ? '全部就绪'
+                  : '有待开启项'
+              }
+              tone={
+                notifPerm === 'granted' && liveActivityOn && timetable.length > 0
+                  ? 'success'
+                  : 'warning'
+              }
+            />
+          </View>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            <Pill
+              label={notifPerm === 'granted' ? '通知权限：已开' : '通知权限：未开'}
+              tone={notifPerm === 'granted' ? 'success' : 'danger'}
+            />
+            <Pill
+              label={liveActivityOn ? '锁屏实时活动：已开' : '锁屏实时活动：未开'}
+              tone={liveActivityOn ? 'success' : 'warning'}
+            />
+            <Pill
+              label={timetable.length > 0 ? `已导入 ${timetable.length} 节课` : '周课表为空'}
+              tone={timetable.length > 0 ? 'neutral' : 'warning'}
+            />
+          </View>
+          {nextScheduledPreview ? (
+            <Text style={[typography.caption1, { color: colors.textMuted }]}>
+              下一次提醒：{nextScheduledPreview}
+            </Text>
+          ) : timetable.length === 0 ? (
+            <Text style={[typography.caption1, { color: colors.textMuted }]}>
+              你的周课表暂为空，请先在「周课表」导入或添加课节，准点上课提醒才会按课表触发。
+            </Text>
+          ) : null}
+          {notifPerm !== 'granted' || !liveActivityOn ? (
+            <Button
+              title={notifPerm !== 'granted' ? '一键开启系统通知权限' : '去系统设置开启「实时活动」'}
+              variant="secondary"
+              size="sm"
+              icon="gearshape.fill"
+              fullWidth
+              onPress={() => void handleEnablePermissions()}
+            />
+          ) : null}
+        </Card>
+
         {/* Master switches */}
         <Card variant="surface" padding="md" style={{ gap: 12 }}>
           <View style={styles.switchRow}>

@@ -13,6 +13,13 @@ struct EduPiWidgetClassItem: Codable, Hashable {
   let title: String
   let subtitle: String?
   let status: String? // "done" | "current" | "upcoming"
+  // M155: Wall-clock fields so Lock Screen widgets auto-advance all day without opening app
+  let startMin: Int?
+  let endMin: Int?
+  let className: String?
+  let subject: String?
+  let recordUrl: String?
+  let podiumUrl: String?
 }
 
 struct EduPiWidgetTaskItem: Codable, Hashable {
@@ -23,6 +30,7 @@ struct EduPiWidgetTaskItem: Codable, Hashable {
 
 struct EduPiWidgetSnapshot: Codable {
   let updatedAt: String?
+  let snapshotDateIso: String?
   let phaseLabel: String?
   let className: String?
   let nextClassTitle: String?
@@ -70,6 +78,7 @@ struct EduPiEntry: TimelineEntry {
 private func loadEduPiSnapshot() -> EduPiWidgetSnapshot {
   let fallback = EduPiWidgetSnapshot(
     updatedAt: nil,
+    snapshotDateIso: nil,
     phaseLabel: "今日节奏",
     className: "EduPi 教学空间",
     nextClassTitle: "打开 EduPi 查看课表",
@@ -118,6 +127,103 @@ private func loadEduPiSnapshot() -> EduPiWidgetSnapshot {
   return decoded
 }
 
+private func edupiCurrentBeijingDateIso(for date: Date) -> String {
+  var cal = Calendar(identifier: .gregorian)
+  cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600) ?? .current
+  let c = cal.dateComponents([.year, .month, .day], from: date)
+  return String(format: "%04d-%02d-%02d", c.year ?? 2026, c.month ?? 1, c.day ?? 1)
+}
+
+private func edupiBeijingMinutesOfDay(for date: Date) -> Int {
+  var cal = Calendar(identifier: .gregorian)
+  cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600) ?? .current
+  let c = cal.dateComponents([.hour, .minute], from: date)
+  return (c.hour ?? 0) * 60 + (c.minute ?? 0)
+}
+
+private func edupiDateAtBeijingMinutes(baseDate: Date, minutesOfDay: Int) -> Date? {
+  var cal = Calendar(identifier: .gregorian)
+  cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600) ?? .current
+  var comps = cal.dateComponents([.year, .month, .day], from: baseDate)
+  comps.hour = minutesOfDay / 60
+  comps.minute = minutesOfDay % 60
+  comps.second = 5
+  return cal.date(from: comps)
+}
+
+private func edupiResolveLiveClass(
+  snapshot: EduPiWidgetSnapshot,
+  at date: Date
+) -> (time: String, title: String, sub: String, recordUrl: URL, podiumUrl: URL) {
+  let fallbackRecord = snapshot.classroomRecordUrl.flatMap(URL.init(string:))
+    ?? URL(string: "edupi://classroom-live?autoStart=1")!
+  let fallbackPodium = snapshot.podiumRemoteUrl.flatMap(URL.init(string:))
+    ?? URL(string: "edupi://podium-remote")!
+
+  let todayIso = edupiCurrentBeijingDateIso(for: date)
+  let snapshotFresh = snapshot.snapshotDateIso == nil || snapshot.snapshotDateIso == todayIso
+  let nowMins = edupiBeijingMinutesOfDay(for: date)
+
+  if snapshotFresh, let classes = snapshot.todayClasses, !classes.isEmpty {
+    let timed = classes
+      .filter { $0.startMin != nil }
+      .sorted { ($0.startMin ?? 9999) < ($1.startMin ?? 9999) }
+
+    if let active = timed.first(where: { ($0.endMin ?? (($0.startMin ?? 0) + 45)) >= nowMins }) {
+      let startM = active.startMin ?? 0
+      let endM = active.endMin ?? (startM + 45)
+      let room = active.className?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let subj = active.subject?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let label: String
+      if !room.isEmpty && !subj.isEmpty {
+        label = "\(room) · \(subj)"
+      } else {
+        label = active.title
+      }
+      let diff = startM - nowMins
+      let sub: String
+      if diff <= 0 && nowMins <= endM {
+        sub = "正在上课 · 轻点立即息屏记录"
+      } else if diff > 0 && diff <= 60 {
+        sub = "\(diff) 分钟后上课 · 轻点做好准备"
+      } else {
+        sub = "轻点立即开始息屏课堂记录"
+      }
+      let recUrl = active.recordUrl.flatMap(URL.init(string:)) ?? fallbackRecord
+      let podUrl = active.podiumUrl.flatMap(URL.init(string:)) ?? fallbackPodium
+      return (active.time, label, sub, recUrl, podUrl)
+    }
+
+    if !timed.isEmpty {
+      return (
+        "已结束",
+        "今日课程已完成",
+        "轻点仍可随时补录或进讲台",
+        URL(string: "edupi://classroom-live?autoStart=1")!,
+        fallbackPodium
+      )
+    }
+  }
+
+  let room = snapshot.nextClassRoomOrClass?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+  let subj = snapshot.nextClassSubject?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+  let fallbackTitle: String
+  if !snapshotFresh {
+    fallbackTitle = "打开 EduPi 同步今日课表"
+  } else if !room.isEmpty && !subj.isEmpty {
+    fallbackTitle = "\(room) · \(subj)"
+  } else if let t = snapshot.nextClassTitle, !t.isEmpty {
+    fallbackTitle = t
+  } else {
+    fallbackTitle = "一键课堂实录"
+  }
+  let timeBadge = snapshotFresh && (snapshot.nextClassTime?.isEmpty == false)
+    ? (snapshot.nextClassTime ?? "随时")
+    : "随时"
+  let sub = snapshotFresh ? (snapshot.nextClassSub ?? "轻点立即开始息屏课堂记录") : "轻点同步最新课表与铃声"
+  return (timeBadge, fallbackTitle, sub, fallbackRecord, fallbackPodium)
+}
+
 struct EduPiProvider: TimelineProvider {
   func placeholder(in context: Context) -> EduPiEntry {
     EduPiEntry(date: Date(), snapshot: loadEduPiSnapshot())
@@ -129,9 +235,40 @@ struct EduPiProvider: TimelineProvider {
 
   func getTimeline(in context: Context, completion: @escaping (Timeline<EduPiEntry>) -> Void) {
     let now = Date()
-    let entry = EduPiEntry(date: now, snapshot: loadEduPiSnapshot())
-    let nextRefresh = Calendar.current.date(byAdding: .minute, value: 15, to: now) ?? now.addingTimeInterval(900)
-    completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+    let snap = loadEduPiSnapshot()
+    var dates: [Date] = [now]
+
+    // Pre-schedule exact Lock Screen widget refresh entries at every class start/end transition today
+    let todayIso = edupiCurrentBeijingDateIso(for: now)
+    if snap.snapshotDateIso == nil || snap.snapshotDateIso == todayIso,
+       let classes = snap.todayClasses {
+      var minuteMarks = Set<Int>()
+      for cls in classes {
+        if let s = cls.startMin {
+          if s >= 5 { minuteMarks.insert(s - 5) }
+          minuteMarks.insert(s)
+          minuteMarks.insert(cls.endMin ?? (s + 45))
+        }
+      }
+      for m in minuteMarks.sorted() {
+        if let d = edupiDateAtBeijingMinutes(baseDate: now, minutesOfDay: m),
+           d > now.addingTimeInterval(15) {
+          dates.append(d)
+        }
+      }
+    }
+
+    // Also add periodic 20-minute refreshes for the next 2 hours so countdowns stay fresh
+    for step in 1...6 {
+      dates.append(now.addingTimeInterval(TimeInterval(step * 20 * 60)))
+    }
+
+    let sortedUnique = dates.sorted().reduce(into: [Date]()) { acc, d in
+      if let last = acc.last, d.timeIntervalSince(last) < 30 { return }
+      acc.append(d)
+    }
+    let entries = sortedUnique.prefix(24).map { EduPiEntry(date: $0, snapshot: snap) }
+    completion(Timeline(entries: entries, policy: .atEnd))
   }
 }
 
@@ -1026,33 +1163,17 @@ struct EduPiClassroomLockWidgetView: View {
   @Environment(\.colorScheme) var scheme
   let entry: EduPiEntry
 
-  private var recordUrl: URL {
-    if let raw = entry.snapshot.classroomRecordUrl, let u = URL(string: raw) {
-      return u
-    }
-    return URL(string: "edupi://classroom-live?autoStart=1")!
-  }
-
   private var isRecording: Bool {
     entry.snapshot.isClassroomRecording == true
-  }
-
-  private var timeBadge: String {
-    if let t = entry.snapshot.nextClassTime, !t.isEmpty { return t }
-    return "随时"
-  }
-
-  private var classTitle: String {
-    let room = entry.snapshot.nextClassRoomOrClass?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    let subj = entry.snapshot.nextClassSubject?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    if !room.isEmpty && !subj.isEmpty { return "\(room) · \(subj)" }
-    if let t = entry.snapshot.nextClassTitle, !t.isEmpty { return t }
-    return "一键课堂实录"
   }
 
   var body: some View {
     let theme = EduPiWidgetTheme(scheme: scheme)
     let crimson = Color(red: 0.92, green: 0.25, blue: 0.24)
+    let live = edupiResolveLiveClass(snapshot: entry.snapshot, at: entry.date)
+    let recordUrl = live.recordUrl
+    let timeBadge = live.time
+    let classTitle = live.title
 
     switch family {
     case .accessoryCircular:
@@ -1092,7 +1213,7 @@ struct EduPiClassroomLockWidgetView: View {
         Text(classTitle)
           .font(.system(size: 13.5, weight: .bold))
           .lineLimit(1)
-        Text(isRecording ? "点此返回实录与一键打点" : "轻点立即开始息屏课堂记录")
+        Text(isRecording ? "点此返回实录与一键打点" : live.sub)
           .font(.system(size: 10.5))
           .foregroundStyle(.secondary)
           .lineLimit(1)
@@ -1122,7 +1243,7 @@ struct EduPiClassroomLockWidgetView: View {
           .font(.system(size: 15, weight: .bold))
           .foregroundColor(.primary)
           .lineLimit(2)
-        Text(entry.snapshot.nextClassSub ?? "锁屏放讲台，下课自动总结")
+        Text(live.sub)
           .font(.caption2)
           .foregroundColor(.secondary)
           .lineLimit(1)
@@ -1155,29 +1276,13 @@ struct EduPiPodiumLockWidgetView: View {
   @Environment(\.colorScheme) var scheme
   let entry: EduPiEntry
 
-  private var podiumUrl: URL {
-    if let raw = entry.snapshot.podiumRemoteUrl, let u = URL(string: raw) {
-      return u
-    }
-    return URL(string: "edupi://podium-remote")!
-  }
-
-  private var timeBadge: String {
-    if let t = entry.snapshot.nextClassTime, !t.isEmpty { return t }
-    return "讲台"
-  }
-
-  private var classTitle: String {
-    let room = entry.snapshot.nextClassRoomOrClass?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    let subj = entry.snapshot.nextClassSubject?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    if !room.isEmpty && !subj.isEmpty { return "\(room) · \(subj)" }
-    if let cls = entry.snapshot.className, !cls.isEmpty { return cls }
-    return "讲台遥控演示"
-  }
-
   var body: some View {
     let theme = EduPiWidgetTheme(scheme: scheme)
     let amber = Color(red: 0.92, green: 0.56, blue: 0.12)
+    let live = edupiResolveLiveClass(snapshot: entry.snapshot, at: entry.date)
+    let podiumUrl = live.podiumUrl
+    let timeBadge = live.time
+    let classTitle = live.title
 
     switch family {
     case .accessoryCircular:
@@ -1306,7 +1411,16 @@ struct EduPiAiLiveActivity: Widget {
     return "小派后台工作中"
   }
 
-  private func destinationUrl(for sessionId: String, kind: String) -> URL {
+  private func classBellRecordUrl(lessonTitle: String?) -> URL {
+    guard let raw = lessonTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty,
+          let encoded = raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+          let url = URL(string: "edupi://classroom-live?autoStart=1&lessonTitle=\(encoded)") else {
+      return URL(string: "edupi://classroom-live?autoStart=1")!
+    }
+    return url
+  }
+
+  private func destinationUrl(for sessionId: String, kind: String, fileName: String?) -> URL {
     let encoded = sessionId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sessionId
     if kind == "classroom_live" {
       return URL(string: "edupi://classroom-live")!
@@ -1315,7 +1429,7 @@ struct EduPiAiLiveActivity: Widget {
       return URL(string: "edupi://podium-remote")!
     }
     if kind == "class_bell" {
-      return URL(string: "edupi://classroom-live?autoStart=1")!
+      return classBellRecordUrl(lessonTitle: fileName)
     }
     if kind == "urgent_call" {
       return URL(string: "edupi://urgent-call?answer=1&callId=\(encoded)") ?? URL(string: "edupi://urgent-call?answer=1")!
@@ -1334,8 +1448,10 @@ struct EduPiAiLiveActivity: Widget {
       let tint = statusColor(context.state.status, kind: kind)
       let isDone = context.state.status == "completed"
       let isErr = context.state.status == "error"
+      let now = Date()
       let anchorDate = Date(timeIntervalSince1970: context.state.startedAtEpoch)
-      let hasFutureCountdown = isPodiumDemo && anchorDate > Date() && !isDone
+      let hasFutureCountdown = isPodiumDemo && anchorDate.timeIntervalSince(now) > 1 && !isDone
+      let bellStartUrl = classBellRecordUrl(lessonTitle: context.state.fileName)
 
       VStack(alignment: .leading, spacing: 10) {
         HStack(spacing: 10) {
@@ -1388,7 +1504,7 @@ struct EduPiAiLiveActivity: Widget {
               .multilineTextAlignment(.trailing)
               .frame(minWidth: 52, alignment: .trailing)
           } else if hasFutureCountdown {
-            Text(timerInterval: Date()...anchorDate, countsDown: true)
+            Text(timerInterval: now...anchorDate, countsDown: true)
               .font(.system(size: 17, weight: .bold, design: .monospaced))
               .foregroundColor(amber)
               .multilineTextAlignment(.trailing)
@@ -1501,7 +1617,7 @@ struct EduPiAiLiveActivity: Widget {
           }
         } else if isClassBell {
           HStack(spacing: 8) {
-            Link(destination: URL(string: "edupi://classroom-live?autoStart=1")!) {
+            Link(destination: bellStartUrl) {
               HStack(spacing: 5) {
                 Image(systemName: "record.circle.fill")
                   .font(.system(size: 11, weight: .bold))
@@ -1543,7 +1659,7 @@ struct EduPiAiLiveActivity: Widget {
               : Color(red: 0.11, green: 0.11, blue: 0.10))
       )
       .activitySystemActionForegroundColor(.white)
-      .widgetURL(destinationUrl(for: context.attributes.sessionId, kind: kind))
+      .widgetURL(destinationUrl(for: context.attributes.sessionId, kind: kind, fileName: context.state.fileName))
     } dynamicIsland: { context in
       let kind = context.attributes.activityKind
       let isUrgentCall = kind == "urgent_call"
@@ -1553,8 +1669,10 @@ struct EduPiAiLiveActivity: Widget {
       let tint = statusColor(context.state.status, kind: kind)
       let isDone = context.state.status == "completed"
       let isErr = context.state.status == "error"
+      let now = Date()
       let anchorDate = Date(timeIntervalSince1970: context.state.startedAtEpoch)
-      let hasFutureCountdown = isPodiumDemo && anchorDate > Date() && !isDone
+      let hasFutureCountdown = isPodiumDemo && anchorDate.timeIntervalSince(now) > 1 && !isDone
+      let bellStartUrl = classBellRecordUrl(lessonTitle: context.state.fileName)
 
       return DynamicIsland {
         DynamicIslandExpandedRegion(.leading) {
@@ -1583,7 +1701,7 @@ struct EduPiAiLiveActivity: Widget {
               .frame(maxWidth: 60, alignment: .trailing)
               .padding(.trailing, 4)
           } else if hasFutureCountdown {
-            Text(timerInterval: Date()...anchorDate, countsDown: true)
+            Text(timerInterval: now...anchorDate, countsDown: true)
               .font(.system(size: 13.5, weight: .bold, design: .monospaced))
               .foregroundColor(amber)
               .multilineTextAlignment(.trailing)
@@ -1647,7 +1765,7 @@ struct EduPiAiLiveActivity: Widget {
                 .tint(crimson)
             } else if isClassBell {
               HStack(spacing: 8) {
-                Link(destination: URL(string: "edupi://classroom-live?autoStart=1")!) {
+                Link(destination: bellStartUrl) {
                   Text("帮我记录课堂")
                     .font(.system(size: 11.5, weight: .bold))
                     .foregroundColor(.white)
@@ -1706,7 +1824,7 @@ struct EduPiAiLiveActivity: Widget {
             .foregroundColor(crimson)
             .frame(maxWidth: 46, alignment: .trailing)
         } else if hasFutureCountdown {
-          Text(timerInterval: Date()...anchorDate, countsDown: true)
+          Text(timerInterval: now...anchorDate, countsDown: true)
             .font(.system(size: 12, weight: .bold, design: .monospaced))
             .foregroundColor(amber)
             .frame(maxWidth: 46, alignment: .trailing)
@@ -1733,7 +1851,7 @@ struct EduPiAiLiveActivity: Widget {
           .font(.system(size: 12, weight: .bold))
           .foregroundColor(tint)
       }
-      .widgetURL(destinationUrl(for: context.attributes.sessionId, kind: kind))
+      .widgetURL(destinationUrl(for: context.attributes.sessionId, kind: kind, fileName: context.state.fileName))
       .keylineTint(tint)
     }
   }
