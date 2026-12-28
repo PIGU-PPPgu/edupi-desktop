@@ -39,4 +39,4 @@
 - `npx tsc --noEmit`：通过（0 errors）
 - `npx eslint --max-warnings=0`（全部 16 个改动核心文件）：通过（0 errors, 0 warnings）
 - `mobile/scripts/b16-quality-test.mjs`（8/8）、`mobile/scripts/l4-core-test.mjs`（11/11）、`mobile/scripts/wslh-contract-test.mjs`（19/19）、`scripts/b20-realtime-ws-test.mjs`（4/4）、`scripts/b21-voice-tools-and-models-test.mjs`（3/3）、`scripts/m142-custom-voice-duplex.test.mjs`：全部通过
-- **发版状态**：等待用户审阅上述双模式 6 屏验收图确认满意后，再升号 Build 129 并打包上传 TestFlight。
+- **发版状态**：`./scripts/ios-testflight-upload.sh` 成功完成归档、签名校验与上传（`TESTFLIGHT_UPLOAD_SUCCEEDED=1.0.0 (129)`，耗时 7m27s）。
