@@ -3058,3 +3058,16 @@
   1. **M148 每天 3 张专属「1 分钟备课灵感卡」 (`dailySparkLogic.ts`、`DailySparkFeedCard.tsx`、`(tabs)/index.tsx`)**：按日期哈希 + 实际授课学科章节 + 班级顽固错题生成「1 分钟破冰引入 / 10 秒防踩坑口诀 / 课堂互动加餐」3 张轻量卡片，支持一键复制开场金句、收藏至本地灵感库与一键调用 `triggerHeadlessJob` 塞进下节课热身 PDF（弱网自动排队）。
   2. **M149 「3 秒课堂微光表扬图卡」+「突发 10 秒救场百宝箱」 (`praiseAndRescueLogic.ts`、`PraiseCardAndRescueSheets.tsx`)**：提供暖纸手绘/清新绿叶/星光荣誉 3 款 A5 横版小奖状 HTML 渲染与分享，内置 `stripPrivateScoreAndRank` 隐私守卫绝不泄露成绩与排名；救场百宝箱内置 3 轮 10 分钟代课趣味抢答（可点揭晓答案并联动讲台遥控器）、3 套大字即兴班会提词稿与周五零排名微光家长群周报。
 - **未验证条件（如实记录）**：真机灵感卡交互手感、A5 横版奖状 PDF 转发微信效果待安装 TestFlight `1.0.0 (128)` 后在 iPhone 实测验收；Windows 构建继续暂停。
+
+
+### M150–M151（随身教学搭档全面重构 · 阶段四完整交付）：小组件深链直达、学生详情学情快处、周课表 A4 打印、走廊全离线与零隐私周复盘（EduPi 1.0.0 Build 129，2026-12-28）
+
+- **状态**：**「随身教学搭档」4 阶段重构（M144–M151）全部完工（零数据库迁移、零云端破坏性变更）；合入 `main` 后打包推送 TestFlight `EduPi 1.0.0 (129)` 并登记 WorkClaw `edupi.app_releases`**。
+- **核心改动**：
+  1. **M150 桌面小组件快照与高频爽点深链直达 (`widgetSnapshotBuilder.ts`、`queryCachePersist.ts`、`_layout.tsx`、`(tabs)/index.tsx`)**：WidgetKit 快照新增 `companionGreeting`、`praiseStudentName` 与 `quickLinks`；全局深链路由支持 `edupi://podium-remote`、`edupi://spark-capture`、`edupi://parent-reply`、`edupi://praise-card` 一键直达对应爽点页面或弹窗。
+  2. **M151 学生快处、周课表 A4 打印、走廊离线队列与零隐私周复盘 (`student/[id].tsx`、`timetablePrintHtml.ts`、`schedule.tsx`、`offlineOutbox.ts`、`weeklyImpactLogic.ts`、`(tabs)/workbench.tsx`)**：
+     - 学生详情页顶部接入个人滑坡与艾宾浩斯遗忘复发快处卡，支持 1 键后台直出个人 1 页巩固单与 3 秒回家长；
+     - 周课表新增 A4 横版白底省墨打印（含本周临时调代课标示）；
+     - `offlineOutbox.ts` 补齐 `correction_resolve`、`notice_toggle`、`update_task_due` 3 类走廊弱网离线动作与自动重放；
+     - 「积累」页上线零学生隐私「本周提效与资产复盘」摘要卡（对齐桌面端 Phase 17）。
+- **未验证条件（如实记录）**：本轮按纯 TestFlight 归档流程构建推送，真机全套 M144–M151 体验（含语音简报、灵动岛倒计时、微信截图 OCR、A5 表扬卡与 A4 课表打印分享）待安装 TestFlight `1.0.0 (129)` 后在 iPhone 验收；Windows 构建继续保持暂停。

@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 128;
+  return 129;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,36 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 129,
+    version: '1.0.0',
+    date: '2026-12-28',
+    title: '随身教学搭档重构（完整版 · M148–M151）：小组件深链直达、每日灵感流、微光表扬卡与底层打底',
+    summary:
+      '随身教学搭档 4 阶段重构全面就绪（完整包含 M144–M151 全部升级）：① 升级桌面小组件与锁屏灵动岛快照，支持 edupi://podium-remote、spark-capture、parent-reply、praise-card 一键直达；② 学生详情页顶部接入个人滑坡与艾宾浩斯遗忘复发快处卡，支持原地直出个人 1 页巩固单与 3 秒回家长；③ 周课表新增 A4 横版白底省墨 PDF 打印（含本周临时调代课标示）；④ 离线队列补齐订正勾销、通知勾选、任务顺延 3 类走廊弱网动作，「积累」页上线零学生隐私「本周提效与资产复盘」；同时涵盖 M148 每日专属灵感流与 M149 微光表扬图卡及突发救场箱。',
+    highlights: [
+      {
+        icon: 'apps.iphone',
+        title: '桌面小组件与深链一键直达高频爽点',
+        desc: '主屏/锁屏直进讲台遥控器、1 秒闪记、3 秒回家长或微光表扬卡，零寻路直达。',
+      },
+      {
+        icon: 'flame.fill',
+        title: '学生详情个人学情快处 + 原地直出巩固单',
+        desc: '点进重点学生即见保留率与复发专题，一键后台生成 1 页巩固单或 3 秒回家长。',
+      },
+      {
+        icon: 'printer',
+        title: '周课表 A4 白底省墨打印 + 零隐私本周复盘',
+        desc: '自动带上本周临时调代课标注；积累页直观展示累计省时且严守零学生隐私。',
+      },
+      {
+        icon: 'wifi.slash',
+        title: '走廊全离线补齐 + 每日灵感与表扬救场全齐备',
+        desc: '订正勾销、通知收齐勾选、任务顺延支持弱网自动补传，全套 M144–M151 完整交付。',
+      },
+    ],
+  },
   {
     build_number: 128,
     version: '1.0.0',

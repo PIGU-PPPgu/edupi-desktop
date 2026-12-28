@@ -32,6 +32,7 @@ import {
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import { useTheme } from '@/theme';
+import { computeZeroPiiWeeklyImpact } from '@/utils/weeklyImpactLogic';
 import {
   Button,
   Card,
@@ -60,7 +61,7 @@ export default function ArchiveScreen() {
   const router = useRouter();
   const { workspaceId } = useSession();
   const wslh = useWslhSession();
-  const { query, students } = useDashboardData();
+  const { query, students, tasks } = useDashboardData();
 
   const materialsQuery = useMaterialsQuery(true);
   const memoriesQuery = useMemoriesQuery(true);
@@ -122,6 +123,14 @@ export default function ArchiveScreen() {
     zhixue?.snapshots?.[0] ??
     null;
   const recordedClassesCount = classroomProfileQuery.data?.recorded_sessions_count ?? 0;
+  const completedTasksCount = tasks.filter((t) => t.stage === 'done').length;
+  const weeklyImpact = computeZeroPiiWeeklyImpact({
+    completedTasksCount,
+    materialsCount,
+    memoriesCount,
+    recordedClassesCount,
+    enabledTemplatesCount: templatesCount,
+  });
 
   const assetTiles: AssetTileItem[] = [
     {
@@ -286,6 +295,48 @@ export default function ArchiveScreen() {
                     {m.label}
                   </Text>
                 </Pressable>
+              </React.Fragment>
+            ))}
+          </View>
+        </View>
+      </Card>
+
+      {/* M151: Zero-PII Weekly Time-Saved & Impact Card (aligned with Desktop Phase 17) */}
+      <Card variant="surface" padding="md">
+        <View style={{ gap: 10 }}>
+          <View style={styles.heroTopRow}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <SymbolIcon name="clock.badge.checkmark" size={15} color={colors.accent} />
+              <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+                本周提效与资产复盘
+              </Text>
+            </View>
+            <Pill label="零学生隐私" tone="neutral" size="sm" />
+          </View>
+          <View style={{ gap: 2 }}>
+            <Text style={[typography.headline, { color: colors.accent, fontWeight: '700' }]}>
+              {weeklyImpact.headline}
+            </Text>
+            <Text style={[typography.caption2, { color: colors.textMuted }]}>
+              {weeklyImpact.subline}
+            </Text>
+          </View>
+          <View style={[styles.metricRow, { borderTopColor: colors.separator }]}>
+            {weeklyImpact.pillars.map((p, idx) => (
+              <React.Fragment key={p.id}>
+                {idx > 0 ? (
+                  <View style={[styles.metricDivider, { backgroundColor: colors.separator }]} />
+                ) : null}
+                <View style={styles.metricCell}>
+                  <Text
+                    style={[
+                      typography.subheadline,
+                      { color: colors.text, fontWeight: '700', fontVariant: ['tabular-nums'] },
+                    ]}>
+                    {p.valueText}
+                  </Text>
+                  <Text style={[typography.caption2, { color: colors.textMuted }]}>{p.label}</Text>
+                </View>
               </React.Fragment>
             ))}
           </View>

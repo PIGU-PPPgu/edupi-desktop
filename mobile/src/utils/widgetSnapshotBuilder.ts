@@ -36,6 +36,39 @@ export function buildWidgetRhythmFields(metrics: TodayRhythmMetrics): WidgetRhyt
   };
 }
 
+export interface WidgetCompanionProjection {
+  companionGreeting: string;
+  praiseStudentName?: string;
+  praiseStudentReason?: string;
+  quickLinks: {
+    podiumRemoteUrl: string;
+    sparkCaptureUrl: string;
+    parentReplyUrl: string;
+  };
+}
+
+export function buildWidgetCompanionFields(params: {
+  greetingLine: string;
+  praiseCandidate?: { name: string; reason: string } | null;
+  className?: string | null;
+}): WidgetCompanionProjection {
+  const clsQuery = params.className ? `?className=${encodeURIComponent(params.className)}` : '';
+  return {
+    companionGreeting: params.greetingLine.trim().slice(0, 48),
+    ...(params.praiseCandidate?.name
+      ? {
+          praiseStudentName: params.praiseCandidate.name.trim(),
+          praiseStudentReason: params.praiseCandidate.reason.trim().slice(0, 36),
+        }
+      : {}),
+    quickLinks: {
+      podiumRemoteUrl: `edupi://podium-remote${clsQuery}`,
+      sparkCaptureUrl: 'edupi://spark-capture',
+      parentReplyUrl: 'edupi://parent-reply',
+    },
+  };
+}
+
 export function buildWidgetHomeroomFields(
   clearance: HomeroomDailyClearance,
 ): WidgetHomeroomProjection {

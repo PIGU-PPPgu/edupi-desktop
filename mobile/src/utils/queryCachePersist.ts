@@ -213,6 +213,15 @@ export interface EduPiWidgetSnapshot {
   homeroomSummaryText?: string;
   homeroomNextGapLabel?: string;
   homeroomNextGapUrl?: string;
+  // M150: Companion greeting, praise spotlight & direct-launch quick URLs
+  companionGreeting?: string;
+  praiseStudentName?: string;
+  praiseStudentReason?: string;
+  quickLinks?: {
+    podiumRemoteUrl: string;
+    sparkCaptureUrl: string;
+    parentReplyUrl: string;
+  };
 }
 
 let cachedWidgetSnapshot: EduPiWidgetSnapshot = {
