@@ -151,6 +151,9 @@ import { artifactToGeneratedFile, type GeneratedFileCardItem } from '@/utils/cha
 import { formatPeriodLabel, formatShortDate, formatTodayHeader, getTodayIso } from '@/utils/date';
 import { useClassBellSettings } from '@/state/classBellStore';
 import {
+  buildClassroomDeepLink,
+  buildPodiumDeepLink,
+  formatSlotLessonTitle,
   resolveNextClassForWidgets,
   resolveSlotTiming,
 } from '@/utils/classBellSchedule';
@@ -604,6 +607,28 @@ export default function HomeScreen() {
     return (artifactsQuery.data ?? []).find((a) => a.artifact_id === selectedDraftPulse.artifactId) ?? null;
   }, [artifactsQuery.data, selectedDraftPulse]);
 
+  // M155: Apply active weekly temp schedule overrides (skips cancelled slots & uses swapped times) for bell reminders
+  const effectiveWeekTimetable = useMemo(() => {
+    const eff = tempScheduleQuery.data?.effective_slots;
+    if (Array.isArray(eff) && eff.length > 0) {
+      return eff
+        .filter((s) => !s.is_cancelled)
+        .map((s, idx) => ({
+          id: s.input_id || `eff-wk-${s.day_of_week}-${s.period}-${idx}`,
+          day_of_week: Number(s.day_of_week) || 1,
+          period: Number(s.period) || idx + 1,
+          subject: s.subject || '课程',
+          class_name: s.class_name || '',
+          notes:
+            [s.override_badge ? `[${s.override_badge}]` : null, s.notes || null]
+              .filter(Boolean)
+              .join(' ') || null,
+          updated_at: null,
+        }));
+    }
+    return timetable;
+  }, [tempScheduleQuery.data?.effective_slots, timetable]);
+
   const runUnifiedNotifSync = useCallback(
     async (overrides?: { localAlertsEnabled?: boolean; soundMode?: NotificationSoundMode }) => {
       const effectiveSound = overrides?.soundMode ?? proactivePrefs.soundMode ?? 'edupi';
@@ -621,7 +646,7 @@ export default function HomeScreen() {
         className: wslh.activeClassName,
         opportunities: l4CockpitQuery.data?.opportunities ?? [],
         policy: l4CockpitQuery.data?.policy ?? null,
-        timetable,
+        timetable: effectiveWeekTimetable,
         tasks,
         reminders: unackedReminders,
         classBellSettings: bellSettings,
@@ -631,6 +656,7 @@ export default function HomeScreen() {
       bellSettings,
       canManageHomeroom,
       canTeachSubject,
+      effectiveWeekTimetable,
       l4CockpitQuery.data?.opportunities,
       l4CockpitQuery.data?.policy,
       l4EffectiveEnabled,
@@ -640,7 +666,6 @@ export default function HomeScreen() {
       proactivePrefs.quietHoursEnabled,
       proactivePrefs.soundMode,
       tasks,
-      timetable,
       unackedReminders,
       wslh.activeClassName,
       wslh.linked,
@@ -772,11 +797,14 @@ export default function HomeScreen() {
     const nowMs = Date.now();
     const nowBj = new Date(nowMs + 8 * 3600_000);
     const nowMins = nowBj.getUTCHours() * 60 + nowBj.getUTCMinutes();
-    const widgetClasses = effectiveTodayTimetable.slice(0, 6).map((slot) => {
+    const widgetClasses = effectiveTodayTimetable.slice(0, 10).map((slot) => {
       const timing = resolveSlotTiming(slot, bellSettings);
       const startMins = timing?.startMin ?? null;
       const endMins = timing?.endMin ?? (startMins !== null ? startMins + 45 : null);
       const timeStr = timing?.startLabel ?? `第${slot.period ?? '?'}节`;
+      const subj = String(slot.subject || '课程').trim();
+      const cls = String(slot.class_name || '').trim();
+      const lessonTitle = formatSlotLessonTitle(subj, cls, timing?.period ?? 1);
       let status: 'done' | 'current' | 'upcoming' = 'upcoming';
       if (startMins !== null && endMins !== null) {
         if (nowMins > endMins) status = 'done';
@@ -784,9 +812,23 @@ export default function HomeScreen() {
       }
       return {
         time: timeStr,
-        title: [slot.class_name, slot.subject].filter(Boolean).join(' ') || '排课',
+        title: [cls, subj].filter(Boolean).join(' ') || '排课',
         subtitle: slot.notes ? String(slot.notes).slice(0, 14) : undefined,
         status,
+        ...(startMins !== null ? { startMin: startMins } : {}),
+        ...(endMins !== null ? { endMin: endMins } : {}),
+        ...(cls ? { className: cls } : {}),
+        subject: subj,
+        recordUrl: buildClassroomDeepLink({
+          autoStart: true,
+          className: cls || undefined,
+          subject: subj,
+          lessonTitle,
+        }),
+        podiumUrl: buildPodiumDeepLink({
+          className: cls || undefined,
+          subject: subj,
+        }),
       };
     });
 
@@ -817,6 +859,7 @@ export default function HomeScreen() {
 
     syncEduPiWidgetSnapshot({
       updatedAt: new Date().toISOString(),
+      snapshotDateIso: getTodayIso(),
       phaseLabel: dayRhythm.phaseBadge,
       className: wslh.linked && wslh.activeClassName ? wslh.activeClassName : 'EduPi 教学空间',
       nextClassTitle: lockScreenBellProjection.nextClassTitle || dayRhythm.nextClassTitle,

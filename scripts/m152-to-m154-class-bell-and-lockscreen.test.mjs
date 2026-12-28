@@ -267,6 +267,41 @@ test('M153–M154: Source-level verification of Lock Screen Widgets, Live Activi
   assert.match(podiumSrc, /activityKind: 'podium_demo'/);
   assert.match(podiumSrc, /handlePinPodiumLockCard/);
 
-  // Build number >= 130
-  assert.ok(Number.parseInt(appJson.expo.ios.buildNumber, 10) >= 130);
+  // Build number >= 131
+  assert.ok(Number.parseInt(appJson.expo.ios.buildNumber, 10) >= 131);
+
+  // M155 real-device hardening sentinels (all 10 audit fixes)
+  const storeSrc = fs.readFileSync(path.join(ROOT, 'mobile/src/state/classBellStore.ts'), 'utf8');
+  const hostSrc = fs.readFileSync(path.join(ROOT, 'mobile/src/components/ClassBellPromptHost.tsx'), 'utf8');
+  const sheetSrc = fs.readFileSync(path.join(ROOT, 'mobile/src/components/ClassBellScheduleSheet.tsx'), 'utf8');
+  const homeSrc = fs.readFileSync(path.join(ROOT, 'mobile/src/app/(tabs)/index.tsx'), 'utf8');
+
+  // 1) WidgetKit timeline auto-advances across all classes today & safe countdown range (no Date()...anchorDate race!)
+  assert.match(widgetSwift, /edupiResolveLiveClass/);
+  assert.match(widgetSwift, /policy: \.atEnd/);
+  assert.match(widgetSwift, /anchorDate\.timeIntervalSince\(now\) > 1/);
+  assert.doesNotMatch(widgetSwift, /Date\(\)\.\.\.anchorDate/);
+  assert.match(widgetSwift, /classBellRecordUrl/);
+
+  // 2) Cold-start pending bell prompt queue
+  assert.match(storeSrc, /consumePendingManualBellPrompt/);
+  assert.match(hostSrc, /consumePendingManualBellPrompt/);
+
+  // 3) Auto-clear class_bell Live Activity when recording/podium starts
+  assert.match(bridgeSwift, /old\.attributes\.activityKind == "class_bell"/);
+
+  // 4) Nonce on deep links for repeatable Lock Screen marking & auto-start
+  assert.match(layoutSrc, /nonce: String\(Date\.now\(\)\)/);
+  assert.match(classroomSrc, /params\.nonce/);
+  assert.match(classroomSrc, /resolveNextClassForWidgets/);
+
+  // 5) Pinned podium card preserved on screen exit
+  assert.match(podiumSrc, /pinnedToLockRef\.current \|\| timerRunningRef\.current/);
+
+  // 6) Independent bell alerts + effective weekly timetable with temp overrides + self-check card
+  assert.match(notifSrc, /effectiveEnabled && params\.localAlertsEnabled/);
+  assert.match(homeSrc, /effectiveWeekTimetable/);
+  assert.match(homeSrc, /snapshotDateIso: getTodayIso\(\)/);
+  assert.match(sheetSrc, /真机响铃状态自检/);
+  assert.match(sheetSrc, /Linking\.openSettings/);
 });

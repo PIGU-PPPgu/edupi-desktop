@@ -7,7 +7,7 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   Pressable,
@@ -95,6 +95,17 @@ export default function PodiumRemoteScreen() {
   const [totalSeconds, setTotalSeconds] = useState<number>(180);
   const [remainingSeconds, setRemainingSeconds] = useState<number>(180);
   const [timerRunning, setTimerRunning] = useState<boolean>(false);
+  const [pinnedToLock, setPinnedToLock] = useState<boolean>(false);
+  const pinnedToLockRef = useRef<boolean>(false);
+  const timerRunningRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    pinnedToLockRef.current = pinnedToLock;
+  }, [pinnedToLock]);
+
+  useEffect(() => {
+    timerRunningRef.current = timerRunning;
+  }, [timerRunning]);
 
   // M147 Camera Explain Sheet
   const [snapExplainOpen, setSnapExplainOpen] = useState(false);
@@ -213,6 +224,8 @@ export default function PodiumRemoteScreen() {
 
   useEffect(() => {
     return () => {
+      // Keep Lock Screen podium card alive if teacher explicitly pinned it or countdown is running!
+      if (pinnedToLockRef.current || timerRunningRef.current) return;
       try {
         endAiLiveActivity({
           sessionId: PODIUM_LIVE_SESSION_ID,
@@ -370,11 +383,30 @@ export default function PodiumRemoteScreen() {
   };
 
   const handlePinPodiumLockCard = () => {
+    if (pinnedToLock) {
+      triggerLightHaptic();
+      setPinnedToLock(false);
+      pinnedToLockRef.current = false;
+      try {
+        endAiLiveActivity({
+          sessionId: PODIUM_LIVE_SESSION_ID,
+          status: 'completed',
+          taskTitle: '讲台演示已收起',
+          stepText: '',
+          dismissAfterSeconds: 0,
+        });
+      } catch {
+        // ignore
+      }
+      showToast('已收起锁屏讲台演示卡', 'info');
+      return;
+    }
+
     triggerSuccessHaptic();
     try {
       const classPrefix = effectiveClass !== 'ALL' ? `${effectiveClass} · ` : '';
       const targetEndEpoch = timerRunning
-        ? Date.now() / 1000 + Math.max(1, remainingSeconds)
+        ? Date.now() / 1000 + Math.max(2, remainingSeconds)
         : Date.now() / 1000;
       const res = startOrUpdateAiLiveActivity({
         sessionId: PODIUM_LIVE_SESSION_ID,
@@ -390,7 +422,9 @@ export default function PodiumRemoteScreen() {
         startedAtEpoch: targetEndEpoch,
       });
       if (res.ok) {
-        showToast('已推送到 iPhone 锁屏与灵动岛，锁屏后也能直达演示与录课', 'success');
+        setPinnedToLock(true);
+        pinnedToLockRef.current = true;
+        showToast('已钉到 iPhone 锁屏与灵动岛（切出页面也会保留，再点图标可收起）', 'success');
       } else {
         showToast('请确认系统设置中已允许 EduPi「实时活动」权限', 'warning');
       }
@@ -434,8 +468,8 @@ export default function PodiumRemoteScreen() {
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
           <IconButton
             icon="play.tv.fill"
-            accessibilityLabel="推送讲台演示卡到锁屏"
-            variant="ghost"
+            accessibilityLabel={pinnedToLock ? '收起锁屏讲台演示卡' : '推送讲台演示卡到锁屏'}
+            variant={pinnedToLock ? 'accent' : 'ghost'}
             size={34}
             onPress={handlePinPodiumLockCard}
           />

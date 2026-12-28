@@ -29,6 +29,7 @@ const dismissedListeners = new Set<() => void>();
 
 type BellPromptTriggerListener = (match: ActiveBellPromptMatch) => void;
 const promptTriggerListeners = new Set<BellPromptTriggerListener>();
+let pendingManualBellPrompt: ActiveBellPromptMatch | null = null;
 
 function emitSettings() {
   for (const fn of settingsListeners) {
@@ -196,9 +197,16 @@ export function subscribeManualBellPrompt(listener: BellPromptTriggerListener): 
   };
 }
 
+export function consumePendingManualBellPrompt(): ActiveBellPromptMatch | null {
+  const next = pendingManualBellPrompt;
+  pendingManualBellPrompt = null;
+  return next;
+}
+
 /**
  * Triggers the global ClassBellPromptHost immediately (used both when tapping a
  * bell-ring iOS notification and from the 3-second simulator in Bell Schedule settings).
+ * Buffers into `pendingManualBellPrompt` if triggered during cold-start before mount.
  */
 export function triggerManualClassBellPrompt(input?: {
   slotKey?: string;
@@ -230,6 +238,11 @@ export function triggerManualClassBellPrompt(input?: {
     minutesFromBell: 0,
     phase: 'bell_rung',
   };
+
+  if (promptTriggerListeners.size === 0) {
+    pendingManualBellPrompt = match;
+    return;
+  }
 
   for (const fn of promptTriggerListeners) {
     try {

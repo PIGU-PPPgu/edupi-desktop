@@ -262,6 +262,7 @@ function RootNavigator() {
             pathname: '/classroom-live',
             params: {
               autoStart: '1',
+              nonce: String(Date.now()),
               ...(data?.className ? { className: String(data.className) } : {}),
               ...(data?.subject ? { subject: String(data.subject) } : {}),
               ...(data?.lessonTitle ? { lessonTitle: String(data.lessonTitle) } : {}),
@@ -417,6 +418,7 @@ function RootNavigator() {
           router.push({
             pathname: '/classroom-live',
             params: {
+              ...(autoStart || action ? { nonce: String(Date.now()) } : {}),
               ...(autoStart ? { autoStart } : {}),
               ...(className ? { className } : {}),
               ...(subject ? { subject } : {}),

@@ -531,14 +531,11 @@ export async function syncAllSystemNotifications(params: {
       ),
     );
 
-    const effectiveEnabled = params.enabled && (params.policy ? params.policy.enabled : true);
-    if (!effectiveEnabled || !params.localAlertsEnabled) {
-      return getNotificationDiagnostics(params.soundMode);
-    }
-
     const soundVal = resolveContentSound(params.soundMode);
     const bellSettings = params.classBellSettings ?? (await readClassBellSettings());
     const nowMs = Date.now();
+    // M155: Real school bell reminders run independently of AI proactive nudges so turning off
+    // AI proactive checks never silently silences exact class-start reminders!
     const bellAlerts = bellSettings.bellReminderEnabled
       ? buildUpcomingClassBellNotifications({
           nowMs,
@@ -549,23 +546,25 @@ export async function syncAllSystemNotifications(params: {
         })
       : [];
 
-    // Plan critical safety alerts, explicit teacher reminders (offline fallback),
-    // and opt-in real school bell schedule class-start alerts.
-    const planned = planUpcomingSystemNotifications({
-      nowMs,
-      enabled: params.enabled,
-      localAlertsEnabled: params.localAlertsEnabled,
-      quietHoursEnabled: params.quietHoursEnabled,
-      canTeachSubject: params.canTeachSubject,
-      apnsActive: Boolean(lastRegisteredApnsToken),
-      opportunities: params.opportunities,
-      policy: params.policy,
-      timetable: params.timetable,
-      tasks: params.tasks,
-      reminders: params.reminders,
-      extraNotifications: bellAlerts,
-      maxTotal: 20,
-    });
+    const effectiveEnabled = params.enabled && (params.policy ? params.policy.enabled : true);
+    const planned =
+      effectiveEnabled && params.localAlertsEnabled
+        ? planUpcomingSystemNotifications({
+            nowMs,
+            enabled: params.enabled,
+            localAlertsEnabled: params.localAlertsEnabled,
+            quietHoursEnabled: params.quietHoursEnabled,
+            canTeachSubject: params.canTeachSubject,
+            apnsActive: Boolean(lastRegisteredApnsToken),
+            opportunities: params.opportunities,
+            policy: params.policy,
+            timetable: params.timetable,
+            tasks: params.tasks,
+            reminders: params.reminders,
+            extraNotifications: bellAlerts,
+            maxTotal: 20,
+          })
+        : bellAlerts;
 
     for (const item of planned) {
       await Notifications.scheduleNotificationAsync({

@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 130;
+  return 131;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,36 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 131,
+    version: '1.0.0',
+    date: '2026-12-29',
+    title: '上课提醒与锁屏组件真机稳态加固（M155）',
+    summary:
+      '针对真机全天使用场景做了 10 项细节加固：① 锁屏「课堂记录 / 讲台演示」小组件改为按今天每节上下课时间点自动翻页，上午不进 App 也能到点自动切到下节课（如 10:50）；② 修复冷启动点击铃响通知可能丢弹框、锁屏「标记重点」第二次点击失效、开录后旧铃响卡片残留与退出讲台误清钉屏卡等边界问题；③ 准点上课提醒独立于 AI 主动巡检开关并自动套用本周临时调停课；④ 作息抽屉顶部新增真机权限自检灯（通知权限 / 实时活动权限 / 下一条精确响铃时刻），睡前一眼确认明天准时响铃。',
+    highlights: [
+      {
+        icon: 'clock.arrow.circlepath',
+        title: '锁屏组件全天按铃声表自动翻页',
+        desc: '按今日每节上下课预排 WidgetKit 时间轴，下课瞬间自动切到下一节班级与学科。',
+      },
+      {
+        icon: 'checkmark.shield.fill',
+        title: '真机权限自检灯 + 下一条精确响铃预览',
+        desc: '直观核对系统通知、锁屏实时活动与课表状态，缺项一键跳转 iOS 系统设置。',
+      },
+      {
+        icon: 'waveform',
+        title: '冷启动必弹、反复打点与自动清场',
+        desc: '冷启动点通知 100% 弹出录课询问框，锁屏可无限次打重点，开录自动清掉旧铃响卡。',
+      },
+      {
+        icon: 'bell.badge.fill',
+        title: '上课提醒独立运行并自动避开临时停课',
+        desc: '关闭 AI 主动推送不再影响准点上课铃，且自动套用本周临时调课/停课安排。',
+      },
+    ],
+  },
   {
     build_number: 130,
     version: '1.0.0',

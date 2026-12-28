@@ -83,9 +83,16 @@ public final class EduPiLiveActivityBridge: NSObject {
       return ["ok": true, "activityId": match.id, "mode": "updated"]
     }
 
-    // Reuse or cleanly replace any older completed/stale activity so only 1 live island is active
+    // Reuse or cleanly replace stale/superseded activities:
+    // When starting classroom_live or podium_demo, immediately clear any lingering class_bell prompt card.
     for old in existing {
-      if old.content.state.status == "completed" || old.content.state.status == "error" || existing.count >= 2 {
+      let shouldClearBell =
+        (activityKind == "classroom_live" || activityKind == "podium_demo") &&
+        old.attributes.activityKind == "class_bell"
+      if shouldClearBell ||
+        old.content.state.status == "completed" ||
+        old.content.state.status == "error" ||
+        existing.count >= 2 {
         Task {
           await old.end(nil, dismissalPolicy: .immediate)
         }

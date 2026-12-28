@@ -520,8 +520,9 @@ export function buildUpcomingClassBellNotifications(params: {
   const out: PlannedClassBellNotification[] = [];
   const seen = new Set<string>();
 
-  // Scan today + next 2 calendar days in Beijing time
-  for (let dayOffset = 0; dayOffset <= 2; dayOffset += 1) {
+  // Scan across horizonDays in Beijing time (handles weekend -> Monday cleanly)
+  const maxDayOffset = Math.max(2, Math.min(7, Math.ceil(horizonHours / 24) + 1));
+  for (let dayOffset = 0; dayOffset <= maxDayOffset; dayOffset += 1) {
     const sampleMs = params.nowMs + dayOffset * 86_400_000;
     const bj = getBeijingDateParts(sampleMs);
 

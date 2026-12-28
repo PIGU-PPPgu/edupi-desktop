@@ -133,6 +133,8 @@ import {
   type ClassroomBoardSnap,
 } from '@/utils/offlineOutbox';
 import { patchEduPiWidgetSnapshot } from '@/utils/queryCachePersist';
+import { useClassBellSettings } from '@/state/classBellStore';
+import { resolveNextClassForWidgets } from '@/utils/classBellSchedule';
 
 const LIVE_MARKERS_STORE_KEY = 'edupi_live_markers_v1';
 
@@ -258,12 +260,14 @@ export default function ClassroomLiveScreen() {
     subject?: string;
     autoStart?: string;
     action?: string;
+    nonce?: string;
   }>();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
   const { workspaceId } = useSession();
   const wslh = useWslhSession();
   const { todayTimetable, students: rosterStudents } = useDashboardData();
+  const { settings: bellSettings } = useClassBellSettings();
 
   const profileQuery = useClassroomProfileQuery(true);
   const recordingsQuery = useClassroomRecordingsQuery(true);
@@ -1374,13 +1378,48 @@ export default function ClassroomLiveScreen() {
     const classArg =
       typeof lessonOverride === 'object' && lessonOverride ? lessonOverride.className : undefined;
 
-    const effectiveTitle = (titleArg?.trim() || lessonTitle.trim() || '本节课堂实录');
-    const effectiveSubject = (subjectArg?.trim() || subject.trim() || '数学');
-    const effectiveClassName = (classArg?.trim() || className.trim() || '当前班级');
+    // When triggered from Lock Screen widget / Siri without explicit class params, match current/next real class!
+    const autoSlot =
+      !titleArg?.trim() || !subjectArg?.trim() || !classArg?.trim()
+        ? resolveNextClassForWidgets({
+            nowMs: Date.now(),
+            todayTimetable,
+            settings: bellSettings,
+            fallbackClassName: wslh.activeClassName || className,
+          })
+        : null;
 
-    if (titleArg?.trim()) setLessonTitle(effectiveTitle);
-    if (subjectArg?.trim()) setSubject(effectiveSubject);
-    if (classArg?.trim()) setClassName(effectiveClassName);
+    const effectiveSubject =
+      subjectArg?.trim() ||
+      (autoSlot?.nextClassTime ? autoSlot.nextClassSubject : '') ||
+      subject.trim() ||
+      '数学';
+    const effectiveClassName =
+      classArg?.trim() ||
+      (autoSlot?.nextClassTime ? autoSlot.nextClassRoomOrClass : '') ||
+      className.trim() ||
+      '当前班级';
+    const effectiveTitle =
+      titleArg?.trim() ||
+      (autoSlot?.nextClassTime ? autoSlot.nextClassTitle : '') ||
+      lessonTitle.trim() ||
+      '本节课堂实录';
+
+    setLessonTitle(effectiveTitle);
+    setSubject(effectiveSubject);
+    setClassName(effectiveClassName);
+    // Clear any lingering class_bell Lock Screen prompt card cleanly
+    try {
+      endAiLiveActivity({
+        sessionId: 'edupi-class-bell-prompt-v1',
+        status: 'completed',
+        taskTitle: '已开始课堂记录',
+        stepText: '',
+        dismissAfterSeconds: 0,
+      });
+    } catch {
+      // ignore
+    }
     stopAudioPlayer();
     triggerMediumHaptic();
     const perm = await requestRecordingPermissionsAsync();
@@ -1583,7 +1622,8 @@ export default function ClassroomLiveScreen() {
     const titleHint = typeof params.lessonTitle === 'string' ? params.lessonTitle.trim() : '';
     const classHint = typeof params.className === 'string' ? params.className.trim() : '';
     const subjectHint = typeof params.subject === 'string' ? params.subject.trim() : '';
-    const sig = `auto:${classHint}:${subjectHint}:${titleHint}`;
+    const nonceHint = typeof params.nonce === 'string' ? params.nonce.trim() : '';
+    const sig = `auto:${nonceHint}:${classHint}:${subjectHint}:${titleHint}`;
     if (handledAutoStartRef.current === sig) return;
     handledAutoStartRef.current = sig;
     const t = setTimeout(() => {
@@ -1596,13 +1636,14 @@ export default function ClassroomLiveScreen() {
       }
     }, 220);
     return () => clearTimeout(t);
-  }, [params.autoStart, params.className, params.lessonTitle, params.subject]);
+  }, [params.autoStart, params.className, params.lessonTitle, params.nonce, params.subject]);
 
-  // Handle ?action=mark deep-link from iOS Lock Screen Live Activity quick marker pill
+  // Handle ?action=mark deep-link from iOS Lock Screen Live Activity quick marker pill (supports repeated taps via nonce!)
   useEffect(() => {
     const action = typeof params.action === 'string' ? params.action.trim() : '';
     if (action !== 'mark') return;
-    const sig = `action:${action}:${phase}`;
+    const nonceHint = typeof params.nonce === 'string' ? params.nonce.trim() : '';
+    const sig = `action:${action}:${nonceHint}:${phase}`;
     if (handledActionParamRef.current === sig) return;
     if (phase === 'live') {
       handledActionParamRef.current = sig;
@@ -1611,7 +1652,7 @@ export default function ClassroomLiveScreen() {
       }, 150);
       return () => clearTimeout(t);
     }
-  }, [params.action, phase]);
+  }, [params.action, params.nonce, phase]);
 
   // Handle ?lessonTitle=... (without autoStart) to open a matching recording
   useEffect(() => {
