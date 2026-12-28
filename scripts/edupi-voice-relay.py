@@ -78,7 +78,34 @@ OPENAI_VOICES = {
     "ash": "ash",
 }
 
+GEMINI_VOICES = {
+    "Aoede": "Aoede",
+    "Puck": "Puck",
+    "Charon": "Charon",
+    "Kore": "Kore",
+    "Fenrir": "Fenrir",
+    "Leda": "Leda",
+    "Orus": "Orus",
+    "Zephyr": "Zephyr",
+    # Smooth mapping from existing Build 131 Qwen/OpenAI voice ids so users keep a matching timbre
+    "longanqian": "Aoede",
+    "longanlingxi": "Kore",
+    "longanlingxin": "Zephyr",
+    "longanlufeng": "Puck",
+    "longanhuan": "Kore",
+    "longanhuan_v3.1": "Kore",
+    "coral": "Aoede",
+    "marin": "Kore",
+    "cedar": "Puck",
+    "alloy": "Leda",
+    "shimmer": "Aoede",
+    "verse": "Fenrir",
+    "sage": "Zephyr",
+    "ash": "Orus",
+}
+
 PROVIDERS = {
+    "gemini-live": {"kind": "gemini", "model": "models/gemini-3.1-flash-live-preview", "default_voice": "Aoede"},
     "openai-mini": {"kind": "openai", "model": "gpt-realtime-mini", "default_voice": "coral"},
     "openai-pro": {"kind": "openai", "model": "gpt-realtime-2.1", "default_voice": "coral"},
     "qwen": {"kind": "qwen", "model": "qwen-audio-3.0-realtime-plus", "default_voice": "longanqian"},
@@ -86,6 +113,40 @@ PROVIDERS = {
 
 OPENAI_QUOTA_COOLDOWN_SEC = 900.0
 OPENAI_QUOTA_DEAD_UNTIL: float = 0.0
+GEMINI_QUOTA_COOLDOWN_SEC = 600.0
+GEMINI_QUOTA_DEAD_UNTIL: float = 0.0
+
+
+def is_gemini_quota_error(exc_or_msg) -> bool:
+    s = str(exc_or_msg or "").lower()
+    return any(
+        tok in s
+        for tok in (
+            "resource_exhausted",
+            "quota",
+            "billing",
+            "rate limit",
+            "http 429",
+            "status 429",
+            "1011",
+            "api key not valid",
+            "api_key_invalid",
+        )
+    )
+
+
+def mark_gemini_quota_exhausted(reason: str = "") -> None:
+    global GEMINI_QUOTA_DEAD_UNTIL
+    GEMINI_QUOTA_DEAD_UNTIL = time.monotonic() + GEMINI_QUOTA_COOLDOWN_SEC
+    log.warning(
+        "Gemini Live quota/key unavailable; auto-routing server voice traffic to fallback for %.0fs (%s)",
+        GEMINI_QUOTA_COOLDOWN_SEC,
+        str(reason)[:140],
+    )
+
+
+def is_gemini_server_key_cooling_down() -> bool:
+    return time.monotonic() < GEMINI_QUOTA_DEAD_UNTIL
 
 
 def is_openai_quota_error(exc_or_msg) -> bool:
@@ -145,6 +206,13 @@ def load_runtime_config() -> dict:
     cfg.setdefault("QWEN_AUDIO_REALTIME_MODEL", "qwen-audio-3.0-realtime-plus")
     cfg.setdefault("QWEN_AUDIO_TTS_WS_URL", "wss://token-plan.maas.qianwenaiapi.com/api-ws/v1/inference")
     cfg.setdefault("QWEN_AUDIO_TTS_MODEL", "qwen-audio-3.0-tts-plus")
+    cfg.setdefault(
+        "GEMINI_LIVE_WS_URL",
+        "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+    )
+    cfg.setdefault("GEMINI_LIVE_MODEL", "models/gemini-3.1-flash-live-preview")
+    cfg.setdefault("GEMINI_LIVE_FALLBACK_MODEL", "models/gemini-2.5-flash-native-audio-preview-12-2025")
+    cfg.setdefault("GEMINI_LIVE_PREFER_DEFAULT", "1")
     return cfg
 
 
@@ -452,25 +520,146 @@ class VoiceAcousticGate:
         return ([out_chunk], False, should_commit, rms)
 
 
+def _convert_json_schema_to_gemini(schema: dict | None) -> dict:
+    """Recursively converts an OpenAI JSON Schema object into Gemini Live OpenAPI Schema."""
+    if not isinstance(schema, dict):
+        return {"type": "OBJECT", "properties": {}}
+    type_map = {
+        "object": "OBJECT",
+        "string": "STRING",
+        "number": "NUMBER",
+        "integer": "INTEGER",
+        "boolean": "BOOLEAN",
+        "array": "ARRAY",
+    }
+    raw_type = schema.get("type")
+    if isinstance(raw_type, list):
+        raw_type = next((x for x in raw_type if isinstance(x, str) and x.lower() != "null"), "string")
+    g_type = type_map.get(str(raw_type or "object").lower(), "STRING")
+
+    out: dict = {"type": g_type}
+    desc = schema.get("description")
+    if isinstance(desc, str) and desc.strip():
+        out["description"] = desc.strip()[:320]
+
+    if g_type == "OBJECT":
+        props_in = schema.get("properties")
+        props_out: dict = {}
+        if isinstance(props_in, dict):
+            for k, v in props_in.items():
+                if isinstance(k, str) and isinstance(v, dict):
+                    props_out[k] = _convert_json_schema_to_gemini(v)
+        out["properties"] = props_out
+        req = schema.get("required")
+        if isinstance(req, list):
+            valid_req = [r for r in req if isinstance(r, str) and r in props_out]
+            if valid_req:
+                out["required"] = valid_req
+    elif g_type == "ARRAY":
+        items = schema.get("items")
+        out["items"] = _convert_json_schema_to_gemini(items if isinstance(items, dict) else {"type": "string"})
+    elif g_type == "STRING":
+        enum_vals = schema.get("enum")
+        if isinstance(enum_vals, list) and enum_vals:
+            out["enum"] = [str(x) for x in enum_vals if x is not None]
+
+    return out
+
+
+def convert_openai_tools_to_gemini_declarations(tools: list[dict]) -> list[dict]:
+    """Translates EduPi OpenAI Realtime tool specs into Gemini Live `functionDeclarations`."""
+    decls: list[dict] = []
+    for t in tools or []:
+        if not isinstance(t, dict):
+            continue
+        name = str(t.get("name") or "").strip()
+        if not name:
+            continue
+        decl: dict = {
+            "name": name,
+            "description": str(t.get("description") or name).strip()[:480],
+        }
+        params = t.get("parameters")
+        if isinstance(params, dict):
+            g_params = _convert_json_schema_to_gemini(params)
+            if g_params.get("properties"):
+                decl["parameters"] = g_params
+        decls.append(decl)
+    return decls
+
+
+def build_gemini_live_setup_payload(
+    model_name: str,
+    voice: str,
+    instructions: str,
+    tools: list[dict] | None = None,
+) -> dict:
+    """Builds a Gemini Live BidiGenerateContent setup payload tuned for ~0.5s Chinese full-duplex latency."""
+    gen_cfg: dict = {
+        "responseModalities": ["AUDIO"],
+        "speechConfig": {
+            "voiceConfig": {
+                "prebuiltVoiceConfig": {"voiceName": voice or "Aoede"},
+            }
+        },
+    }
+    lower_m = (model_name or "").lower()
+    if "gemini-2.5-" in lower_m:
+        gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+    elif "gemini-3.1-" in lower_m or "gemini-4-" in lower_m:
+        gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
+
+    setup_obj: dict = {
+        "model": model_name,
+        "generationConfig": gen_cfg,
+        "systemInstruction": {"parts": [{"text": instructions}]},
+        "outputAudioTranscription": {},
+        "inputAudioTranscription": {},
+    }
+    decls = convert_openai_tools_to_gemini_declarations(tools or [])
+    if decls:
+        setup_obj["tools"] = [{"functionDeclarations": decls}]
+    return {"setup": setup_obj}
+
+
 def resolve_provider_and_voice(cfg: dict, req_provider: str | None, req_voice: str | None) -> tuple[str, str, str]:
-    """Returns (provider_id, kind, voice_id) with automatic fallback if a provider key is absent or OpenAI quota is cooling down."""
+    """Returns (provider_id, kind, voice_id) with automatic Gemini Live priority & failover."""
+    has_gemini = bool(cfg.get("GEMINI_LIVE_API_KEY")) and not is_gemini_server_key_cooling_down()
     has_openai = bool(cfg.get("OPENAI_REALTIME_API_KEY")) and not is_openai_server_key_cooling_down()
     has_qwen = bool(cfg.get("QWEN_AUDIO_API_KEY"))
+    prefer_gemini = has_gemini and str(cfg.get("GEMINI_LIVE_PREFER_DEFAULT", "1")).strip().lower() not in (
+        "0",
+        "false",
+        "no",
+    )
 
     pid = (req_provider or "").strip()
     if pid not in PROVIDERS:
-        pid = "openai-mini" if has_openai else "qwen"
+        if has_gemini:
+            pid = "gemini-live"
+        elif has_openai:
+            pid = "openai-mini"
+        else:
+            pid = "qwen"
+    elif prefer_gemini and pid != "gemini-live":
+        # Upgrade server-managed default calls (e.g. Build 131 sending qwen/openai-mini) to 0.5s Gemini Live!
+        pid = "gemini-live"
 
     spec = PROVIDERS[pid]
-    if spec["kind"] == "openai" and not has_openai and has_qwen:
-        pid = "qwen"
+    if spec["kind"] == "gemini" and not has_gemini:
+        pid = "openai-mini" if has_openai else "qwen"
         spec = PROVIDERS[pid]
-    elif spec["kind"] == "qwen" and not has_qwen and bool(cfg.get("OPENAI_REALTIME_API_KEY")):
-        pid = "openai-mini"
+    elif spec["kind"] == "openai" and not has_openai:
+        pid = "gemini-live" if has_gemini else ("qwen" if has_qwen else pid)
+        spec = PROVIDERS[pid]
+    elif spec["kind"] == "qwen" and not has_qwen:
+        pid = "gemini-live" if has_gemini else ("openai-mini" if bool(cfg.get("OPENAI_REALTIME_API_KEY")) else pid)
         spec = PROVIDERS[pid]
 
     clean_v = (req_voice or "").strip()
-    if spec["kind"] == "openai":
+    if spec["kind"] == "gemini":
+        voice = GEMINI_VOICES.get(clean_v, spec["default_voice"])
+    elif spec["kind"] == "openai":
         voice = OPENAI_VOICES.get(clean_v, spec["default_voice"])
     else:
         voice = QWEN_VOICES.get(clean_v, spec["default_voice"])
@@ -593,7 +782,12 @@ async def ws_recv_message(
             return (assembled_op, fragments[0] if len(fragments) == 1 else b"".join(fragments))
 
 
-async def open_upstream_ws(full_url: str, api_key: str, timeout: float = 10.0):
+async def open_upstream_ws(
+    full_url: str,
+    api_key: str,
+    timeout: float = 10.0,
+    use_bearer: bool = True,
+):
     u = urllib.parse.urlparse(full_url)
     ctx = ssl.create_default_context()
     reader, writer = await asyncio.wait_for(
@@ -608,6 +802,7 @@ async def open_upstream_ws(full_url: str, api_key: str, timeout: float = 10.0):
         pass
     ws_key = base64.b64encode(os.urandom(16)).decode()
     path = u.path + ("?" + u.query if u.query else "")
+    auth_hdr = f"Authorization: Bearer {api_key}\r\n" if (use_bearer and api_key) else ""
     req = (
         f"GET {path} HTTP/1.1\r\n"
         f"Host: {u.hostname}\r\n"
@@ -615,7 +810,7 @@ async def open_upstream_ws(full_url: str, api_key: str, timeout: float = 10.0):
         f"Connection: Upgrade\r\n"
         f"Sec-WebSocket-Key: {ws_key}\r\n"
         f"Sec-WebSocket-Version: 13\r\n"
-        f"Authorization: Bearer {api_key}\r\n\r\n"
+        f"{auth_hdr}\r\n"
     )
     writer.write(req.encode("utf-8"))
     await writer.drain()
@@ -793,10 +988,73 @@ async def synth_openai_greeting_chunks(cfg: dict, voice: str) -> list[str]:
     return split_pcm16_to_wav_b64_chunks(bytes(pcm), 24000)
 
 
+async def synth_gemini_greeting_chunks(cfg: dict, voice: str) -> list[str]:
+    api_key = cfg.get("GEMINI_LIVE_API_KEY", "").strip()
+    if not api_key:
+        return []
+    ws_base = cfg.get("GEMINI_LIVE_WS_URL") or (
+        "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+    )
+    model_name = cfg.get("GEMINI_LIVE_MODEL") or "models/gemini-3.1-flash-live-preview"
+    reader, writer = await open_upstream_ws(
+        f"{ws_base}?key={urllib.parse.quote(api_key)}",
+        "",
+        timeout=10.0,
+        use_bearer=False,
+    )
+    pcm = bytearray()
+    try:
+        setup = build_gemini_live_setup_payload(
+            model_name,
+            voice,
+            f"请直接用温暖热情的中文说出这句话，不要增减内容：{GREETING_TEXT}",
+            tools=[],
+        )
+        await ws_send_json(writer, setup, mask_client=True)
+        setup_msg = await asyncio.wait_for(ws_recv_message(reader, writer, is_client_side=True), timeout=8.0)
+        if not setup_msg or setup_msg[0] == 8:
+            return []
+        await ws_send_json(
+            writer,
+            {
+                "clientContent": {
+                    "turns": [{"role": "user", "parts": [{"text": f"请直接说出：{GREETING_TEXT}"}]}],
+                    "turnComplete": True,
+                }
+            },
+            mask_client=True,
+        )
+        deadline = time.time() + 10.0
+        while time.time() < deadline:
+            msg = await asyncio.wait_for(ws_recv_message(reader, writer, is_client_side=True), timeout=6.0)
+            if not msg or msg[0] == 8:
+                break
+            if msg[0] in (1, 2):
+                ev = json.loads(msg[1].decode("utf-8", errors="ignore"))
+                sc = ev.get("serverContent") or {}
+                for part in (sc.get("modelTurn") or {}).get("parts") or []:
+                    inl = part.get("inlineData") or {}
+                    if inl.get("data"):
+                        pcm.extend(base64.b64decode(inl["data"]))
+                if sc.get("turnComplete"):
+                    break
+    finally:
+        try:
+            writer.close()
+        except Exception:
+            pass
+    if not pcm:
+        return []
+    return split_pcm16_to_wav_b64_chunks(bytes(pcm), 24000)
+
+
 async def warm_greeting_cache(cfg: dict):
-    # Warm primary voices for both providers in parallel
+    # Warm primary voices for configured providers in parallel
     tasks = []
-    if cfg.get("OPENAI_REALTIME_API_KEY"):
+    if cfg.get("GEMINI_LIVE_API_KEY"):
+        for v in ("Aoede", "Kore"):
+            tasks.append(("gemini", v, synth_gemini_greeting_chunks(cfg, v)))
+    if cfg.get("OPENAI_REALTIME_API_KEY") and not is_openai_server_key_cooling_down():
         for v in ("coral", "marin", "cedar", "alloy"):
             tasks.append(("openai", v, synth_openai_greeting_chunks(cfg, v)))
     if cfg.get("QWEN_AUDIO_API_KEY"):
@@ -1920,7 +2178,7 @@ def _sanitize_voice_app_commands(raw_cmds) -> list[dict]:
     valid_shadings = {"fabric", "plastic", "crisp", "smooth", "flat"}
     valid_hats = {"none", "beret", "beanie", "cap", "crown"}
     valid_glasses = {"none", "round", "square", "shades"}
-    valid_providers = {"openai-mini", "openai-pro", "qwen"}
+    valid_providers = {"gemini-live", "openai-mini", "openai-pro", "qwen"}
     valid_navs = {
         "home", "classes", "homeroom", "tasks", "workbench", "chat",
         "classroom_live", "schedule", "settings", "zhixue", "question_bank", "student",
@@ -5453,6 +5711,8 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                 return
 
             avail = []
+            if cfg.get("GEMINI_LIVE_API_KEY") and not is_gemini_server_key_cooling_down():
+                avail.append("gemini-live")
             if cfg.get("OPENAI_REALTIME_API_KEY") and not is_openai_server_key_cooling_down():
                 avail.extend(["openai-mini", "openai-pro"])
             if cfg.get("QWEN_AUDIO_API_KEY"):
@@ -5464,6 +5724,8 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     "ok": True,
                     "service": "edupi-voice-relay",
                     "providers": avail,
+                    "gemini_model": cfg.get("GEMINI_LIVE_MODEL") if cfg.get("GEMINI_LIVE_API_KEY") else None,
+                    "gemini_cooling_down": is_gemini_server_key_cooling_down(),
                     "openai_cooling_down": is_openai_server_key_cooling_down(),
                     "ffmpeg_available": bool(shutil.which("ffmpeg")),
                     "cached_greetings": sorted(GREETING_CACHE.keys()),
@@ -5471,11 +5733,13 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                         "aec_skip_greeting",
                         "voice_end_call",
                         "unified_session_background_dispatch",
+                        "gemini_live_native_audio",
                         "qwen_fast_streaming_tts",
                         "wslh_voice_tools",
                         "walkie_talkie",
                         "undo_5s",
                         "openai_to_qwen_failover",
+                        "gemini_to_qwen_failover",
                         "internal_m4a_asr",
                     ],
                 },
@@ -5538,14 +5802,16 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                 wslh_class_name,
                 client_app_state,
             )
+            auth_kind = "qwen" if kind == "gemini" else kind
+            auth_provider = "qwen" if provider_id == "gemini-live" else provider_id
             voice_auth = await loop.run_in_executor(
                 None,
                 authorize_voice_quota_sync,
                 cfg,
                 token,
                 workspace_id,
-                provider_id,
-                kind,
+                auth_provider,
+                auth_kind,
                 True,
             )
         except PermissionError as pe:
@@ -5558,12 +5824,18 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
 
         eff_kind = str(voice_auth.get("effective_kind") or kind)
         if voice_auth.get("using_custom_key") and eff_kind in ("openai", "qwen") and eff_kind != kind:
+            # User configured their own BYOK OpenAI/Qwen voice key; honor it strictly without server override
+            cfg_no_gem = {**cfg, "GEMINI_LIVE_API_KEY": ""}
             provider_id, kind, voice = resolve_provider_and_voice(
-                cfg,
+                cfg_no_gem,
                 "qwen" if eff_kind == "qwen" else "openai-mini",
                 auth_req.get("voice"),
             )
-        model_id = PROVIDERS[provider_id]["model"]
+        model_id = (
+            cfg.get("GEMINI_LIVE_MODEL", PROVIDERS["gemini-live"]["model"])
+            if kind == "gemini"
+            else PROVIDERS[provider_id]["model"]
+        )
 
         if opening_briefing:
             instructions = (
@@ -5590,17 +5862,37 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
             and cfg.get("QWEN_AUDIO_API_KEY", "").strip()
         )
         if kind == "openai" and can_failover_to_qwen and is_openai_server_key_cooling_down():
-            provider_id, kind, voice = resolve_provider_and_voice(cfg, "qwen", auth_req.get("voice"))
-            model_id = PROVIDERS[provider_id]["model"]
+            cfg_no_oai = {**cfg, "OPENAI_REALTIME_API_KEY": ""}
+            provider_id, kind, voice = resolve_provider_and_voice(cfg_no_oai, "qwen", auth_req.get("voice"))
+            model_id = (
+                cfg.get("GEMINI_LIVE_MODEL", PROVIDERS["gemini-live"]["model"])
+                if kind == "gemini"
+                else PROVIDERS[provider_id]["model"]
+            )
 
         u_reader = None
         last_connect_err = "实时语音通道连接失败"
-        for attempt in range(2):
-            model_id = PROVIDERS[provider_id]["model"]
+        gemini_models_queue = [
+            cfg.get("GEMINI_LIVE_MODEL", "models/gemini-3.1-flash-live-preview").strip(),
+            cfg.get("GEMINI_LIVE_FALLBACK_MODEL", "models/gemini-2.5-flash-native-audio-preview-12-2025").strip(),
+        ]
+        gemini_attempt_idx = 0
+
+        for attempt in range(3):
+            if kind == "gemini":
+                model_id = gemini_models_queue[min(gemini_attempt_idx, len(gemini_models_queue) - 1)]
+            else:
+                model_id = PROVIDERS[provider_id]["model"]
+
             if voice_auth.get("using_custom_key"):
                 upstream_key = str(voice_auth.get("custom_api_key") or "").strip()
             elif voice_auth.get("allow_server_fallback") is True:
-                upstream_key = cfg.get("OPENAI_REALTIME_API_KEY", "").strip() if kind == "openai" else cfg.get("QWEN_AUDIO_API_KEY", "").strip()
+                if kind == "gemini":
+                    upstream_key = cfg.get("GEMINI_LIVE_API_KEY", "").strip()
+                elif kind == "openai":
+                    upstream_key = cfg.get("OPENAI_REALTIME_API_KEY", "").strip()
+                else:
+                    upstream_key = cfg.get("QWEN_AUDIO_API_KEY", "").strip()
             else:
                 upstream_key = ""
 
@@ -5608,13 +5900,46 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                 await ws_send_json(c_writer, {"type": "error", "code": "byok_required", "message": "请先在「模型与密钥」中配置对应的语音 API Key"}, lock=c_lock)
                 return
 
-            if kind == "openai":
+            if kind == "gemini":
+                ws_base = cfg.get("GEMINI_LIVE_WS_URL") or (
+                    "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+                )
+                upstream_url = f"{ws_base}?key={urllib.parse.quote(upstream_key)}"
+            elif kind == "openai":
                 upstream_url = f"wss://api.openai.com/v1/realtime?model={urllib.parse.quote(model_id)}"
             else:
                 upstream_url = f"{cfg['QWEN_AUDIO_REALTIME_WS_URL']}?model={urllib.parse.quote(cfg['QWEN_AUDIO_REALTIME_MODEL'])}"
 
             try:
-                u_reader, u_writer = await open_upstream_ws(upstream_url, upstream_key, timeout=10.0)
+                u_reader, u_writer = await open_upstream_ws(
+                    upstream_url,
+                    upstream_key,
+                    timeout=10.0,
+                    use_bearer=(kind != "gemini"),
+                )
+                if kind == "gemini":
+                    setup_payload = build_gemini_live_setup_payload(
+                        model_id,
+                        voice,
+                        instructions,
+                        tools=active_realtime_tools,
+                    )
+                    await ws_send_json(u_writer, setup_payload, mask_client=True)
+                    setup_msg = await asyncio.wait_for(
+                        ws_recv_message(u_reader, u_writer, is_client_side=True, write_lock=u_lock),
+                        timeout=8.0,
+                    )
+                    if not setup_msg:
+                        raise RuntimeError("Gemini Live 握手中断")
+                    if setup_msg[0] == 8:
+                        close_code = struct.unpack(">H", setup_msg[1][:2])[0] if len(setup_msg[1]) >= 2 else 0
+                        close_reason = setup_msg[1][2:].decode("utf-8", errors="ignore") if len(setup_msg[1]) > 2 else ""
+                        raise RuntimeError(f"Gemini Live setup close {close_code}: {close_reason[:180]}")
+                    setup_ev = json.loads(setup_msg[1].decode("utf-8", errors="ignore"))
+                    if "setupComplete" not in setup_ev:
+                        raise RuntimeError(f"Gemini Live setup unexpected: {str(setup_ev)[:140]}")
+                    break
+
                 created_msg = await asyncio.wait_for(ws_recv_message(u_reader, u_writer, is_client_side=True, write_lock=u_lock), timeout=8.0)
                 if not created_msg or created_msg[0] != 1:
                     raise RuntimeError("语音会话初始化失败")
@@ -5701,11 +6026,34 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                         pass
                     u_writer = None
                     u_reader = None
+                if kind == "gemini":
+                    if is_gemini_quota_error(exc):
+                        mark_gemini_quota_exhausted(last_connect_err)
+                        if can_failover_to_qwen:
+                            log.warning("Gemini Live quota error (%s); failing over to Qwen ws=%s", last_connect_err[:120], workspace_id[:8])
+                            cfg_no_gem = {**cfg, "GEMINI_LIVE_API_KEY": ""}
+                            provider_id, kind, voice = resolve_provider_and_voice(cfg_no_gem, "qwen", auth_req.get("voice"))
+                            continue
+                    elif gemini_attempt_idx + 1 < len(gemini_models_queue):
+                        gemini_attempt_idx += 1
+                        log.warning(
+                            "Gemini Live primary model failed (%s); trying fallback model %s ws=%s",
+                            last_connect_err[:120],
+                            gemini_models_queue[gemini_attempt_idx],
+                            workspace_id[:8],
+                        )
+                        continue
+                    elif can_failover_to_qwen:
+                        log.warning("Gemini Live failed (%s); failing over to Qwen Realtime ws=%s", last_connect_err[:120], workspace_id[:8])
+                        cfg_no_gem = {**cfg, "GEMINI_LIVE_API_KEY": ""}
+                        provider_id, kind, voice = resolve_provider_and_voice(cfg_no_gem, "qwen", auth_req.get("voice"))
+                        continue
                 if kind == "openai" and can_failover_to_qwen and attempt == 0:
                     if is_openai_quota_error(exc):
                         mark_openai_quota_exhausted(last_connect_err)
                     log.warning("OpenAI Realtime failed (%s); auto-failing over call to Qwen Realtime ws=%s", last_connect_err[:120], workspace_id[:8])
-                    provider_id, kind, voice = resolve_provider_and_voice(cfg, "qwen", auth_req.get("voice"))
+                    cfg_no_oai = {**cfg, "OPENAI_REALTIME_API_KEY": "", "GEMINI_LIVE_API_KEY": ""}
+                    provider_id, kind, voice = resolve_provider_and_voice(cfg_no_oai, "qwen", auth_req.get("voice"))
                     continue
                 log.error("Upstream connect error (%s %s): %s", provider_id, peer, last_connect_err)
                 await ws_send_json(c_writer, {"type": "error", "message": f"实时语音通道连接失败：{last_connect_err[:140]}"}, lock=c_lock)
@@ -5816,6 +6164,8 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                 turn_state["tts_turn"] = None
 
         async def send_upstream_response_create() -> None:
+            if kind == "gemini":
+                return
             if kind == "openai":
                 await ws_send_json(u_writer, {"type": "response.create"}, mask_client=True, lock=u_lock)
             else:
@@ -5831,28 +6181,38 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                 f"[系统指令：老师刚接听你的紧急来电「{urgent_title or '紧急事项'}」，"
                 f"请立刻直接用自然口语向老师汇报以下内容，并询问如何处理]\n{opening_briefing}"
             )
-            await ws_send_json(
-                u_writer,
-                {
-                    "type": "conversation.item.create",
-                    "item": {
-                        "type": "message",
-                        "role": "user",
-                        "content": [{"type": "input_text", "text": cue}],
+            if kind == "gemini":
+                await ws_send_json(
+                    u_writer,
+                    {
+                        "clientContent": {
+                            "turns": [{"role": "user", "parts": [{"text": cue}]}],
+                            "turnComplete": True,
+                        }
                     },
-                },
-                mask_client=True,
-                lock=u_lock,
-            )
-            await send_upstream_response_create()
+                    mask_client=True,
+                    lock=u_lock,
+                )
+            else:
+                await ws_send_json(
+                    u_writer,
+                    {
+                        "type": "conversation.item.create",
+                        "item": {
+                            "type": "message",
+                            "role": "user",
+                            "content": [{"type": "input_text", "text": cue}],
+                        },
+                    },
+                    mask_client=True,
+                    lock=u_lock,
+                )
+                await send_upstream_response_create()
             log.info("Triggered urgent call opening briefing ws=%s title=%s", workspace_id[:8], (urgent_title or "")[:36])
 
-        # OpenAI streams ultra-fast; 600ms smooth chunk cushion (28,800B @ 24kHz PCM16 -> 19.2KB 16kHz WAV)
-        # eliminates China<->US cross-border audio underrun/stutter while keeping <0.7s latency!
-        # Qwen token-plan generates slower than 1x realtime (RTF 4x-10x), so buffer the entire sentence
-        # and flush continuously in smooth 16kHz WAV chunks on response.done (ZERO mid-sentence stutter!).
-        FIRST_CHUNK_BYTES = 28_800
-        NEXT_CHUNK_BYTES = 28_800
+        # Gemini Live & OpenAI stream native 24kHz PCM16 ultra-fast; 400-500ms cushion keeps audio silky smooth
+        FIRST_CHUNK_BYTES = 19_200 if kind == "gemini" else 28_800
+        NEXT_CHUNK_BYTES = 24_000 if kind == "gemini" else 28_800
 
         async def flush_audio_chunk(final: bool = False):
             buf = turn_state["pcm_buf"]
@@ -5938,20 +6298,40 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                             # Immediately mute phone speaker so remaining barge-in speech is echo-free
                             await ws_send_json(c_writer, {"type": "vad_start"}, lock=c_lock)
                         for pcm16_out in chunks_to_send:
-                            if kind == "openai":
+                            if kind == "gemini":
+                                await ws_send_json(
+                                    u_writer,
+                                    {
+                                        "realtimeInput": {
+                                            "audio": {
+                                                "data": base64.b64encode(pcm16_out).decode("ascii"),
+                                                "mimeType": "audio/pcm;rate=16000",
+                                            }
+                                        }
+                                    },
+                                    mask_client=True,
+                                    lock=u_lock,
+                                )
+                            elif kind == "openai":
                                 if pcm16_out and any(pcm16_out):
                                     raw24 = upsample_pcm16_16k_to_24k(pcm16_out)
                                 else:
                                     raw24 = b"\x00" * ((len(pcm16_out) // 2) * 3)
                                 b64_out = base64.b64encode(raw24).decode("ascii")
+                                await ws_send_json(
+                                    u_writer,
+                                    {"type": "input_audio_buffer.append", "audio": b64_out},
+                                    mask_client=True,
+                                    lock=u_lock,
+                                )
                             else:
                                 b64_out = base64.b64encode(pcm16_out).decode("ascii")
-                            await ws_send_json(
-                                u_writer,
-                                {"type": "input_audio_buffer.append", "audio": b64_out},
-                                mask_client=True,
-                                lock=u_lock,
-                            )
+                                await ws_send_json(
+                                    u_writer,
+                                    {"type": "input_audio_buffer.append", "audio": b64_out},
+                                    mask_client=True,
+                                    lock=u_lock,
+                                )
                         if should_commit:
                             log.info(
                                 "VAD quiet watchdog auto-commit ws=%s floor=%.3f",
@@ -5959,17 +6339,33 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                                 acoustic_gate.noise_floor_rms,
                             )
                             await ws_send_json(c_writer, {"type": "vad_stop"}, lock=c_lock)
-                            await ws_send_json(
-                                u_writer,
-                                {"type": "input_audio_buffer.commit"},
-                                mask_client=True,
-                                lock=u_lock,
-                            )
-                            await send_upstream_response_create()
+                            if kind == "gemini":
+                                await ws_send_json(
+                                    u_writer,
+                                    {"realtimeInput": {"audioStreamEnd": True}},
+                                    mask_client=True,
+                                    lock=u_lock,
+                                )
+                            else:
+                                await ws_send_json(
+                                    u_writer,
+                                    {"type": "input_audio_buffer.commit"},
+                                    mask_client=True,
+                                    lock=u_lock,
+                                )
+                                await send_upstream_response_create()
                 elif t == "commit":
                     acoustic_gate.on_vad_stop()
-                    await ws_send_json(u_writer, {"type": "input_audio_buffer.commit"}, mask_client=True, lock=u_lock)
-                    await send_upstream_response_create()
+                    if kind == "gemini":
+                        await ws_send_json(
+                            u_writer,
+                            {"realtimeInput": {"audioStreamEnd": True}},
+                            mask_client=True,
+                            lock=u_lock,
+                        )
+                    else:
+                        await ws_send_json(u_writer, {"type": "input_audio_buffer.commit"}, mask_client=True, lock=u_lock)
+                        await send_upstream_response_create()
                 elif t == "interrupt":
                     cancel_active_qwen_tts()
                     acoustic_gate.on_barge_in_or_interrupt()
@@ -5977,29 +6373,45 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     turn_state["turn_id"] += 1
                     turn_state["chunk_seq"] = 0
                     turn_state["assistant_text"].clear()
-                    if turn_state["response_active"]:
-                        await ws_send_json(u_writer, {"type": "response.cancel"}, mask_client=True, lock=u_lock)
+                    if kind == "gemini":
                         turn_state["response_active"] = False
-                    await ws_send_json(u_writer, {"type": "input_audio_buffer.clear"}, mask_client=True, lock=u_lock)
+                    else:
+                        if turn_state["response_active"]:
+                            await ws_send_json(u_writer, {"type": "response.cancel"}, mask_client=True, lock=u_lock)
+                            turn_state["response_active"] = False
+                        await ws_send_json(u_writer, {"type": "input_audio_buffer.clear"}, mask_client=True, lock=u_lock)
                 elif t == "text":
                     txt = str(data.get("text") or "").strip()[:800]
                     if txt:
                         cancel_active_qwen_tts()
                         turn_state["user_transcript"] = txt
-                        await ws_send_json(
-                            u_writer,
-                            {
-                                "type": "conversation.item.create",
-                                "item": {
-                                    "type": "message",
-                                    "role": "user",
-                                    "content": [{"type": "input_text", "text": txt}],
+                        if kind == "gemini":
+                            await ws_send_json(
+                                u_writer,
+                                {
+                                    "clientContent": {
+                                        "turns": [{"role": "user", "parts": [{"text": txt}]}],
+                                        "turnComplete": True,
+                                    }
                                 },
-                            },
-                            mask_client=True,
-                            lock=u_lock,
-                        )
-                        await send_upstream_response_create()
+                                mask_client=True,
+                                lock=u_lock,
+                            )
+                        else:
+                            await ws_send_json(
+                                u_writer,
+                                {
+                                    "type": "conversation.item.create",
+                                    "item": {
+                                        "type": "message",
+                                        "role": "user",
+                                        "content": [{"type": "input_text", "text": txt}],
+                                    },
+                                },
+                                mask_client=True,
+                                lock=u_lock,
+                            )
+                            await send_upstream_response_create()
                 elif t == "set_voice":
                     _, _, next_v = resolve_provider_and_voice(cfg, provider_id, data.get("voice"))
                     if next_v != voice:
@@ -6016,18 +6428,327 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                 elif t == "ping":
                     await ws_send_json(c_writer, {"type": "pong"}, lock=c_lock)
 
+        async def _execute_and_emit_voice_tool(fn_name: str, raw_args: str) -> dict:
+            tool_zh = TOOL_ZH_LABELS.get(fn_name, fn_name)
+            await ws_send_json(
+                c_writer,
+                {"type": "tool_event", "status": "running", "tool": fn_name, "label": f"正在{tool_zh}…"},
+                lock=c_lock,
+            )
+            log.info("Voice tool call ws=%s fn=%s args=%s", workspace_id[:8], fn_name, raw_args[:120])
+            tool_res = await loop.run_in_executor(
+                None,
+                execute_voice_tool_sync,
+                cfg,
+                token,
+                user_id,
+                workspace_id,
+                turn_state["session_id"],
+                fn_name,
+                raw_args,
+                wslh_token,
+                wslh_class_id,
+                voice_auth,
+            )
+            log.info(
+                "Voice tool done ws=%s fn=%s ok=%s ms=%s sid=%s",
+                workspace_id[:8],
+                fn_name,
+                tool_res.get("ok"),
+                tool_res.get("ms"),
+                str(tool_res.get("session_id") or turn_state["session_id"])[:16],
+            )
+            if tool_res.get("ok") and tool_res.get("session_id"):
+                bound_sid = str(tool_res["session_id"])
+                turn_state["session_id"] = bound_sid
+                if fn_name == "dispatch_heavy_task":
+                    turn_state["dispatched_in_turn"] = True
+                await ws_send_json(
+                    c_writer,
+                    {
+                        "type": "session_bound",
+                        "session_id": bound_sid,
+                        "background_running": fn_name == "dispatch_heavy_task",
+                        "title": tool_res.get("title"),
+                    },
+                    lock=c_lock,
+                )
+            if tool_res.get("ok") and isinstance(tool_res.get("app_control"), dict):
+                ac_obj = tool_res["app_control"]
+                await ws_send_json(
+                    c_writer,
+                    {
+                        "type": "app_control",
+                        "action_id": ac_obj.get("action_id"),
+                        "summary": ac_obj.get("summary") or "已执行应用控制",
+                        "commands": ac_obj.get("commands") or [],
+                    },
+                    lock=c_lock,
+                )
+            elif tool_res.get("ok") and isinstance(tool_res.get("invalidate_scopes"), list):
+                await ws_send_json(
+                    c_writer,
+                    {
+                        "type": "app_control",
+                        "action_id": f"vinv_{uuid.uuid4().hex[:8]}",
+                        "summary": "",
+                        "commands": [{"op": "invalidate_queries", "scopes": tool_res["invalidate_scopes"]}],
+                    },
+                    lock=c_lock,
+                )
+            if fn_name == "end_call" or tool_res.get("end_call"):
+                turn_state["end_call_requested"] = True
+                await ws_send_json(
+                    c_writer,
+                    {"type": "call_end_requested", "reason": tool_res.get("reason") or "老师道别"},
+                    lock=c_lock,
+                )
+            detail = str(
+                tool_res.get("title")
+                or tool_res.get("student")
+                or tool_res.get("name")
+                or ""
+            ).strip()
+            done_label = (
+                str(tool_res.get("undo_label") or "")
+                or f"已{tool_zh}{f' · {detail[:18]}' if detail else ''}"
+                if tool_res.get("ok")
+                else f"{tool_zh}未完成"
+            )
+            await ws_send_json(
+                c_writer,
+                {
+                    "type": "tool_event",
+                    "status": "done",
+                    "tool": fn_name,
+                    "ok": bool(tool_res.get("ok")),
+                    "label": done_label,
+                    "undo_token": tool_res.get("undo_token"),
+                    "ms": tool_res.get("ms"),
+                },
+                lock=c_lock,
+            )
+            return tool_res
+
+        async def _finalize_completed_turn(
+            cap_tid: int,
+            cap_u: str,
+            cap_a: str,
+            cap_dispatched: bool,
+            cap_end: bool,
+            cap_opening: bool,
+        ) -> None:
+            if not cap_opening and not cap_end and cap_u and GOODBYE_INTENT_RE.search(cap_u):
+                cap_end = True
+                await ws_send_json(
+                    c_writer,
+                    {"type": "call_end_requested", "reason": "语音道别挂断"},
+                    lock=c_lock,
+                )
+            if not cap_opening and not cap_dispatched and cap_u and (
+                HEAVY_TASK_INTENT_RE.search(cap_u)
+                or (cap_a and PROMISED_DISPATCH_RE.search(cap_a))
+            ):
+                clean_instr = GOODBYE_INTENT_RE.sub("", cap_u).strip(" ，。！？,!?")
+                if clean_instr:
+                    log.info("Safety-net background dispatch ws=%s instr=%s", workspace_id[:8], clean_instr[:80])
+                    auto_res = await loop.run_in_executor(
+                        None,
+                        execute_voice_tool_sync,
+                        cfg,
+                        token,
+                        user_id,
+                        workspace_id,
+                        turn_state["session_id"],
+                        "dispatch_heavy_task",
+                        json.dumps({"instruction": clean_instr}, ensure_ascii=False),
+                        wslh_token,
+                        wslh_class_id,
+                    )
+                    if auto_res.get("ok") and auto_res.get("session_id"):
+                        bound_sid = str(auto_res["session_id"])
+                        turn_state["session_id"] = bound_sid
+                        cap_dispatched = True
+                        await ws_send_json(
+                            c_writer,
+                            {
+                                "type": "tool_event",
+                                "status": "done",
+                                "tool": "dispatch_heavy_task",
+                                "ok": True,
+                                "label": f"已后台挂载执行 · {clean_instr[:16]}",
+                                "ms": auto_res.get("ms"),
+                            },
+                            lock=c_lock,
+                        )
+                        await ws_send_json(
+                            c_writer,
+                            {
+                                "type": "session_bound",
+                                "session_id": bound_sid,
+                                "background_running": True,
+                                "title": auto_res.get("title") or clean_instr[:20],
+                            },
+                            lock=c_lock,
+                        )
+            if (cap_u or cap_a) and not cap_dispatched:
+                try:
+                    eff_sid = await loop.run_in_executor(
+                        None,
+                        persist_voice_turn_sync,
+                        cfg,
+                        workspace_id,
+                        turn_state["session_id"],
+                        provider_id,
+                        cap_u,
+                        cap_a,
+                        user_id,
+                        "📞",
+                    )
+                    if eff_sid:
+                        turn_state["session_id"] = eff_sid
+                except Exception as exc:
+                    log.warning("turn_done persist failed: %s", exc)
+            await ws_send_json(
+                c_writer,
+                {
+                    "type": "turn_done",
+                    "turn_id": cap_tid,
+                    "session_id": turn_state["session_id"] or None,
+                    "user_transcript": cap_u,
+                    "assistant_text": cap_a,
+                    "end_call": cap_end,
+                    "background_running": cap_dispatched,
+                },
+                lock=c_lock,
+            )
+
         async def upstream_to_client():
+            async def ensure_gemini_turn_started() -> None:
+                if not turn_state["response_active"]:
+                    acoustic_gate.on_response_created()
+                    turn_state["turn_id"] += 1
+                    turn_state["chunk_seq"] = 0
+                    turn_state["pcm_buf"].clear()
+                    turn_state["assistant_text"].clear()
+                    turn_state["response_active"] = True
+                    await ws_send_json(
+                        c_writer,
+                        {"type": "response_start", "turn_id": turn_state["turn_id"]},
+                        lock=c_lock,
+                    )
+
             while not stop_event.is_set():
                 msg = await ws_recv_message(u_reader, u_writer, is_client_side=True, write_lock=u_lock)
                 if not msg or msg[0] == 8:
                     stop_event.set()
                     break
-                if msg[0] != 1:
+                # Gemini Live sends UTF-8 JSON inside binary frames (opcode 2) as well as text frames (opcode 1)
+                if msg[0] not in (1, 2):
                     continue
                 try:
                     ev = json.loads(msg[1].decode("utf-8"))
                 except Exception:
                     continue
+
+                if kind == "gemini":
+                    if ev.get("toolCall"):
+                        fcs = ev["toolCall"].get("functionCalls") or []
+                        fn_responses = []
+                        for fc in fcs:
+                            call_id = str(fc.get("id") or f"gem_{uuid.uuid4().hex[:8]}")
+                            fn_name = str(fc.get("name") or "").strip()
+                            if not fn_name:
+                                continue
+                            raw_args = json.dumps(fc.get("args") or {}, ensure_ascii=False)
+                            tool_res = await _execute_and_emit_voice_tool(fn_name, raw_args)
+                            fn_responses.append(
+                                {
+                                    "id": call_id,
+                                    "name": fn_name,
+                                    "response": tool_res if isinstance(tool_res, dict) else {"result": tool_res},
+                                }
+                            )
+                        if fn_responses:
+                            await ws_send_json(
+                                u_writer,
+                                {"toolResponse": {"functionResponses": fn_responses}},
+                                mask_client=True,
+                                lock=u_lock,
+                            )
+                        continue
+
+                    sc = ev.get("serverContent") or {}
+                    if not sc:
+                        continue
+
+                    in_tr = (sc.get("inputTranscription") or {}).get("text")
+                    if isinstance(in_tr, str) and in_tr:
+                        if not acoustic_gate.vad_speaking:
+                            acoustic_gate.on_vad_start()
+                        prev_u = turn_state["user_transcript"]
+                        turn_state["user_transcript"] = (prev_u + in_tr).strip()
+                        await ws_send_json(
+                            c_writer,
+                            {"type": "user_transcript", "text": turn_state["user_transcript"]},
+                            lock=c_lock,
+                        )
+
+                    if sc.get("interrupted"):
+                        acoustic_gate.on_response_cancelled()
+                        turn_state["pcm_buf"].clear()
+                        turn_state["assistant_text"].clear()
+                        turn_state["response_active"] = False
+                        log.info("Gemini Live turn %d interrupted (native barge-in)", turn_state["turn_id"])
+                        await ws_send_json(c_writer, {"type": "vad_start"}, lock=c_lock)
+                        continue
+
+                    mt = sc.get("modelTurn") or {}
+                    for part in mt.get("parts") or []:
+                        inl = part.get("inlineData") or {}
+                        b64_aud = inl.get("data")
+                        if isinstance(b64_aud, str) and b64_aud:
+                            await ensure_gemini_turn_started()
+                            turn_state["pcm_buf"].extend(base64.b64decode(b64_aud))
+                            threshold = FIRST_CHUNK_BYTES if turn_state["chunk_seq"] == 0 else NEXT_CHUNK_BYTES
+                            if len(turn_state["pcm_buf"]) >= threshold:
+                                await flush_audio_chunk(final=False)
+
+                    out_tr = (sc.get("outputTranscription") or {}).get("text")
+                    if isinstance(out_tr, str) and out_tr:
+                        await ensure_gemini_turn_started()
+                        turn_state["assistant_text"].append(out_tr)
+                        await ws_send_json(
+                            c_writer,
+                            {"type": "assistant_text_delta", "turn_id": turn_state["turn_id"], "delta": out_tr},
+                            lock=c_lock,
+                        )
+
+                    if sc.get("turnComplete"):
+                        await flush_audio_chunk(final=True)
+                        turn_state["response_active"] = False
+                        captured_turn_id = turn_state["turn_id"]
+                        u_txt = turn_state["user_transcript"]
+                        a_txt = "".join(turn_state["assistant_text"]).strip()
+                        dispatched_in_turn = bool(turn_state.get("dispatched_in_turn"))
+                        end_call_flag = bool(turn_state.get("end_call_requested"))
+                        is_opening_turn = bool(turn_state.get("is_opening_briefing_turn"))
+                        turn_state["user_transcript"] = ""
+                        turn_state["assistant_text"].clear()
+                        turn_state["end_call_requested"] = False
+                        turn_state["dispatched_in_turn"] = False
+                        turn_state["is_opening_briefing_turn"] = False
+                        if u_txt or a_txt or captured_turn_id > 0:
+                            await _finalize_completed_turn(
+                                captured_turn_id,
+                                u_txt,
+                                a_txt,
+                                dispatched_in_turn,
+                                end_call_flag,
+                                is_opening_turn,
+                            )
+                    continue
+
                 t = ev.get("type", "")
                 if t == "input_audio_buffer.speech_started":
                     cancel_active_qwen_tts()
@@ -6071,105 +6792,7 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     raw_args = str(ev.get("arguments") or "{}")
                     if call_id and fn_name:
                         turn_state["pending_tool_calls"] += 1
-                        tool_zh = TOOL_ZH_LABELS.get(fn_name, fn_name)
-                        await ws_send_json(
-                            c_writer,
-                            {"type": "tool_event", "status": "running", "tool": fn_name, "label": f"正在{tool_zh}…"},
-                            lock=c_lock,
-                        )
-                        log.info("Voice tool call ws=%s fn=%s args=%s", workspace_id[:8], fn_name, raw_args[:120])
-                        tool_res = await loop.run_in_executor(
-                            None,
-                            execute_voice_tool_sync,
-                            cfg,
-                            token,
-                            user_id,
-                            workspace_id,
-                            turn_state["session_id"],
-                            fn_name,
-                            raw_args,
-                            wslh_token,
-                            wslh_class_id,
-                            voice_auth,
-                        )
-                        log.info(
-                            "Voice tool done ws=%s fn=%s ok=%s ms=%s sid=%s",
-                            workspace_id[:8],
-                            fn_name,
-                            tool_res.get("ok"),
-                            tool_res.get("ms"),
-                            str(tool_res.get("session_id") or turn_state["session_id"])[:16],
-                        )
-                        if tool_res.get("ok") and tool_res.get("session_id"):
-                            bound_sid = str(tool_res["session_id"])
-                            turn_state["session_id"] = bound_sid
-                            if fn_name == "dispatch_heavy_task":
-                                turn_state["dispatched_in_turn"] = True
-                            await ws_send_json(
-                                c_writer,
-                                {
-                                    "type": "session_bound",
-                                    "session_id": bound_sid,
-                                    "background_running": fn_name == "dispatch_heavy_task",
-                                    "title": tool_res.get("title"),
-                                },
-                                lock=c_lock,
-                            )
-                        if tool_res.get("ok") and isinstance(tool_res.get("app_control"), dict):
-                            ac_obj = tool_res["app_control"]
-                            await ws_send_json(
-                                c_writer,
-                                {
-                                    "type": "app_control",
-                                    "action_id": ac_obj.get("action_id"),
-                                    "summary": ac_obj.get("summary") or "已执行应用控制",
-                                    "commands": ac_obj.get("commands") or [],
-                                },
-                                lock=c_lock,
-                            )
-                        elif tool_res.get("ok") and isinstance(tool_res.get("invalidate_scopes"), list):
-                            await ws_send_json(
-                                c_writer,
-                                {
-                                    "type": "app_control",
-                                    "action_id": f"vinv_{uuid.uuid4().hex[:8]}",
-                                    "summary": "",
-                                    "commands": [{"op": "invalidate_queries", "scopes": tool_res["invalidate_scopes"]}],
-                                },
-                                lock=c_lock,
-                            )
-                        if fn_name == "end_call" or tool_res.get("end_call"):
-                            turn_state["end_call_requested"] = True
-                            await ws_send_json(
-                                c_writer,
-                                {"type": "call_end_requested", "reason": tool_res.get("reason") or "老师道别"},
-                                lock=c_lock,
-                            )
-                        detail = str(
-                            tool_res.get("title")
-                            or tool_res.get("student")
-                            or tool_res.get("name")
-                            or ""
-                        ).strip()
-                        done_label = (
-                            str(tool_res.get("undo_label") or "")
-                            or f"已{tool_zh}{f' · {detail[:18]}' if detail else ''}"
-                            if tool_res.get("ok")
-                            else f"{tool_zh}未完成"
-                        )
-                        await ws_send_json(
-                            c_writer,
-                            {
-                                "type": "tool_event",
-                                "status": "done",
-                                "tool": fn_name,
-                                "ok": bool(tool_res.get("ok")),
-                                "label": done_label,
-                                "undo_token": tool_res.get("undo_token"),
-                                "ms": tool_res.get("ms"),
-                            },
-                            lock=c_lock,
-                        )
+                        tool_res = await _execute_and_emit_voice_tool(fn_name, raw_args)
                         await ws_send_json(
                             u_writer,
                             {
@@ -6230,7 +6853,6 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                     outputs = resp_obj.get("output") or []
                     has_fn_call = any(isinstance(o, dict) and o.get("type") == "function_call" for o in outputs)
                     if turn_state["pending_tool_calls"] > 0 or (has_fn_call and not turn_state["assistant_text"] and turn_state["chunk_seq"] == 0 and not turn_state["pcm_buf"]):
-                        # All tool calls for this response are done; now request the spoken confirmation cleanly!
                         cancel_active_qwen_tts()
                         turn_state["pending_tool_calls"] = 0
                         await send_upstream_response_create()
@@ -6256,94 +6878,12 @@ async def handle_client(cfg: dict, c_reader: asyncio.StreamReader, c_writer: asy
                         cap_end=end_call_flag,
                         cap_opening=is_opening_turn,
                     ):
-                        if not cap_opening and not cap_end and cap_u and GOODBYE_INTENT_RE.search(cap_u):
-                            cap_end = True
-                            await ws_send_json(
-                                c_writer,
-                                {"type": "call_end_requested", "reason": "语音道别挂断"},
-                                lock=c_lock,
-                            )
-                        if not cap_opening and not cap_dispatched and cap_u and (
-                            HEAVY_TASK_INTENT_RE.search(cap_u)
-                            or (cap_a and PROMISED_DISPATCH_RE.search(cap_a))
-                        ):
-                            clean_instr = GOODBYE_INTENT_RE.sub("", cap_u).strip(" ，。！？,!?")
-                            if clean_instr:
-                                log.info("Safety-net background dispatch ws=%s instr=%s", workspace_id[:8], clean_instr[:80])
-                                auto_res = await loop.run_in_executor(
-                                    None,
-                                    execute_voice_tool_sync,
-                                    cfg,
-                                    token,
-                                    user_id,
-                                    workspace_id,
-                                    turn_state["session_id"],
-                                    "dispatch_heavy_task",
-                                    json.dumps({"instruction": clean_instr}, ensure_ascii=False),
-                                    wslh_token,
-                                    wslh_class_id,
-                                )
-                                if auto_res.get("ok") and auto_res.get("session_id"):
-                                    bound_sid = str(auto_res["session_id"])
-                                    turn_state["session_id"] = bound_sid
-                                    cap_dispatched = True
-                                    await ws_send_json(
-                                        c_writer,
-                                        {
-                                            "type": "tool_event",
-                                            "status": "done",
-                                            "tool": "dispatch_heavy_task",
-                                            "ok": True,
-                                            "label": f"已后台挂载执行 · {clean_instr[:16]}",
-                                            "ms": auto_res.get("ms"),
-                                        },
-                                        lock=c_lock,
-                                    )
-                                    await ws_send_json(
-                                        c_writer,
-                                        {
-                                            "type": "session_bound",
-                                            "session_id": bound_sid,
-                                            "background_running": True,
-                                            "title": auto_res.get("title") or clean_instr[:20],
-                                        },
-                                        lock=c_lock,
-                                    )
-                        if (cap_u or cap_a) and not cap_dispatched:
-                            try:
-                                eff_sid = await loop.run_in_executor(
-                                    None,
-                                    persist_voice_turn_sync,
-                                    cfg,
-                                    workspace_id,
-                                    turn_state["session_id"],
-                                    provider_id,
-                                    cap_u,
-                                    cap_a,
-                                    user_id,
-                                    "📞",
-                                )
-                                if eff_sid:
-                                    turn_state["session_id"] = eff_sid
-                            except Exception as exc:
-                                log.warning("turn_done persist failed: %s", exc)
-                        await ws_send_json(
-                            c_writer,
-                            {
-                                "type": "turn_done",
-                                "turn_id": cap_tid,
-                                "session_id": turn_state["session_id"] or None,
-                                "user_transcript": cap_u,
-                                "assistant_text": cap_a,
-                                "end_call": cap_end,
-                                "background_running": cap_dispatched,
-                            },
-                            lock=c_lock,
+                        await _finalize_completed_turn(
+                            cap_tid, cap_u, cap_a, cap_dispatched, cap_end, cap_opening
                         )
 
                     cur_tts: QwenStreamingTtsTurn | None = turn_state.get("tts_turn")
                     if kind == "qwen" and cur_tts is not None:
-                        # Non-blocking finish: upstream_to_client immediately returns to listening for barge-in!
                         cur_tts.finish(on_done_cb=_finalize_turn)
                     else:
                         await flush_audio_chunk(final=True)
@@ -6403,9 +6943,11 @@ async def main():
         except OSError as exc:
             log.info("Bridge bind %s:%d skipped (%s)", extra_bridge, PORT, exc)
     log.info(
-        "EduPi Realtime Voice Relay listening on %s:%d (openai=%s, qwen=%s, ffmpeg=%s)",
+        "EduPi Realtime Voice Relay listening on %s:%d (gemini=%s[%s], openai=%s, qwen=%s, ffmpeg=%s)",
         ",".join(bound_hosts),
         PORT,
+        bool(cfg.get("GEMINI_LIVE_API_KEY")),
+        cfg.get("GEMINI_LIVE_MODEL", ""),
         bool(cfg.get("OPENAI_REALTIME_API_KEY")),
         bool(cfg.get("QWEN_AUDIO_API_KEY")),
         bool(shutil.which("ffmpeg")),
