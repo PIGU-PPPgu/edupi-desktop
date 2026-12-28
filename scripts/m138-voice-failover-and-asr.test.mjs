@@ -98,3 +98,61 @@ test('M138-4: Mobile default realtime voice provider prefers Qwen while keeping 
   assert.ok(modalSrc.includes("useState<RealtimeProviderId>('qwen')"));
   assert.ok(modalSrc.includes("useState<string>('longanqian')"));
 });
+
+test('M156: Gemini Live full-duplex provider routing, tool schema conversion, and Gemini->Qwen failover', () => {
+  const relayPath = path.join(ROOT, 'scripts/edupi-voice-relay.py');
+  const pyOut = execFileSync(
+    'python3',
+    [
+      '-B',
+      '-c',
+      `
+import importlib.util, json
+relay_path = ${JSON.stringify(relayPath)}
+spec = importlib.util.spec_from_file_location('vr', relay_path)
+vr = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vr)
+
+# 1) When GEMINI_LIVE_API_KEY is present, server-managed default calls upgrade transparently to gemini-live
+cfg = {
+    'GEMINI_LIVE_API_KEY': 'AQ.test-key-only',
+    'QWEN_AUDIO_API_KEY': 'sk-test-qwen',
+    'OPENAI_REALTIME_API_KEY': 'sk-test-oai',
+}
+assert vr.resolve_provider_and_voice(cfg, 'qwen', 'longanqian') == ('gemini-live', 'gemini', 'Aoede')
+assert vr.resolve_provider_and_voice(cfg, 'qwen', 'longanlufeng') == ('gemini-live', 'gemini', 'Puck')
+assert vr.resolve_provider_and_voice(cfg, 'openai-mini', 'marin') == ('gemini-live', 'gemini', 'Kore')
+assert vr.resolve_provider_and_voice(cfg, 'gemini-live', 'Zephyr') == ('gemini-live', 'gemini', 'Zephyr')
+
+# 2) When Gemini quota circuit-breaker trips, routes smoothly to fallback
+vr.mark_gemini_quota_exhausted('RESOURCE_EXHAUSTED 429')
+assert vr.is_gemini_server_key_cooling_down() is True
+assert vr.resolve_provider_and_voice(cfg, 'qwen', 'longanqian') == ('qwen', 'qwen', 'longanqian')
+
+# 3) Convert ALL real EduPi + WSLH voice tools cleanly to Gemini functionDeclarations
+all_tools = list(vr.REALTIME_OPENAI_TOOLS) + list(vr.WSLH_VOICE_TOOLS)
+decls = vr.convert_openai_tools_to_gemini_declarations(all_tools)
+assert len(decls) == len(all_tools) and len(decls) >= 15
+for d in decls:
+    assert d.get('name') and d.get('description')
+    if 'parameters' in d:
+        assert d['parameters']['type'] == 'OBJECT'
+        for p in d['parameters'].get('properties', {}).values():
+            assert p['type'] in ('OBJECT', 'STRING', 'NUMBER', 'INTEGER', 'BOOLEAN', 'ARRAY')
+
+setup_31 = vr.build_gemini_live_setup_payload('models/gemini-3.1-flash-live-preview', 'Aoede', '你是小派', all_tools)
+assert setup_31['setup']['generationConfig']['thinkingConfig'] == {'thinkingLevel': 'MINIMAL'}
+assert setup_31['setup']['tools'][0]['functionDeclarations'] == decls
+
+setup_25 = vr.build_gemini_live_setup_payload('models/gemini-2.5-flash-native-audio-preview-12-2025', 'Kore', '你是小派', all_tools)
+assert setup_25['setup']['generationConfig']['thinkingConfig'] == {'thinkingBudget': 0}
+
+print(json.dumps({'ok': True, 'tool_count': len(decls)}))
+`,
+    ],
+    { encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } },
+  );
+  const parsed = JSON.parse(pyOut.trim().split('\n').pop());
+  assert.equal(parsed.ok, true);
+  assert.ok(parsed.tool_count >= 15);
+});
