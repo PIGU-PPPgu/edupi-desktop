@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 127;
+  return 128;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 128,
+    version: '1.0.0',
+    date: '2026-12-28',
+    title: '随身教学搭档重构（阶段三 · M148–M149）：每日专属备课灵感流、微光表扬图卡与突发救场箱',
+    summary:
+      '打造「等电梯也想刷两张」的新鲜感与「发家长超有面子」的正向情绪多巴胺：① 首页上线「今日 1 分钟备课灵感」，紧扣下周真实课表章节与本班顽固错题，每天更新 3 张 30 秒看完的破冰引入 / 防踩坑口诀 / 课堂加餐卡，支持一键塞进下节课热身卷与收藏；② 上线「3 秒课堂微光表扬卡」，严守零分数排名隐私，提供暖纸手绘/清新绿叶/星光荣誉 3 款电子小奖状，一键导出发家长并配温馨微信文案；③ 上线「突发 10 秒救场百宝箱」，覆盖临时代课 10 分钟趣味抢答、临时班会 3 分钟大字提词与周五零排名家长群微光周报。',
+    highlights: [
+      {
+        icon: 'lightbulb.fill',
+        title: '每天 3 张专属 1 分钟备课灵感卡',
+        desc: '结合你的真实课表与班级顽固错题，刷到好点子一键塞进下节课热身单。',
+      },
+      {
+        icon: 'rosette',
+        title: '3 秒生成「课堂微光表扬卡 / 电子小奖状」',
+        desc: '3 款高颜值主题，自动过滤分数与排名，转发家长微信正反馈拉满。',
+      },
+      {
+        icon: 'lifepreserver',
+        title: '突发 10 秒救场箱（代课抢答 / 班会提词 / 群周报）',
+        desc: '临时被叫代课或即兴班会不再慌，大字题卡、提词稿与微光周报随开随用。',
+      },
+    ],
+  },
   {
     build_number: 127,
     version: '1.0.0',
