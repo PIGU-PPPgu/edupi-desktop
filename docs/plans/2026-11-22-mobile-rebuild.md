@@ -3031,3 +3031,12 @@
   3. **M142 飞书感知对齐与任务批量顺延 (`l5Desk.ts`、`L5MorningDeskSection.tsx`、`workspaceTaskHelpers.ts`、`tasks.tsx`)**：`L5SourceKind` 补齐 `'feishu'`，晨桌支持「飞书」来源标签、待处理筛选与只读授权过期提示；任务板批量整理模式新增「顺延明天」与「顺延下周一」一键排期。
   4. **M143 花名册融合滑坡与错题复发高危 (`rosterRiskSignals.ts`、`classes.tsx`)**：拉取 M135 纵向学情滑坡与订正账本艾宾浩斯遗忘复发数据，纳入「重点关注」筛选并在学生行首直显「滑坡 -X%」「复发 N项」「低保留 X%」紧凑预警标签。
 - **未验证条件（如实记录）**：本轮按纯 TestFlight 归档流程构建推送，真机视觉排版与 PDF 分享面板实测待安装 TestFlight `1.0.0 (125)` 后在 iPhone 验收；Windows 构建继续暂停。
+
+
+### M144–M145（随身教学搭档全面重构 · 阶段一）：搭档感首页、45 秒语音简报、1 秒闪记回执与 3 秒高情商回家长（EduPi 1.0.0 Build 126，2026-12-28）
+
+- **状态**：**纯移动端产品重构（零数据库迁移、零云端破坏性变更）；合入 `main` 后打包推送 TestFlight `EduPi 1.0.0 (126)` 并登记 WorkClaw `edupi.app_releases`**。
+- **核心改动**：
+  1. **M144 搭档感首页重构 + 45 秒语音简报 + 今日教学微光 (`homeCompanionDigest.ts`、`ProactivePulseSection.tsx`、`(tabs)/index.tsx`)**：按通勤/课间/上课/傍晚动态生成同事感自然开场白与 45 秒千问语音简报（直连 `synthesizeVoiceTts` + `playBase64Audio`）；新增「今日教学微光」正反馈卡与「夸给家长」直达；将原有 L5 晨桌与待办/焦点默认收纳至「今日事务与晨桌」折叠抽屉，推送卡补齐「静音同类 7 天」及一键恢复。
+  2. **M145 「1 秒万能闪记回执」+「3 秒家长微信高情商秒回」(`OneSecondSparkCaptureSheet.tsx`、`parentReplyMagic.ts`、`ParentReplyMagicSheet.tsx`)**：首页黄金 4 宫格直达语音/拍照/剪贴板 1 秒万能闪记（拆解积分、观察、值日、师徒与待办并弹出「小派已办妥」微回执卡，弱网自动入队）；家长微信秒回支持粘贴消息或微信截图 OCR，自动识别学生并静默拉取近 30 天真实闪光点与薄弱项，生成「温暖鼓励 / 客观专业 / 礼貌守边界」3 种零排名高情商回复，一键复制或顺手留档。
+- **未验证条件（如实记录）**：真机语音简报播报、微信截图 OCR 识别与首页新排版视觉体验待安装 TestFlight `1.0.0 (126)` 后在 iPhone 实测验收；Windows 构建继续暂停。

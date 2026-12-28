@@ -122,6 +122,7 @@ function PulseCardSurface({
   onAction,
   onSnooze,
   onDismiss,
+  onMuteCategory,
 }: {
   item: ProactivePulseItem;
   stackIndex?: number;
@@ -130,6 +131,7 @@ function PulseCardSurface({
   onAction: (item: ProactivePulseItem) => void;
   onSnooze?: (item: ProactivePulseItem) => void;
   onDismiss: (item: ProactivePulseItem) => void;
+  onMuteCategory?: (item: ProactivePulseItem) => void;
 }) {
   const { colors, isDark, radii, typography } = useTheme();
   const isHighlight = item.urgency === 'high' || Boolean(item.l4DraftReady);
@@ -254,6 +256,20 @@ function PulseCardSurface({
           </Pressable>
         ) : null}
 
+        {onMuteCategory ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="静音此类提醒 7 天"
+            hitSlop={8}
+            onPress={() => {
+              triggerLightHaptic();
+              onMuteCategory(item);
+            }}
+            style={({ pressed }) => [styles.ghostAction, { opacity: pressed ? 0.6 : 1 }]}>
+            <Text style={[typography.caption1, { color: colors.textDim }]}>静音7天</Text>
+          </Pressable>
+        ) : null}
+
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="忽略此建议"
@@ -317,11 +333,13 @@ function ProactivePulseDeck({
   onAction,
   onSnooze,
   onDismiss,
+  onMuteCategory,
 }: {
   items: ProactivePulseItem[];
   onAction: (item: ProactivePulseItem) => void;
   onSnooze?: (item: ProactivePulseItem) => void;
   onDismiss: (item: ProactivePulseItem) => void;
+  onMuteCategory?: (item: ProactivePulseItem) => void;
 }) {
   const { colors, isDark } = useTheme();
   const [cursor, setCursor] = useState(0);
@@ -465,6 +483,7 @@ function ProactivePulseDeck({
           onAction={onAction}
           onSnooze={onSnooze}
           onDismiss={onDismiss}
+          onMuteCategory={onMuteCategory}
         />
       </RNAnimated.View>
     </View>
@@ -477,12 +496,14 @@ function ExpandedPulseCard({
   onAction,
   onSnooze,
   onDismiss,
+  onMuteCategory,
 }: {
   item: ProactivePulseItem;
   index: number;
   onAction: (item: ProactivePulseItem) => void;
   onSnooze?: (item: ProactivePulseItem) => void;
   onDismiss: (item: ProactivePulseItem) => void;
+  onMuteCategory?: (item: ProactivePulseItem) => void;
 }) {
   const entryStyle = useAstryxEntry({ preset: 'slideUp', delay: index * 40, distance: 8 });
   return (
@@ -492,6 +513,7 @@ function ExpandedPulseCard({
         onAction={onAction}
         onSnooze={onSnooze}
         onDismiss={onDismiss}
+        onMuteCategory={onMuteCategory}
       />
     </RNAnimated.View>
   );
@@ -508,6 +530,9 @@ export function ProactivePulseSection({
   onAction,
   onSnooze,
   onDismiss,
+  onMuteCategory,
+  mutedRulesCount,
+  onClearMutedRules,
   onInsightFeedback,
 }: {
   items: ProactivePulseItem[];
@@ -521,6 +546,9 @@ export function ProactivePulseSection({
   onAction: (item: ProactivePulseItem) => void;
   onSnooze?: (item: ProactivePulseItem) => void;
   onDismiss: (item: ProactivePulseItem) => void;
+  onMuteCategory?: (item: ProactivePulseItem) => void;
+  mutedRulesCount?: number;
+  onClearMutedRules?: () => void;
   onInsightFeedback?: (memoryId: string, feedback: 'accept' | 'dismiss') => void;
 }) {
   const { colors, radii, spacing, typography } = useTheme();
@@ -542,6 +570,19 @@ export function ProactivePulseSection({
         onAction={onOpenSettings}
         trailing={
           <View style={styles.sectionHeaderActions}>
+            {(mutedRulesCount ?? 0) > 0 && onClearMutedRules ? (
+              <Pressable
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  onClearMutedRules();
+                }}>
+                <Text style={[typography.caption1, { color: colors.textDim, fontWeight: '500' }]}>
+                  已静音 {mutedRulesCount} 类 · 恢复
+                </Text>
+              </Pressable>
+            ) : null}
             {items.length > 1 ? (
               <Pressable
                 accessibilityRole="button"
@@ -612,6 +653,7 @@ export function ProactivePulseSection({
                 onAction={onAction}
                 onSnooze={onSnooze}
                 onDismiss={onDismiss}
+                onMuteCategory={onMuteCategory}
               />
             ))}
           </View>
@@ -621,6 +663,7 @@ export function ProactivePulseSection({
             onAction={onAction}
             onSnooze={onSnooze}
             onDismiss={onDismiss}
+            onMuteCategory={onMuteCategory}
           />
         )
       ) : (

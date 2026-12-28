@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 125;
+  return 126;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,36 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 126,
+    version: '1.0.0',
+    date: '2026-12-28',
+    title: '随身教学搭档重构（阶段一 · M144–M145）：搭档首页、45秒语音简报、1秒闪记与3秒回家长',
+    summary:
+      '把首页从「教务卡片堆叠」彻底重构为「按时间呼吸的随身教学搭档」：① 顶部真人感搭档问候 + 一键播放 45 秒千问语音简报（走路/开车戴耳机就能听今日课节、最该顺口夸的孩子与急事）；② 新增「今日教学微光」正反馈卡，高亮孩子进步亮点并一键夸给家长；低频 L5 晨桌与待办降噪折叠为「今日事务与晨桌」并支持一键静音同类提醒 7 天；③ 黄金 4 宫格上线「1 秒万能闪记」（语音/拍照/粘贴自动拆解积分、观察、值日与待办并弹出「小派已办妥」回执卡）与「3 秒高情商回家长」（粘贴家长微信或截图，融合真实学情瞬间给温暖/专业/守边界 3 种高情商回复）。',
+    highlights: [
+      {
+        icon: 'waveform',
+        title: '搭档感首页 + 45 秒千问语音简报',
+        desc: '去焦虑红点开场白，戴耳机点一下即可听完今日课节与最值得表扬的学生。',
+      },
+      {
+        icon: 'bolt.fill',
+        title: '1 秒万能闪记与「小派已办妥」微回执',
+        desc: '不用找菜单，说一句或拍一张，自动拆解积分/观察/提醒并支持弱网自动补传。',
+      },
+      {
+        icon: 'bubble.left.and.text.bubble.right',
+        title: '3 秒家长微信高情商秒回',
+        desc: '粘贴消息或选微信截图，自动带入学生近期亮点，秒出温暖/专业/守边界 3 版回复。',
+      },
+      {
+        icon: 'sun.max.fill',
+        title: '今日教学微光 + 提醒同类 7 天静音',
+        desc: '正反馈收尾替代待办压迫感，低频晨桌默认收纳、不爱看的提醒一键静音 7 天。',
+      },
+    ],
+  },
   {
     build_number: 125,
     version: '1.0.0',
