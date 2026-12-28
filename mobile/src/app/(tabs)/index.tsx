@@ -41,8 +41,13 @@ import { L5MorningDeskSection } from '@/components/L5MorningDeskSection';
 import { PreClassOnStageCard } from '@/components/PreClassOnStageCard';
 import { TodayProgressRing } from '@/components/TodayProgressRing';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
+import { DailySparkFeedCard } from '@/components/DailySparkFeedCard';
 import { OneSecondSparkCaptureSheet } from '@/components/OneSecondSparkCaptureSheet';
 import { ParentReplyMagicSheet } from '@/components/ParentReplyMagicSheet';
+import {
+  EmergencyRescueSheet,
+  PraiseCardStudioSheet,
+} from '@/components/PraiseCardAndRescueSheets';
 import { SnapExplainCameraSheet } from '@/components/SnapExplainCameraSheet';
 import {
   GettingStartedCard,
@@ -1078,6 +1083,8 @@ export default function HomeScreen() {
   const [sparkCaptureOpen, setSparkCaptureOpen] = useState(false);
   const [parentReplyOpen, setParentReplyOpen] = useState(false);
   const [snapExplainOpen, setSnapExplainOpen] = useState(false);
+  const [praiseCardOpen, setPraiseCardOpen] = useState(false);
+  const [emergencyRescueOpen, setEmergencyRescueOpen] = useState(false);
   const [parentReplyPrefill, setParentReplyPrefill] = useState<{
     message?: string;
     studentName?: string | null;
@@ -1615,8 +1622,47 @@ export default function HomeScreen() {
                     </View>
                   ))}
                 </View>
+
+                <View style={{ flexDirection: 'row', gap: 8, paddingTop: 2 }}>
+                  <View style={{ flex: 1 }}>
+                    <Button
+                      title="做微光表扬卡"
+                      icon="rosette"
+                      size="sm"
+                      variant="secondary"
+                      fullWidth
+                      onPress={() => {
+                        triggerLightHaptic();
+                        setPraiseCardOpen(true);
+                      }}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Button
+                      title="突发救场箱"
+                      icon="lifepreserver"
+                      size="sm"
+                      variant="secondary"
+                      fullWidth
+                      onPress={() => {
+                        triggerLightHaptic();
+                        setEmergencyRescueOpen(true);
+                      }}
+                    />
+                  </View>
+                </View>
               </View>
             </Card>
+
+            {/* #3.5 M148 Daily 1-Minute Personalized Teaching Sparks (3 Fresh Swipeable Cards) */}
+            <DailySparkFeedCard
+              workspaceId={workspaceId}
+              todayIso={getTodayIso()}
+              subject={nextSlot?.subject || undefined}
+              className={companionClassName || undefined}
+              lessonNotes={nextSlot?.notes || undefined}
+              stubbornTopics={companionTrendsQuery.data?.trends?.stubborn_topics}
+            />
 
             {/* Pre-Class On-Stage Card surfaces automatically before/during class */}
             {dayRhythm.isClassInProgress || dayRhythm.phase === 'recess' ? (
@@ -2119,6 +2165,27 @@ export default function HomeScreen() {
         students={students}
         onClose={() => setSnapExplainOpen(false)}
         onOpenFullUpload={() => setQuickSnapOpen(true)}
+      />
+      <PraiseCardStudioSheet
+        visible={praiseCardOpen}
+        students={students}
+        className={companionClassName || null}
+        suggestedStudentName={companionDigest.praiseCandidate?.name || null}
+        suggestedReason={companionDigest.praiseCandidate?.reason || null}
+        onClose={() => setPraiseCardOpen(false)}
+      />
+      <EmergencyRescueSheet
+        visible={emergencyRescueOpen}
+        className={companionClassName || null}
+        highlightNames={(companionTrendsQuery.data?.trends?.rising_stars ?? []).map((s) => s.name)}
+        classesCount={todayTimetable.length}
+        onClose={() => setEmergencyRescueOpen(false)}
+        onOpenPodiumRemote={() =>
+          router.push({
+            pathname: '/podium-remote',
+            params: companionClassName ? { className: companionClassName } : {},
+          } as unknown as Href)
+        }
       />
       <WslhConnectSheet visible={wslhConnectOpen} onClose={() => setWslhConnectOpen(false)} />
       <ReminderInboxSheet visible={remindersOpen} onClose={() => setRemindersOpen(false)} />
