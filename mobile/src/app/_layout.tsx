@@ -332,6 +332,26 @@ function RootNavigator() {
           router.push('/classroom-live' as Href);
           return;
         }
+        if (host === 'podium-remote' || host === 'podium') {
+          const cls = parsed.searchParams.get('className');
+          router.push({
+            pathname: '/podium-remote',
+            ...(cls ? { params: { className: cls } } : {}),
+          } as unknown as Href);
+          return;
+        }
+        if (host === 'spark-capture' || host === 'parent-reply' || host === 'praise-card') {
+          const openMap: Record<string, string> = {
+            'spark-capture': 'spark',
+            'parent-reply': 'parent_reply',
+            'praise-card': 'praise',
+          };
+          router.push({
+            pathname: '/(tabs)',
+            params: { open: openMap[host] },
+          } as unknown as Href);
+          return;
+        }
         if (host === 'schedule') {
           router.push('/schedule' as Href);
           return;

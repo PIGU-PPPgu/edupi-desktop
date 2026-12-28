@@ -15,7 +15,13 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { fetchZhixueStatus, type MobileStudent, type StudentEventRecord } from '@/api';
+import {
+  fetchClassTrendsAndPreClass,
+  fetchCorrectionLedgerAndClusters,
+  fetchZhixueStatus,
+  type MobileStudent,
+  type StudentEventRecord,
+} from '@/api';
 import { triggerHeadlessJob } from '@/api/headlessJobs';
 import { wslhApi } from '@/api/wslh';
 import { useWslhStudentProfileQuery } from '@/api/wslh/queries';
@@ -23,6 +29,7 @@ import { CoreCapabilitiesSheet } from '@/components/CoreCapabilitiesSheet';
 import { CorrectionLedgerSheet } from '@/components/CorrectionLedgerSheet';
 import { HeadlessJobsBanner } from '@/components/HeadlessJobsBanner';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
+import { ParentReplyMagicSheet } from '@/components/ParentReplyMagicSheet';
 import { ParentTalkBriefSheet } from '@/components/ParentTalkBriefSheet';
 import { QuickSnapSheet } from '@/components/QuickSnapSheet';
 import { StudentCoreToolsSheet } from '@/components/StudentCoreToolsSheet';
@@ -70,6 +77,10 @@ import { exportArtifactPdfAndShare } from '@/utils/artifactExport';
 import { buildParentDraftPrompt } from '@/utils/copyTemplates';
 import { formatShortDate, getTodayIso } from '@/utils/date';
 import { buildStudentQuickBrief, extractNumericScorePoints } from '@/utils/studentDossierHelpers';
+import {
+  buildRosterAcademicRiskIndex,
+  lookupStudentAcademicRisk,
+} from '@/utils/rosterRiskSignals';
 
 const QUICK_TRAIT_PRESETS = ['计算易粗心', '积极举手', '作业工整', '需盯背诵', '理科潜力'] as const;
 
@@ -172,6 +183,8 @@ export default function StudentDossierScreen() {
   const [coreRecallOpen, setCoreRecallOpen] = useState(false);
   const [coreCapTab, setCoreCapTab] = useState<'recall' | 'parent'>('recall');
   const [parentBriefOpen, setParentBriefOpen] = useState(false);
+  const [parentReplyMagicOpen, setParentReplyMagicOpen] = useState(false);
+  const [generatingPersonalSheet, setGeneratingPersonalSheet] = useState(false);
   const [moreActionsOpen, setMoreActionsOpen] = useState(false);
   const [snapHomeworkOpen, setSnapHomeworkOpen] = useState(false);
   const [correctionLedgerOpen, setCorrectionLedgerOpen] = useState(false);
@@ -189,6 +202,78 @@ export default function StudentDossierScreen() {
   const displayName = wslhStudent?.name || edupiStudent?.name || '学生档案';
   const displayClass =
     (wslhStudent ? wslh.activeClassName : edupiStudent?.class_name)?.trim() || '未分班';
+  const riskClassParam = displayClass && displayClass !== '未分班' ? displayClass : undefined;
+
+  const studentTrendsQuery = useQuery({
+    queryKey: ['class-trends-roster', workspaceId, riskClassParam ?? 'ALL'],
+    queryFn: () => fetchClassTrendsAndPreClass(workspaceId!, riskClassParam),
+    enabled: Boolean(workspaceId),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const studentLedgerQuery = useQuery({
+    queryKey: ['correction-ledger-roster', workspaceId, riskClassParam ?? 'ALL'],
+    queryFn: () => fetchCorrectionLedgerAndClusters(workspaceId!, riskClassParam),
+    enabled: Boolean(workspaceId),
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const personalAcademicRisk = useMemo(() => {
+    const idx = buildRosterAcademicRiskIndex({
+      slippers: studentTrendsQuery.data?.trends?.silent_slippers,
+      ledgerItems: studentLedgerQuery.data?.ledger?.pending_items,
+    });
+    return lookupStudentAcademicRisk(idx, {
+      studentId: edupiStudentId || undefined,
+      name: displayName,
+    });
+  }, [
+    displayName,
+    edupiStudentId,
+    studentLedgerQuery.data?.ledger?.pending_items,
+    studentTrendsQuery.data?.trends?.silent_slippers,
+  ]);
+
+  const personalPendingCorrections = useMemo(() => {
+    const list = studentLedgerQuery.data?.ledger?.pending_items ?? [];
+    const norm = displayName.trim().toLowerCase();
+    return list.filter(
+      (it) =>
+        (edupiStudentId && it.student_id === edupiStudentId) ||
+        it.student_name.trim().toLowerCase() === norm,
+    );
+  }, [displayName, edupiStudentId, studentLedgerQuery.data?.ledger?.pending_items]);
+
+  const handleGeneratePersonalRemediationSheet = async () => {
+    if (!workspaceId || generatingPersonalSheet) return;
+    setGeneratingPersonalSheet(true);
+    triggerLightHaptic();
+    try {
+      const topics = personalPendingCorrections.slice(0, 4).map((it) => it.topic).join('、');
+      const job = await triggerHeadlessJob({
+        workspaceId,
+        jobKind: 'variant_practice',
+        title: `${displayName} · 个人 1 页巩固单`,
+        prompt: `请针对学生近期薄弱与待订正专题（${topics || '近期高频错题'}）生成一份 1 页极精简的个人巩固单（3 道基础巩固 + 1 道拔高迁移，附简明答案与防踩坑口诀，黑白省墨、解答题留空行不画横线）。`,
+        className: riskClassParam,
+        studentName: displayName,
+        format: 'latex_pdf',
+      });
+      triggerSuccessHaptic();
+      showToast(
+        job.offlineQueued
+          ? '当前弱网，个人巩固单已入离线待发队列'
+          : '已启动后台生成个人 1 页巩固单，顶部横幅可直接预览打印',
+        job.offlineQueued ? 'info' : 'success',
+      );
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '发起巩固单生成失败', 'error');
+    } finally {
+      setGeneratingPersonalSheet(false);
+    }
+  };
 
   const traits = useMemo(() => {
     const edupiTraits = Array.isArray(edupiStudent?.profile?.traits)
@@ -1007,6 +1092,80 @@ export default function StudentDossierScreen() {
                   </Text>
                 </View>
               </View>
+
+              {/* M151: Personal Ebbinghaus Relapse & Slip Fast-Action Card */}
+              {personalAcademicRisk?.isAcademicFocus || personalPendingCorrections.length > 0 ? (
+                <Card variant="elevated" padding="md">
+                  <View style={{ gap: 8 }}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                      }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', flex: 1 }}>
+                        <SymbolIcon name="flame.fill" size={14} color={colors.danger} />
+                        <Text style={[typography.subheadline, { color: colors.text, fontWeight: '700' }]}>
+                          个人学情快处
+                        </Text>
+                        {personalAcademicRisk?.primaryLabel ? (
+                          <Pill
+                            label={personalAcademicRisk.primaryLabel}
+                            tone={personalAcademicRisk.tone || 'warning'}
+                            size="sm"
+                          />
+                        ) : null}
+                        {personalAcademicRisk?.secondaryLabel ? (
+                          <Pill label={personalAcademicRisk.secondaryLabel} tone="danger" size="sm" />
+                        ) : null}
+                      </View>
+                      <Pressable onPress={() => setCorrectionLedgerOpen(true)}>
+                        <Text style={[typography.caption1, { color: colors.accent, fontWeight: '600' }]}>
+                          订正本 →
+                        </Text>
+                      </Pressable>
+                    </View>
+
+                    {personalPendingCorrections.slice(0, 2).map((item) => (
+                      <Text
+                        key={item.item_key}
+                        numberOfLines={1}
+                        style={[typography.caption1, { color: colors.textMuted }]}>
+                        · {item.topic}
+                        {typeof item.retention_pct === 'number'
+                          ? `（记忆保留 ${Math.round(item.retention_pct)}%）`
+                          : ''}
+                        {item.is_relapsed ? ' · 过关后复发' : ''}
+                      </Text>
+                    ))}
+
+                    <View style={{ flexDirection: 'row', gap: 8, paddingTop: 2 }}>
+                      <View style={{ flex: 1 }}>
+                        <Button
+                          title={generatingPersonalSheet ? '正在后台直出…' : '直出 1 页巩固单'}
+                          icon="sparkles"
+                          size="sm"
+                          variant="primary"
+                          loading={generatingPersonalSheet}
+                          disabled={generatingPersonalSheet}
+                          fullWidth
+                          onPress={() => void handleGeneratePersonalRemediationSheet()}
+                        />
+                      </View>
+                      <Button
+                        title="3 秒回家长"
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => {
+                          triggerLightHaptic();
+                          setParentReplyMagicOpen(true);
+                        }}
+                      />
+                    </View>
+                  </View>
+                </Card>
+              ) : null}
 
               {/* M109: Pure SVG Score Trajectory Sparkline (shown when >= 2 numeric points) */}
               {scorePoints.length >= 2 ? (
@@ -2241,6 +2400,17 @@ export default function StudentDossierScreen() {
         className={displayClass || undefined}
         onOpenChatWithPrompt={(prompt) => {
           router.push({ pathname: '/chat', params: { prompt, autoSend: '1' } } as unknown as Href);
+        }}
+      />
+      <ParentReplyMagicSheet
+        visible={parentReplyMagicOpen}
+        workspaceId={workspaceId}
+        students={students}
+        defaultClassName={riskClassParam || null}
+        initialStudentName={displayName}
+        onClose={() => setParentReplyMagicOpen(false)}
+        onOpenChatWithPrompt={(prompt) => {
+          router.push({ pathname: '/chat', params: { prompt } } as unknown as Href);
         }}
       />
     </View>

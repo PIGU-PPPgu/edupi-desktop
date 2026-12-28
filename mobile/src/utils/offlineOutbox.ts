@@ -16,8 +16,11 @@ import {
   getSupabaseClient,
   moveTaskStage,
   mutateClassroomPoints,
+  mutateNoticeCollectionApi,
   recordParentTalkLogApi,
+  resolveCorrectionLedgerApi,
   toggleClassroomDuty,
+  updateTaskFields,
   uploadAndIntakeMaterial,
   upsertMemory,
   type BatchIntakeDraftItem,
@@ -295,6 +298,51 @@ export type OfflineOutboxAction =
         includeExamHeader?: boolean;
         pageLayout?: 'a4_portrait' | 'a3_two_col';
       };
+    }
+  | {
+      id: string;
+      workspaceId: string;
+      kind: 'correction_resolve';
+      label: string;
+      createdAt: number;
+      retryCount: number;
+      lastError?: string;
+      payload: {
+        className?: string;
+        itemKeys?: string[];
+        spokenText?: string;
+        awardPoints?: boolean;
+      };
+    }
+  | {
+      id: string;
+      workspaceId: string;
+      kind: 'notice_toggle';
+      label: string;
+      createdAt: number;
+      retryCount: number;
+      lastError?: string;
+      payload: {
+        collectionId: string;
+        op?: 'toggle' | 'batch_spoken';
+        studentIds?: string[];
+        spokenText?: string;
+        markSubmitted?: boolean;
+      };
+    }
+  | {
+      id: string;
+      workspaceId: string;
+      kind: 'update_task_due';
+      label: string;
+      createdAt: number;
+      retryCount: number;
+      lastError?: string;
+      payload: {
+        taskId: string;
+        expectedRevision: number;
+        dueDate?: string;
+      };
     };
 
 export type ClassroomReviewUploader = (
@@ -551,6 +599,19 @@ async function replayOutboxItem(item: OfflineOutboxAction): Promise<void> {
       await headlessJobReplayer(item.workspaceId, item.payload);
       return;
     }
+    case 'correction_resolve':
+      await resolveCorrectionLedgerApi(item.workspaceId, item.payload);
+      return;
+    case 'notice_toggle':
+      await mutateNoticeCollectionApi(item.workspaceId, item.payload);
+      return;
+    case 'update_task_due':
+      await updateTaskFields(item.workspaceId, {
+        taskId: item.payload.taskId,
+        expectedRevision: item.payload.expectedRevision,
+        dueDate: item.payload.dueDate ?? undefined,
+      });
+      return;
   }
 }
 

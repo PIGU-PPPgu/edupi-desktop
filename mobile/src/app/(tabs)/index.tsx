@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { type Href, useRouter } from 'expo-router';
+import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AppState, Linking, Pressable, Share, StyleSheet, Text, View } from 'react-native';
@@ -143,7 +143,10 @@ import {
   type MutedPulseRule,
 } from '@/utils/homeCompanionDigest';
 import { computeTodayRhythmMetrics } from '@/utils/todayRhythmMetrics';
-import { buildWidgetRhythmFields } from '@/utils/widgetSnapshotBuilder';
+import {
+  buildWidgetCompanionFields,
+  buildWidgetRhythmFields,
+} from '@/utils/widgetSnapshotBuilder';
 import { artifactToGeneratedFile, type GeneratedFileCardItem } from '@/utils/chatFileBlocks';
 import { formatPeriodLabel, formatShortDate, formatTodayHeader, getTodayIso } from '@/utils/date';
 import {
@@ -190,6 +193,7 @@ export default function HomeScreen() {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const router = useRouter();
+  const homeParams = useLocalSearchParams<{ open?: string }>();
   const { workspaceId, workspaceError, reloadWorkspaces } = useSession();
   const wslh = useWslhSession();
   const offlineQueue = useOfflineHomeroomQueue(wslh.linked);
@@ -816,6 +820,10 @@ export default function HomeScreen() {
         nowMinutes: nowMins,
       }),
     );
+    const companionProjection = buildWidgetCompanionFields({
+      greetingLine: dayRhythm.headline,
+      className: wslh.linked && wslh.activeClassName ? wslh.activeClassName : undefined,
+    });
 
     syncEduPiWidgetSnapshot({
       updatedAt: new Date().toISOString(),
@@ -830,6 +838,7 @@ export default function HomeScreen() {
       todayClasses: widgetClasses,
       topTasks: widgetTasks,
       ...rhythmProjection,
+      ...companionProjection,
       ...(latestZhixue
         ? {
             zhixueClassName: latestZhixue.class_name,
@@ -844,6 +853,7 @@ export default function HomeScreen() {
     });
   }, [
     absentToday,
+    dayRhythm.headline,
     dayRhythm.nextClassSub,
     dayRhythm.nextClassTitle,
     dayRhythm.phaseBadge,
@@ -1111,6 +1121,20 @@ export default function HomeScreen() {
       stopActiveAudioPlayback();
     };
   }, []);
+
+  // M150: Direct-launch modal handler from Widget / Live Activity edupi:// deep links
+  useEffect(() => {
+    const target = typeof homeParams.open === 'string' ? homeParams.open.trim() : '';
+    if (!target) return;
+    const timer = setTimeout(() => {
+      if (target === 'spark') setSparkCaptureOpen(true);
+      else if (target === 'parent_reply') {
+        setParentReplyPrefill({});
+        setParentReplyOpen(true);
+      } else if (target === 'praise') setPraiseCardOpen(true);
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [homeParams.open]);
 
   const companionClassName = nextSlot?.class_name || (wslh.linked ? wslh.activeClassName : undefined);
   const companionTrendsQuery = useQuery({

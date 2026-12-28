@@ -30,6 +30,8 @@ import {
 import { useSession } from '@/state/session';
 import { useWslhSession } from '@/state/wslhSession';
 import { formatDeliverableBadge } from '@/utils/calendarMerge';
+import { exportHtmlPdfAndShare } from '@/utils/artifactExport';
+import { buildWeeklyTimetablePrintHtml } from '@/utils/timetablePrintHtml';
 import {
   computeTodaySlotHighlights,
   formatPeriodStartTime,
@@ -203,6 +205,7 @@ export default function ScheduleScreen() {
   const [selectedCalendar, setSelectedCalendar] = useState<MobileCalendarItem | null>(null);
   const [selectedSlot, setSelectedSlot] = useState<MobileTimetableItem | null>(null);
   const [preppingSlot, setPreppingSlot] = useState(false);
+  const [exportingTimetablePdf, setExportingTimetablePdf] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [editingKind, setEditingKind] = useState<'timetable' | 'calendar'>('timetable');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -476,6 +479,30 @@ export default function ScheduleScreen() {
     addCalendarMutation.isPending ||
     updateScheduleMutation.isPending;
 
+  const handlePrintWeeklyTimetable = async () => {
+    if (exportingTimetablePdf || displayTimetable.length === 0) return;
+    setExportingTimetablePdf(true);
+    try {
+      const html = buildWeeklyTimetablePrintHtml({
+        title: wslh.linked && wslh.activeClassName ? `${wslh.activeClassName} 周课表` : '本周教学周课表',
+        slots: displayTimetable,
+        activeOverridesCount: activeTempOverrides.length,
+        printDate: todayIso,
+      });
+      await exportHtmlPdfAndShare({
+        html,
+        dialogTitle: '本周教学周课表 A4 打印版',
+      });
+      triggerSuccessHaptic();
+      showToast('已生成白底省墨周课表 A4 PDF', 'success');
+    } catch (err) {
+      triggerErrorHaptic();
+      showToast(err instanceof Error ? err.message : '生成周课表 PDF 失败', 'error');
+    } finally {
+      setExportingTimetablePdf(false);
+    }
+  };
+
   const { refreshing: scheduleRefreshing, onRefresh: onScheduleRefresh } = usePullToRefresh(
     async () => {
       await Promise.all([
@@ -591,6 +618,19 @@ export default function ScheduleScreen() {
               />
             </View>
           </View>
+
+          {displayTimetable.length > 0 ? (
+            <Button
+              title={exportingTimetablePdf ? '正在生成周课表 PDF…' : '打印本周课表（A4 白底省墨）'}
+              icon="printer"
+              variant="secondary"
+              size="sm"
+              loading={exportingTimetablePdf}
+              disabled={exportingTimetablePdf}
+              onPress={() => void handlePrintWeeklyTimetable()}
+              fullWidth
+            />
+          ) : null}
 
           {activeTempOverrides.length > 0 ? (
             <Card variant="soft" padding="sm">
