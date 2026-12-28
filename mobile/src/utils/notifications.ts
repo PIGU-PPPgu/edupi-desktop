@@ -12,10 +12,17 @@ import {
 import { type MobileTask, type MobileTimetableItem } from '@/api/types';
 
 import {
+  buildUpcomingClassBellNotifications,
+  CLASS_BELL_CATEGORY_ID,
+  type ClassBellSettings,
+  formatSlotLessonTitle,
+} from './classBellSchedule';
+import {
   type NotificationSoundMode,
   planUpcomingSystemNotifications,
   resolveNotificationSoundValue,
 } from './notificationScheduler';
+import { readClassBellSettings } from '@/state/classBellStore';
 
 const AUTO_PROMPT_STORAGE_KEY = 'edupi_ios_notif_prompted_v2';
 const L4_MORNING_ATTENDANCE_ID = 'edupi-l4-am-attendance';
@@ -25,6 +32,8 @@ const L4_MANAGED_PREFIXES = [
   'edupi-l4-rem-',
   'edupi-l4-cls-',
   'edupi-l4-task-',
+  'edupi-bell-pre-',
+  'edupi-bell-start-',
 ] as const;
 
 let activeSoundMode: NotificationSoundMode = 'edupi';
@@ -76,7 +85,13 @@ export const URGENT_CALL_CATEGORY_ID = 'EDUPI_INCOMING_CALL';
 export const URGENT_CALL_ACTION_ANSWER = 'ANSWER_CALL';
 export const URGENT_CALL_ACTION_SNOOZE = 'SNOOZE_10M';
 
+export { CLASS_BELL_CATEGORY_ID };
+export const CLASS_BELL_ACTION_RECORD = 'START_CLASS_RECORD';
+export const CLASS_BELL_ACTION_PODIUM = 'OPEN_PODIUM_DEMO';
+export const CLASS_BELL_ACTION_DISMISS = 'DISMISS_CLASS_BELL';
+
 let urgentCallCategoryRegistered = false;
+let classBellCategoryRegistered = false;
 
 async function ensureUrgentCallCategory(): Promise<void> {
   if (urgentCallCategoryRegistered) return;
@@ -94,6 +109,32 @@ async function ensureUrgentCallCategory(): Promise<void> {
       },
     ]);
     urgentCallCategoryRegistered = true;
+  } catch {
+    // Non-fatal in simulators or restricted environments
+  }
+}
+
+async function ensureClassBellCategory(): Promise<void> {
+  if (classBellCategoryRegistered) return;
+  try {
+    await Notifications.setNotificationCategoryAsync(CLASS_BELL_CATEGORY_ID, [
+      {
+        identifier: CLASS_BELL_ACTION_RECORD,
+        buttonTitle: '帮我记录这节课',
+        options: { opensAppToForeground: true },
+      },
+      {
+        identifier: CLASS_BELL_ACTION_PODIUM,
+        buttonTitle: '打开讲台演示',
+        options: { opensAppToForeground: true },
+      },
+      {
+        identifier: CLASS_BELL_ACTION_DISMISS,
+        buttonTitle: '这节不录',
+        options: { opensAppToForeground: false },
+      },
+    ]);
+    classBellCategoryRegistered = true;
   } catch {
     // Non-fatal in simulators or restricted environments
   }
@@ -160,6 +201,7 @@ export async function ensureNotificationSetup(
     await Promise.all([
       ensureAndroidChannel(activeSoundMode),
       ensureUrgentCallCategory(),
+      ensureClassBellCategory(),
     ]);
 
     if (workspaceId) {
@@ -305,6 +347,65 @@ export async function sendTestSystemNotification(
   }
 }
 
+/**
+ * Fires a 3-second simulated bell-ring iOS notification with EDUPI_CLASS_BELL
+ * interactive buttons so teachers can test Lock Screen recording right away.
+ */
+export async function sendTestClassBellNotification(params: {
+  workspaceId: string | null;
+  className?: string;
+  subject?: string;
+  startLabel?: string;
+  soundMode?: NotificationSoundMode;
+}): Promise<{ ok: boolean; permissionStatus: NotificationPermissionState; error?: string }> {
+  const mode = params.soundMode ?? activeSoundMode;
+  activeSoundMode = mode;
+  const permissionStatus = await ensureNotificationSetup(params.workspaceId, { prompt: true });
+  if (permissionStatus !== 'granted') {
+    return { ok: false, permissionStatus, error: '系统通知权限未开启' };
+  }
+  await ensureClassBellCategory();
+  const className = params.className?.trim() || '七(2)班';
+  const subject = params.subject?.trim() || '数学';
+  const startLabel = params.startLabel?.trim() || '10:50';
+  const lessonTitle = formatSlotLessonTitle(subject, className, 4);
+  try {
+    await Notifications.scheduleNotificationAsync({
+      identifier: `edupi-test-bell-${Date.now()}`,
+      content: {
+        title: `${startLabel} 上课铃响 · ${className} ${subject}`,
+        body: '是否要帮我记录这节课？长按通知或点开即可一键开始息屏课堂记录。',
+        sound: resolveContentSound(mode),
+        interruptionLevel: 'timeSensitive',
+        categoryIdentifier: CLASS_BELL_CATEGORY_ID,
+        data: {
+          kind: 'class_bell_start',
+          slotKey: `test:${Date.now()}`,
+          className,
+          subject,
+          lessonTitle,
+          period: '4',
+          startLabel,
+          endLabel: '11:35',
+          autoPrompt: '1',
+          route: '/classroom-live',
+        },
+      },
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+        seconds: 3,
+      },
+    });
+    return { ok: true, permissionStatus: 'granted' };
+  } catch (err) {
+    return {
+      ok: false,
+      permissionStatus,
+      error: err instanceof Error ? err.message : '上课铃测试通知排程失败',
+    };
+  }
+}
+
 const scheduledDedupeKeys = new Set<string>();
 
 /**
@@ -400,6 +501,7 @@ export async function syncAllSystemNotifications(params: {
   timetable: MobileTimetableItem[];
   tasks: MobileTask[];
   reminders: ReminderRecord[];
+  classBellSettings?: ClassBellSettings | null;
 }): Promise<NotificationDiagnostics> {
   activeSoundMode = params.soundMode;
 
@@ -409,7 +511,10 @@ export async function syncAllSystemNotifications(params: {
       return getNotificationDiagnostics(params.soundMode);
     }
 
-    await ensureAndroidChannel(params.soundMode);
+    await Promise.all([
+      ensureAndroidChannel(params.soundMode),
+      ensureClassBellCategory(),
+    ]);
 
     // Purge ALL legacy hardcoded daily alarms & managed schedules on every sync
     // (leave user-triggered 3s test alerts untouched)
@@ -432,11 +537,22 @@ export async function syncAllSystemNotifications(params: {
     }
 
     const soundVal = resolveContentSound(params.soundMode);
+    const bellSettings = params.classBellSettings ?? (await readClassBellSettings());
+    const nowMs = Date.now();
+    const bellAlerts = bellSettings.bellReminderEnabled
+      ? buildUpcomingClassBellNotifications({
+          nowMs,
+          timetable: params.timetable,
+          settings: bellSettings,
+          horizonHours: 48,
+          maxItems: 16,
+        })
+      : [];
 
-    // Only plan explicit teacher-requested reminders (offline fallback when APNs isn't active)
-    // and critical safety alerts — ZERO hardcoded 08:10/17:20/class/2h-loop spam!
+    // Plan critical safety alerts, explicit teacher reminders (offline fallback),
+    // and opt-in real school bell schedule class-start alerts.
     const planned = planUpcomingSystemNotifications({
-      nowMs: Date.now(),
+      nowMs,
       enabled: params.enabled,
       localAlertsEnabled: params.localAlertsEnabled,
       quietHoursEnabled: params.quietHoursEnabled,
@@ -447,7 +563,8 @@ export async function syncAllSystemNotifications(params: {
       timetable: params.timetable,
       tasks: params.tasks,
       reminders: params.reminders,
-      maxTotal: 12,
+      extraNotifications: bellAlerts,
+      maxTotal: 20,
     });
 
     for (const item of planned) {
@@ -458,6 +575,7 @@ export async function syncAllSystemNotifications(params: {
           body: item.body,
           sound: soundVal,
           interruptionLevel: item.interruptionLevel,
+          ...(item.categoryIdentifier ? { categoryIdentifier: item.categoryIdentifier } : {}),
           data: item.data,
         },
         trigger: {

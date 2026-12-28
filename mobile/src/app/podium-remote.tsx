@@ -186,26 +186,30 @@ export default function PodiumRemoteScreen() {
     return () => clearInterval(id);
   }, [timerLabel, timerRunning]);
 
-  // Throttle Dynamic Island updates every 5 seconds (and on start/finish)
+  // M154: Sync Lock Screen & Dynamic Island `podium_demo` Live Activity with true countdown target epoch
   useEffect(() => {
     if (!timerRunning) return;
     if (remainingSeconds !== totalSeconds && remainingSeconds % 5 !== 0 && remainingSeconds > 10) {
       return;
     }
     try {
+      const targetEndEpoch = Date.now() / 1000 + Math.max(1, remainingSeconds);
+      const pickedLabel = picked ? `正在提问：${picked.name}` : `${timerLabel}进行中`;
       startOrUpdateAiLiveActivity({
         sessionId: PODIUM_LIVE_SESSION_ID,
-        activityKind: 'ai_task',
+        activityKind: 'podium_demo',
         status: 'running',
         taskTitle: `${effectiveClass !== 'ALL' ? `${effectiveClass} · ` : ''}${timerLabel}`,
-        stepText: `剩余 ${formatCountdownClock(remainingSeconds)}`,
-        runnerLabel: '讲台计时',
+        stepText: `${pickedLabel} · 剩余 ${formatCountdownClock(remainingSeconds)}`,
+        runnerLabel: '讲台演示',
         progress: computeCountdownProgress(remainingSeconds, totalSeconds),
+        fileName: picked ? `提问：${picked.name}` : timerLabel,
+        startedAtEpoch: targetEndEpoch,
       });
     } catch {
       // ignore if Dynamic Island disabled
     }
-  }, [effectiveClass, remainingSeconds, timerLabel, timerRunning, totalSeconds]);
+  }, [effectiveClass, picked, remainingSeconds, timerLabel, timerRunning, totalSeconds]);
 
   useEffect(() => {
     return () => {
@@ -365,6 +369,36 @@ export default function PodiumRemoteScreen() {
     }
   };
 
+  const handlePinPodiumLockCard = () => {
+    triggerSuccessHaptic();
+    try {
+      const classPrefix = effectiveClass !== 'ALL' ? `${effectiveClass} · ` : '';
+      const targetEndEpoch = timerRunning
+        ? Date.now() / 1000 + Math.max(1, remainingSeconds)
+        : Date.now() / 1000;
+      const res = startOrUpdateAiLiveActivity({
+        sessionId: PODIUM_LIVE_SESSION_ID,
+        activityKind: 'podium_demo',
+        status: 'running',
+        taskTitle: `${classPrefix}讲台演示`,
+        stepText: picked
+          ? `当前点名：${picked.name} · 锁屏可直达录课或回讲台`
+          : `${timerLabel}（${formatCountdownClock(remainingSeconds)}）· 锁屏随时操作`,
+        runnerLabel: '讲台演示',
+        progress: timerRunning ? computeCountdownProgress(remainingSeconds, totalSeconds) : 0.35,
+        fileName: picked ? `提问：${picked.name}` : `${classPrefix}${timerLabel}`,
+        startedAtEpoch: targetEndEpoch,
+      });
+      if (res.ok) {
+        showToast('已推送到 iPhone 锁屏与灵动岛，锁屏后也能直达演示与录课', 'success');
+      } else {
+        showToast('请确认系统设置中已允许 EduPi「实时活动」权限', 'warning');
+      }
+    } catch {
+      showToast('当前设备暂不支持锁屏实时活动', 'warning');
+    }
+  };
+
   const progressRatio = computeCountdownProgress(remainingSeconds, totalSeconds);
 
   return (
@@ -397,16 +431,30 @@ export default function PodiumRemoteScreen() {
             {effectiveClass !== 'ALL' ? `${effectiveClass} · ` : ''}已轮抽 {calledIds.length}/{candidates.length} 人
           </Text>
         </View>
-        <IconButton
-          icon="waveform.path.ecg"
-          accessibilityLabel="打开课堂实录"
-          variant="ghost"
-          size={34}
-          onPress={() => {
-            triggerLightHaptic();
-            router.push('/classroom-live' as Href);
-          }}
-        />
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+          <IconButton
+            icon="play.tv.fill"
+            accessibilityLabel="推送讲台演示卡到锁屏"
+            variant="ghost"
+            size={34}
+            onPress={handlePinPodiumLockCard}
+          />
+          <IconButton
+            icon="waveform.path.ecg"
+            accessibilityLabel="打开课堂实录"
+            variant="ghost"
+            size={34}
+            onPress={() => {
+              triggerLightHaptic();
+              router.push({
+                pathname: '/classroom-live',
+                params: {
+                  ...(effectiveClass !== 'ALL' ? { className: effectiveClass } : {}),
+                },
+              } as unknown as Href);
+            }}
+          />
+        </View>
       </View>
 
       <ScrollView

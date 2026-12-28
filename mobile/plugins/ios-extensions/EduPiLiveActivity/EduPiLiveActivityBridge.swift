@@ -51,12 +51,12 @@ public final class EduPiLiveActivityBridge: NSObject {
     let safeSessionId = (sessionId?.isEmpty == false) ? sessionId! : "edupi-bg-run"
     let activityKind = (payload["activityKind"] as? String) ?? "ai_task"
     let status = (payload["status"] as? String) ?? "running"
-    let taskTitle = String(((payload["taskTitle"] as? String) ?? "小派后台任务").prefix(36))
-    let stepText = String(((payload["stepText"] as? String) ?? "正在思考与处理…").prefix(48))
+    let taskTitle = String(((payload["taskTitle"] as? String) ?? "小派后台任务").prefix(44))
+    let stepText = String(((payload["stepText"] as? String) ?? "正在思考与处理…").prefix(56))
     let runnerLabel = String(((payload["runnerLabel"] as? String) ?? "云端").prefix(12))
     let rawProgress = (payload["progress"] as? Double) ?? ((payload["progress"] as? NSNumber)?.doubleValue ?? 0.35)
     let progress = min(1.0, max(0.05, rawProgress))
-    let fileName = (payload["fileName"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(40)) }
+    let fileName = (payload["fileName"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(44)) }
     let startedAtEpoch = (payload["startedAtEpoch"] as? Double)
       ?? ((payload["startedAtEpoch"] as? NSNumber)?.doubleValue ?? Date().timeIntervalSince1970)
 
@@ -69,11 +69,14 @@ public final class EduPiLiveActivityBridge: NSObject {
       fileName: fileName,
       startedAtEpoch: startedAtEpoch
     )
-    let staleDate = Date().addingTimeInterval(20 * 60)
+    let staleSeconds: TimeInterval = activityKind == "classroom_live" ? 95 * 60 : 30 * 60
+    let staleDate = Date().addingTimeInterval(staleSeconds)
     let content = ActivityContent(state: state, staleDate: staleDate)
 
     let existing = Activity<EduPiAiActivityAttributes>.activities
-    if let match = existing.first(where: { $0.attributes.sessionId == safeSessionId }) {
+    if let match = existing.first(where: {
+      $0.attributes.sessionId == safeSessionId && $0.attributes.activityKind == activityKind
+    }) {
       Task {
         await match.update(content)
       }

@@ -1,3 +1,5 @@
+import type { ClassBellSettings } from './classBellSchedule';
+
 export type DayRhythmPhase = 'morning' | 'recess' | 'evening';
 
 export interface TimetableLikeSlot {
@@ -50,7 +52,10 @@ const PERIOD_START_MINUTES: Record<number, number> = {
   8: 16 * 60 + 45,
 };
 
-function parseStartMinutes(slot: TimetableLikeSlot): number | null {
+function parseStartMinutes(
+  slot: TimetableLikeSlot,
+  bellSettings?: ClassBellSettings | null,
+): number | null {
   if (typeof slot.start_time === 'string') {
     const m = slot.start_time.trim().match(/^(\d{1,2}):(\d{2})/);
     if (m) return Number(m[1]) * 60 + Number(m[2]);
@@ -59,6 +64,8 @@ function parseStartMinutes(slot: TimetableLikeSlot): number | null {
   const numMatch = rawPeriod.match(/\d+/);
   if (numMatch) {
     const p = Number(numMatch[0]);
+    const custom = bellSettings?.periods?.[p];
+    if (custom && typeof custom.startMin === 'number') return custom.startMin;
     if (p in PERIOD_START_MINUTES) return PERIOD_START_MINUTES[p];
   }
   return null;
@@ -97,6 +104,7 @@ export function computeDayRhythm(params: {
   openFollowups?: number;
   urgentRisksCount?: number;
   className?: string;
+  bellSettings?: ClassBellSettings | null;
 }): DayRhythmSummary {
   const nowMin = params.nowMinutes ?? getBeijingMinutesNow();
   const phase: DayRhythmPhase =
@@ -108,7 +116,7 @@ export function computeDayRhythm(params: {
 
   // Find upcoming or currently active class today
   const timedSlots = params.todayTimetable
-    .map((slot) => ({ slot, startMin: parseStartMinutes(slot) }))
+    .map((slot) => ({ slot, startMin: parseStartMinutes(slot, params.bellSettings) }))
     .sort((a, b) => (a.startMin ?? 9999) - (b.startMin ?? 9999));
 
   const nextEntry =

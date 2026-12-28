@@ -22,18 +22,28 @@ import {
   uploadClassroomAudioSliceDirect,
   upsertClassroomRecording,
 } from '@/api';
+import { ClassBellPromptHost } from '@/components/ClassBellPromptHost';
 import {
   requestUrgentCallDeepLinkAnswer,
   UrgentIncomingCallHost,
 } from '@/components/UrgentIncomingCallHost';
 import { GlobalAppControlHost } from '@/components/GlobalAppControlHost';
 import { WhatsNewAutoHost } from '@/components/WhatsNewModal';
+import {
+  markBellSlotDismissed,
+  triggerManualClassBellPrompt,
+} from '@/state/classBellStore';
 import { queryKeys } from '@/state/queries';
 import { SessionProvider, useSession } from '@/state/session';
 import { WslhSessionProvider } from '@/state/wslhSession';
 import { ThemeSkinProvider, useTheme } from '@/theme';
 import { AnimatedParticleLaunch, ToastProvider } from '@/ui';
-import { ensureNotificationSetup } from '@/utils/notifications';
+import {
+  CLASS_BELL_ACTION_DISMISS,
+  CLASS_BELL_ACTION_PODIUM,
+  CLASS_BELL_ACTION_RECORD,
+  ensureNotificationSetup,
+} from '@/utils/notifications';
 import {
   installGlobalJsErrorHandler,
   reportClientError,
@@ -209,10 +219,19 @@ function RootNavigator() {
       if (reqId && handledNotifIdRef.current === reqId) return;
       handledNotifIdRef.current = reqId;
 
+      const actionId = response.actionIdentifier;
       const data = response.notification.request.content.data as
         | {
             type?: string;
             kind?: string;
+            slotKey?: string;
+            className?: string;
+            subject?: string;
+            lessonTitle?: string;
+            period?: string;
+            startLabel?: string;
+            endLabel?: string;
+            autoPrompt?: string;
             taskId?: string;
             taskTitle?: string;
             sessionId?: string;
@@ -223,6 +242,65 @@ function RootNavigator() {
         | undefined;
       // Urgent incoming calls are handled directly by UrgentIncomingCallHost (full-screen ring / auto-answer)
       if (data?.type === 'urgent_call') return;
+
+      // M152–M153: Class Bell Lock-Screen Notification & Interactive Action Buttons
+      if (
+        actionId === CLASS_BELL_ACTION_RECORD ||
+        actionId === CLASS_BELL_ACTION_PODIUM ||
+        actionId === CLASS_BELL_ACTION_DISMISS ||
+        data?.kind === 'class_bell_start' ||
+        data?.kind === 'class_bell_pre'
+      ) {
+        if (data?.slotKey) {
+          void markBellSlotDismissed(String(data.slotKey));
+        }
+        if (actionId === CLASS_BELL_ACTION_DISMISS) {
+          return;
+        }
+        if (actionId === CLASS_BELL_ACTION_RECORD) {
+          router.push({
+            pathname: '/classroom-live',
+            params: {
+              autoStart: '1',
+              ...(data?.className ? { className: String(data.className) } : {}),
+              ...(data?.subject ? { subject: String(data.subject) } : {}),
+              ...(data?.lessonTitle ? { lessonTitle: String(data.lessonTitle) } : {}),
+            },
+          } as unknown as Href);
+          return;
+        }
+        if (actionId === CLASS_BELL_ACTION_PODIUM) {
+          router.push({
+            pathname: '/podium-remote',
+            params: {
+              ...(data?.className ? { className: String(data.className) } : {}),
+              ...(data?.subject ? { subject: String(data.subject) } : {}),
+            },
+          } as unknown as Href);
+          return;
+        }
+        if (data?.kind === 'class_bell_start') {
+          triggerManualClassBellPrompt({
+            slotKey: data.slotKey ? String(data.slotKey) : undefined,
+            className: data.className ? String(data.className) : undefined,
+            subject: data.subject ? String(data.subject) : undefined,
+            lessonTitle: data.lessonTitle ? String(data.lessonTitle) : undefined,
+            period: data.period ? Number.parseInt(String(data.period), 10) || 4 : 4,
+            startLabel: data.startLabel ? String(data.startLabel) : undefined,
+            endLabel: data.endLabel ? String(data.endLabel) : undefined,
+          });
+          return;
+        }
+        router.push({
+          pathname: '/podium-remote',
+          params: {
+            ...(data?.className ? { className: String(data.className) } : {}),
+            ...(data?.subject ? { subject: String(data.subject) } : {}),
+          },
+        } as unknown as Href);
+        return;
+      }
+
       if (data?.kind === 'classroom_recording' || data?.recordingId || data?.route === '/classroom-live') {
         router.push({
           pathname: '/classroom-live',
@@ -329,14 +407,36 @@ function RootNavigator() {
           return;
         }
         if (host === 'classroom' || host === 'classroom-live') {
-          router.push('/classroom-live' as Href);
+          const autoStart = parsed.searchParams.get('autoStart') || undefined;
+          const className = parsed.searchParams.get('className') || undefined;
+          const subject = parsed.searchParams.get('subject') || undefined;
+          const lessonTitle = parsed.searchParams.get('lessonTitle') || undefined;
+          const action = parsed.searchParams.get('action') || undefined;
+          const recordingId = parsed.searchParams.get('recordingId') || undefined;
+          const localSessionId = parsed.searchParams.get('localSessionId') || undefined;
+          router.push({
+            pathname: '/classroom-live',
+            params: {
+              ...(autoStart ? { autoStart } : {}),
+              ...(className ? { className } : {}),
+              ...(subject ? { subject } : {}),
+              ...(lessonTitle ? { lessonTitle } : {}),
+              ...(action ? { action } : {}),
+              ...(recordingId ? { recordingId } : {}),
+              ...(localSessionId ? { localSessionId } : {}),
+            },
+          } as unknown as Href);
           return;
         }
         if (host === 'podium-remote' || host === 'podium') {
           const cls = parsed.searchParams.get('className');
+          const subj = parsed.searchParams.get('subject');
           router.push({
             pathname: '/podium-remote',
-            ...(cls ? { params: { className: cls } } : {}),
+            params: {
+              ...(cls ? { className: cls } : {}),
+              ...(subj ? { subject: subj } : {}),
+            },
           } as unknown as Href);
           return;
         }
@@ -542,6 +642,7 @@ function RootNavigator() {
       </Stack>
 
       {phase === 'ready' ? <UrgentIncomingCallHost /> : null}
+      {phase === 'ready' ? <ClassBellPromptHost /> : null}
       {phase === 'ready' ? <GlobalAppControlHost /> : null}
       {phase === 'ready' ? <WhatsNewAutoHost /> : null}
 

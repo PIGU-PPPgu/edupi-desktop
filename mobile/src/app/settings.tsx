@@ -25,6 +25,7 @@ import { AgentMemoryPrefSheet } from '@/components/AgentMemoryPrefSheet';
 import { AiModelConfigSheet } from '@/components/AiModelConfigSheet';
 import { BetaAdminSheet } from '@/components/BetaAdminSheet';
 import { ChinaConnectorsSheet } from '@/components/ChinaConnectorsSheet';
+import { ClassBellScheduleSheet } from '@/components/ClassBellScheduleSheet';
 import { CoreCapabilitiesSheet } from '@/components/CoreCapabilitiesSheet';
 import { HarnessSkillsMcpSheet } from '@/components/HarnessSkillsMcpSheet';
 import { OnboardingWelcomeModal } from '@/components/OnboardingGuide';
@@ -37,6 +38,7 @@ import { UrgentCallSettingsSheet } from '@/components/UrgentCallSettingsSheet';
 import { ReleaseChangelogSheet } from '@/components/WhatsNewModal';
 import { WslhConnectSheet } from '@/components/WslhConnectSheet';
 import { subscribeAppControlEvents } from '@/state/appControl';
+import { useClassBellSettings } from '@/state/classBellStore';
 import {
   useAgentMemoryGovernanceQuery,
   useAiModelConfigQuery,
@@ -151,7 +153,9 @@ export default function SettingsScreen() {
   const [memoryGovOpen, setMemoryGovOpen] = useState(false);
   const [urgentCallOpen, setUrgentCallOpen] = useState(false);
   const [remindersOpen, setRemindersOpen] = useState(false);
+  const [bellScheduleOpen, setBellScheduleOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const { settings: bellSettings } = useClassBellSettings();
 
   // Allow voice/text agent to close any locally opened Settings modal cleanly
   useEffect(() => {
@@ -493,6 +497,18 @@ export default function SettingsScreen() {
           <SectionHeader title="提醒、来电与隐私" />
           <GroupedList variant="flat">
             <Row
+              title="作息铃声与上课提醒"
+              subtitle={
+                bellSettings.bellReminderEnabled
+                  ? `已开启 · ${bellSettings.preClassLeadMinutes > 0 ? `课前 ${bellSettings.preClassLeadMinutes} 分 + ` : ''}铃响询问录课与锁屏卡片`
+                  : '已关闭 · 点此按学校真实时间表配置每节铃声'
+              }
+              icon="bell.badge.fill"
+              value={bellSettings.bellReminderEnabled ? '已开启' : '未开启'}
+              chevron
+              onPress={() => setBellScheduleOpen(true)}
+            />
+            <Row
               title="待办提醒收件箱"
               subtitle="查看已排程提醒、免打扰时段与主动巡检决策"
               icon="bell"
@@ -532,8 +548,8 @@ export default function SettingsScreen() {
               }}
             />
             <Row
-              title="灵动岛与桌面小组件"
-              subtitle="演示灵动岛进度；长按桌面可添 5 款小组件"
+              title="灵动岛与锁屏小组件"
+              subtitle="含锁屏「课堂记录」「讲台演示」等 7 款小组件与实录灵动岛"
               icon="rectangle.3.group"
               value="试一下"
               chevron
@@ -589,6 +605,12 @@ export default function SettingsScreen() {
       <AiModelConfigSheet visible={aiConfigOpen} onClose={() => setAiConfigOpen(false)} />
       <HarnessSkillsMcpSheet visible={harnessOpen} onClose={() => setHarnessOpen(false)} />
       <ReminderInboxSheet visible={remindersOpen} onClose={() => setRemindersOpen(false)} />
+      <ClassBellScheduleSheet
+        visible={bellScheduleOpen}
+        onClose={() => setBellScheduleOpen(false)}
+        sampleClassName={wslh.linked ? wslh.activeClassName : undefined}
+        sampleSubject={timetable[0]?.subject || undefined}
+      />
       <UrgentCallSettingsSheet visible={urgentCallOpen} onClose={() => setUrgentCallOpen(false)} />
       <CoreCapabilitiesSheet visible={coreCapOpen} onClose={() => setCoreCapOpen(false)} />
       {isOwnerAccount ? (
