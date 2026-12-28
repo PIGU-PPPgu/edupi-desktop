@@ -19,7 +19,7 @@ function resolveInstalledAppBuild(): number {
     const parsed = Number.parseInt(String(raw || '').trim(), 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 126;
+  return 127;
 }
 
 export const CURRENT_APP_VERSION = resolveInstalledAppVersion();
@@ -44,6 +44,31 @@ export interface ReleaseNoteEntry {
 }
 
 export const LOCAL_RELEASE_NOTES: readonly ReleaseNoteEntry[] = [
+  {
+    build_number: 127,
+    version: '1.0.0',
+    date: '2026-12-28',
+    title: '随身教学搭档重构（阶段二 · M146–M147）：全屏讲台遥控器、灵动岛倒计时与走廊拍题讲评',
+    summary:
+      '把手机变成每节课都想摆在讲台上的随身神器：① 上线全屏「讲台遥控器」，支持大字防误触趣味翻牌点名（公平轮盘 / 顺手夸进步 / 重点激活，一轮不重复）、抽中当场一键加分并同步写入评语素材、课堂大字倒计时同步 iPhone 灵动岛走字；② 上线「走廊/课上 1 秒拍题讲评相机」，拍学生错解或难题立刻给出 3 步初中生听得懂的大白话口语讲法与精准错因定位，并可一键后台出 3 题同型变式热身卷（支持 PDF/Word 与弱网离线队列）。',
+    highlights: [
+      {
+        icon: 'rectangle.on.rectangle.angled',
+        title: '全屏「讲台遥控器」趣味翻牌点名',
+        desc: '大字盲操翻牌（公平轮盘/顺手夸进步/重点激活），抽中顺手一键加分记评语素材。',
+      },
+      {
+        icon: 'timer',
+        title: '课堂倒计时同步 iPhone 灵动岛',
+        desc: '预设 1/3/5/10 分钟讨论与小测钟，锁屏或切出 App 灵动岛持续实时走字。',
+      },
+      {
+        icon: 'camera.viewfinder',
+        title: '走廊 1 秒拍题大白话讲评 + 出同型变式',
+        desc: '拒绝满屏学术推导，秒出 3 步口语讲法并可一键后台生成 3 题同型热身练习。',
+      },
+    ],
+  },
   {
     build_number: 126,
     version: '1.0.0',

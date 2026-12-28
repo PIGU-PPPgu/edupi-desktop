@@ -513,6 +513,12 @@ function RootNavigator() {
             headerShown: false,
           }}
         />
+        <Stack.Screen
+          name="podium-remote"
+          options={{
+            headerShown: false,
+          }}
+        />
       </Stack>
 
       {phase === 'ready' ? <UrgentIncomingCallHost /> : null}

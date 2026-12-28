@@ -43,6 +43,7 @@ import { TodayProgressRing } from '@/components/TodayProgressRing';
 import { ObservationFormSheet } from '@/components/ObservationFormSheet';
 import { OneSecondSparkCaptureSheet } from '@/components/OneSecondSparkCaptureSheet';
 import { ParentReplyMagicSheet } from '@/components/ParentReplyMagicSheet';
+import { SnapExplainCameraSheet } from '@/components/SnapExplainCameraSheet';
 import {
   GettingStartedCard,
   OnboardingWelcomeModal,
@@ -1076,6 +1077,7 @@ export default function HomeScreen() {
   const displayStudentCount = wslh.linked && wslhStudentCount > 0 ? wslhStudentCount : students.length;
   const [sparkCaptureOpen, setSparkCaptureOpen] = useState(false);
   const [parentReplyOpen, setParentReplyOpen] = useState(false);
+  const [snapExplainOpen, setSnapExplainOpen] = useState(false);
   const [parentReplyPrefill, setParentReplyPrefill] = useState<{
     message?: string;
     studentName?: string | null;
@@ -1505,18 +1507,22 @@ export default function HomeScreen() {
                     },
                   },
                   {
-                    key: 'snap',
-                    label: '随手拍传',
-                    icon: 'camera.viewfinder' as const,
-                    accent: false,
-                    onPress: () => setQuickSnapOpen(true),
+                    key: 'podium_remote',
+                    label: '讲台遥控器',
+                    icon: 'rectangle.on.rectangle.angled' as const,
+                    accent: true,
+                    onPress: () =>
+                      router.push({
+                        pathname: '/podium-remote',
+                        params: companionClassName ? { className: companionClassName } : {},
+                      } as unknown as Href),
                   },
                   {
-                    key: 'schedule',
-                    label: '周课表',
-                    icon: 'calendar' as const,
+                    key: 'snap',
+                    label: '拍题讲评',
+                    icon: 'camera.viewfinder' as const,
                     accent: false,
-                    onPress: () => router.push('/schedule' as Href),
+                    onPress: () => setSnapExplainOpen(true),
                   },
                 ]
               ).map((act) => (
@@ -2105,6 +2111,14 @@ export default function HomeScreen() {
         initialStudentName={parentReplyPrefill.studentName}
         onClose={() => setParentReplyOpen(false)}
         onOpenChatWithPrompt={(prompt) => openChat({ prompt })}
+      />
+      <SnapExplainCameraSheet
+        visible={snapExplainOpen}
+        workspaceId={workspaceId}
+        className={companionClassName || null}
+        students={students}
+        onClose={() => setSnapExplainOpen(false)}
+        onOpenFullUpload={() => setQuickSnapOpen(true)}
       />
       <WslhConnectSheet visible={wslhConnectOpen} onClose={() => setWslhConnectOpen(false)} />
       <ReminderInboxSheet visible={remindersOpen} onClose={() => setRemindersOpen(false)} />
